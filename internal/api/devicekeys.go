@@ -225,16 +225,8 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 			return err
 		}
 		if root {
-			method := "first_use"
-			if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
-				ID:        notifybridge.TopicChainCreated + ":" + key.ID.String(),
-				Topic:     notifybridge.TopicChainCreated,
-				Recipient: p.UserID.String(),
-				Data: map[string]any{
-					"chainRootKeyId": policy.KeyIDFor(key.PublicKey), "deviceLabel": key.Label, "method": method,
-				},
-			}); err != nil {
-				return internalErr(err)
+			if err := s.recordChainCreated(ctx, q, p.UserID, key, "first_use", key.Label); err != nil {
+				return err
 			}
 		}
 		out = deviceKeyJSON(key)
@@ -414,6 +406,28 @@ func (s *Server) recordChainCreated(ctx context.Context, q *db.Queries, userID u
 		return internalErr(err)
 	}
 	return nil
+}
+
+// recordChainReset queues connect.chain_reset when a reset is announced (CONNECT_CHAIN_RESET_NOTIFY; off until Portal
+// allows the topic). It is keyed by the new root, so a retried reset queues it once. previousRoot is the root that
+// the reset replaced, or nil. Queue it before the new root's chain_created: Portal clears on reset and sets on create.
+func (s *Server) recordChainReset(ctx context.Context, q *db.Queries, userID uuid.UUID, newRoot db.UserDeviceKey, previousRoot *db.UserDeviceKey, label string) error {
+	if !s.cfg.ChainResetNotify {
+		return nil
+	}
+	var previous any
+	if previousRoot != nil {
+		previous = policy.KeyIDFor(previousRoot.PublicKey)
+	}
+	return notifybridge.Enqueue(ctx, q, notifybridge.Event{
+		ID:        notifybridge.TopicChainReset + ":" + newRoot.ID.String(),
+		Topic:     notifybridge.TopicChainReset,
+		Recipient: userID.String(),
+		Data: map[string]any{
+			"chainRootKeyId": policy.KeyIDFor(newRoot.PublicKey), "previousChainRootKeyId": previous,
+			"deviceLabel": label, "reason": "reset",
+		},
+	})
 }
 
 // revokeOptions are the choices of a revocation (PROTOCOL.md 12.1, Q15 follow-ups).

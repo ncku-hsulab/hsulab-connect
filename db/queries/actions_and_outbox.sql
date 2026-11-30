@@ -15,9 +15,10 @@ VALUES (@id, @channel, @machine_id, @payload)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: ListDueBridgeOutbox :many
+-- Oldest first in queue order (seq), so that events of one transaction keep their order.
 SELECT * FROM bridge_outbox
 WHERE channel = @channel AND done_at IS NULL AND next_attempt_at <= now()
-ORDER BY created_at
+ORDER BY seq
 LIMIT @max_rows;
 
 -- name: MarkBridgeOutboxDone :execrows

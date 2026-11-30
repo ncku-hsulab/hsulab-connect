@@ -151,9 +151,9 @@ func (q *Queries) InsertDelayedBridgeOutbox(ctx context.Context, arg InsertDelay
 }
 
 const listDueBridgeOutbox = `-- name: ListDueBridgeOutbox :many
-SELECT id, channel, machine_id, payload, attempts, next_attempt_at, last_error, created_at, done_at FROM bridge_outbox
+SELECT id, channel, machine_id, payload, attempts, next_attempt_at, last_error, created_at, done_at, seq FROM bridge_outbox
 WHERE channel = $1 AND done_at IS NULL AND next_attempt_at <= now()
-ORDER BY created_at
+ORDER BY seq
 LIMIT $2
 `
 
@@ -162,6 +162,7 @@ type ListDueBridgeOutboxParams struct {
 	MaxRows int32
 }
 
+// Oldest first in queue order (seq), so that events of one transaction keep their order.
 func (q *Queries) ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutboxParams) ([]BridgeOutbox, error) {
 	rows, err := q.db.Query(ctx, listDueBridgeOutbox, arg.Channel, arg.MaxRows)
 	if err != nil {
@@ -181,6 +182,7 @@ func (q *Queries) ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutb
 			&i.LastError,
 			&i.CreatedAt,
 			&i.DoneAt,
+			&i.Seq,
 		); err != nil {
 			return nil, err
 		}

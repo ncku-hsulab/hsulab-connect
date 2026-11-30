@@ -23,8 +23,11 @@ const (
 	TopicAccessExpired = "connect.access_expiring"
 	TopicGrantEnded    = "connect.grant_ended"
 	TopicGrantAdded    = "connect.grant_added"
-	// TopicChainCreated announces a new chain root (PROTOCOL.md 12.1, 2026-11-30). Portal is adding the topic.
+	// TopicChainCreated announces a new chain root (PROTOCOL.md 12.1, 2026-11-30).
 	TopicChainCreated = "connect.chain_created"
+	// TopicChainReset announces that a user's chain was reset: the old root is gone (PROTOCOL.md 12.1a, first run).
+	// Portal must allow the topic before Connect sends it; see CONNECT_CHAIN_RESET_NOTIFY.
+	TopicChainReset = "connect.chain_reset"
 )
 
 // Action is an action button attached to a push notification (D4).

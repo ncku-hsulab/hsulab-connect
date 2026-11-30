@@ -144,6 +144,7 @@ type Querier interface {
 	ListDeviceKeysForUserAllGenerations(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error)
 	ListDirectoryRoles(ctx context.Context) ([]DirectoryRole, error)
 	ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error)
+	// Oldest first in queue order (seq), so that events of one transaction keep their order.
 	ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutboxParams) ([]BridgeOutbox, error)
 	ListFeedItemsAfter(ctx context.Context, arg ListFeedItemsAfterParams) ([]FeedItem, error)
 	ListFeedRevocations(ctx context.Context) ([]FeedItem, error)

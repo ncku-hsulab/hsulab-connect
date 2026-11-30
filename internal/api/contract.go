@@ -908,6 +908,13 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 				return err
 			}
 		}
+		// The root the reset replaces: the chainSeq 0 entry of the newest generation (nil on a first chain).
+		var previousRoot *db.UserDeviceKey
+		for i := range rows {
+			if rows[i].ChainSeq == 0 && (previousRoot == nil || rows[i].ChainGeneration > previousRoot.ChainGeneration) {
+				previousRoot = &rows[i]
+			}
+		}
 		gen, err := q.NewestChainGeneration(ctx, p.UserID)
 		if err != nil {
 			return internalErr(err)
@@ -918,6 +925,13 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 		})
 		if err != nil {
 			return internalErr(err)
+		}
+		// The new root is trusted on first use, like a first-use root: method first_use. The reset notice goes first.
+		if err := s.recordChainReset(ctx, q, p.UserID, root, previousRoot, link.Label); err != nil {
+			return err
+		}
+		if err := s.recordChainCreated(ctx, q, p.UserID, root, "first_use", link.Label); err != nil {
+			return err
 		}
 		if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
 			"userId": p.UserID.String(), "deviceKeyId": root.ID.String(), "keyId": policy.KeyIDFor(pub), "revoked": false,

@@ -80,6 +80,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		LatestDaemonVersion: cfg.LatestDaemonVersion,
 		PortalOrigin:        cfg.PortalOrigin,
 		TrustedProxies:      cfg.TrustedProxyCIDRs,
+		ChainResetNotify:    cfg.ChainResetNotify,
 	}, api.Deps{Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: metricsSource(cfg, log)})
 
 	public := &http.Server{

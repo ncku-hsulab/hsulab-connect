@@ -25,6 +25,9 @@ type apiConfig struct {
 	Audience           string
 	Issuer             string
 	PortalOrigin       string
+	// ChainResetNotify sends connect.chain_reset (CONNECT_CHAIN_RESET_NOTIFY). Default false: Portal must allow the
+	// topic first, or every reset would produce a rejected notification.
+	ChainResetNotify bool
 	// PortalBridgeURL is the base URL of the Portal bridge calls (P1 to P5). It defaults to PortalOrigin.
 	// Set it to the in-cluster Portal service in production (HSULAB_PORTAL_BRIDGE_URL). JWT issuer and JWKS
 	// validation stay on PortalOrigin.
@@ -107,6 +110,9 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 	var err error
 	// Off by default: production runs `hsulab-connect migrate` as its own step, before the API is updated.
 	if cfg.MigrateEnabled, err = boolEnv(getenv, "CONNECT_MIGRATE", false); err != nil {
+		errs = append(errs, err)
+	}
+	if cfg.ChainResetNotify, err = boolEnv(getenv, "CONNECT_CHAIN_RESET_NOTIFY", false); err != nil {
 		errs = append(errs, err)
 	}
 	if cfg.SSHCACreate, err = boolEnv(getenv, "CONNECT_SSH_CA_CREATE", false); err != nil {

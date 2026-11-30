@@ -75,6 +75,12 @@ func newFixture(t *testing.T) *fixture {
 // newFixtureWith builds the fixture; signer (may be nil) provides SSH certificates.
 func newFixtureWith(t *testing.T, signer api.SSHSigner) *fixture {
 	t.Helper()
+	return newFixtureOpts(t, signer, nil)
+}
+
+// newFixtureOpts is newFixtureWith with a hook that changes the server configuration before it starts.
+func newFixtureOpts(t *testing.T, signer api.SSHSigner, mutate func(*api.Config)) *fixture {
+	t.Helper()
 	st := storetest.Open(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -82,7 +88,7 @@ func newFixtureWith(t *testing.T, signer api.SSHSigner) *fixture {
 	}
 	verifier := auth.NewVerifier(auth.VerifierConfig{Issuer: testIssuer, Audience: testAudience},
 		auth.StaticKeys{testKid: &key.PublicKey}, nil)
-	srv := api.New(api.Config{
+	cfg := api.Config{
 		Audience:        testAudience,
 		Issuer:          testIssuer,
 		CORSOrigin:      testPortal,
@@ -91,7 +97,11 @@ func newFixtureWith(t *testing.T, signer api.SSHSigner) *fixture {
 		ActionTokenKey:  bytes.Repeat([]byte{7}, 32),
 		PublicAPIBase:   "https://connect.hsulab.net/api/v1",
 		PortalOrigin:    testPortal,
-	}, api.Deps{Store: st, Verifier: verifier, SSH: signer})
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	srv := api.New(cfg, api.Deps{Store: st, Verifier: verifier, SSH: signer})
 	f := &fixture{t: t, st: st, srv: srv, jwtKey: key, users: map[string]*user{}, now: time.Now()}
 	f.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(f.ts.Close)

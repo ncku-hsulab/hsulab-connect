@@ -266,7 +266,7 @@ Connect never calls any other Portal endpoint.
 |---|---|---|---|
 | P1 | `GET /api/v1/connect-bridge/stream?generation&digest` | `stream:read`; one long poll per credential (second gets 409); waits up to 25 s; gzip; full snapshot at most once per minute unless the digest mismatches | One leader holds `pg_try_advisory_lock` in the `connect` database. Applies snapshot or delta to `directory_*`, then stores `generation` and `digest` in `directory_state`. Triggers: users, roles, statuses, machine-attached routes. |
 | P2 | `GET /api/v1/connect-bridge/stream-keys` | public, cacheable 1 h | Verifies P1 signatures. Refetched on unknown key ID. |
-| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, optionally `connect.machine_offline`. Batched. Retries with backoff while Portal is down. |
+| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
 | P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
 
@@ -1666,3 +1666,52 @@ What Connect checks, and the errors: the payload must equal the draft byte for b
 
 Test: `TestPendingPasskeyRootFlow` (`internal/api/devicekeys_pending_test.go`) runs this exact sequence with a software passkey.
 No Connect change was needed for D6.
+
+### 12.1a (continued) Implementation status (chain-root notices, 2026-11-30)
+
+Portal keeps `User.connectChainCreatedAt`, set when it accepts `connect.chain_created`, and uses it to offer a chain-root link at
+sign-in. Connect must therefore queue `connect.chain_created` exactly once for every root it creates, and `connect.chain_reset`
+when a chain is reset so Portal can clear that timestamp. Migration `00016_bridge_outbox_order`.
+
+**Audit: every path that creates a chain root** (each queues `connect.chain_created` once, keyed `connect.chain_created:<root row ID>`;
+a repeat of the same request is refused and queues nothing):
+
+| Path | Root method | Code | Test |
+|---|---|---|---|
+| `POST /device-keys` with `{passkeyRoot, link}` (D6 token path) | `passkey` | `createPasskeyRootLink` → `storePasskeyRootLink` | `TestChainCreatedOnceForPasskeyRootLink` |
+| `POST /device-keys/pending/{code}/link` with `passkeyRoot` (pending page) | `passkey` | `linkPendingDevice` → `storePasskeyRootLink` | `TestChainCreatedOnceForPendingPasskeyLink` |
+| `POST /device-keys` with `{chainRoot}` (dashboard root-only document) | `passkey` | `createChainRoot` | `TestChainCreatedOnceForRootDocument` |
+| CLI first-use root (no passkey, recent sign-in) | `first_use` | `createDeviceKey` (root branch), now through `recordChainCreated` | `TestChainCreatedOnceForFirstUseRoot` |
+| Chain re-created after a reset (`POST /device-keys/reset`) | `first_use` | `resetChain` | `TestChainResetQueuesCreatedAfterResetAndGatesReset` |
+| Enrollment approval (`MACHINE` link) | none | Not a root: a MACHINE link needs an active signer in the chain, so it cannot root one | `TestChainCreatedNotQueuedByMachineLinks` |
+
+The reset method is `first_use`: the new root is trusted on first use within the five-minute sign-in window, the same rule as a
+first-use root. Portal's `method` enum is `passkey | first_use`, so no new value is needed.
+
+**Ordering (migration 00016).** Events queued in one transaction used to share `created_at`, so their order was undefined. The
+dispatcher now sends the outbox in `seq` order (a monotonic identity). A reset queues `connect.chain_reset` before
+`connect.chain_created` of the new root, so Portal clears on reset and then sets again.
+
+**`connect.chain_created` (unchanged).** Portal's strict schema (`connectChainCreated`, `features/notifications/catalog.ts`):
+```json
+{"id":"connect.chain_created:<rootRowId>","topic":"connect.chain_created","recipient":"<userId>",
+ "data":{"chainRootKeyId":"sha256:<64 hex>","deviceLabel":"<1-80 chars>","method":"passkey"}}
+```
+`method` is `passkey` or `first_use`. `chainRootKeyId` is `KeyIDFor` of the root's public key.
+
+**`connect.chain_reset` (new; Portal must add it first).** Sent only when `CONNECT_CHAIN_RESET_NOTIFY=true`:
+```json
+{"id":"connect.chain_reset:<newRootRowId>","topic":"connect.chain_reset","recipient":"<userId>",
+ "data":{"chainRootKeyId":"sha256:<new root, 64 hex>","previousChainRootKeyId":"sha256:<old root, 64 hex>" or null,
+         "deviceLabel":"<1-80 chars>","reason":"reset"}}
+```
+Portal must (1) add the topic to `connectTopics` in its catalog, with a strict schema equal to the data above, and (2) clear
+`connectChainCreatedAt` on it, before Connect turns the flag on. Until then, a reset would produce rejected notifications, which is
+why the flag defaults to off. The `reason` is always `reset` for now. An "emptied" chain without a new root does not exist:
+every reset creates the new root in the same transaction.
+
+**Config.** `CONNECT_CHAIN_RESET_NOTIFY` (default `false`). The flag only gates `connect.chain_reset`; `connect.chain_created` is
+always sent.
+
+**Tests.** `internal/api/chain_created_test.go` (one per path, plus the reset with the flag on and off, and the order of reset and
+created). The harness gained `newFixtureOpts` for configuration changes.

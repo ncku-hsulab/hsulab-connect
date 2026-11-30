@@ -35,12 +35,14 @@ const maxBodyBytes = 1 << 20
 
 // Config holds the deployment values the API needs. Validation happens in the command.
 type Config struct {
-	Audience        string
-	Issuer          string
-	CORSOrigin      string
-	WebAuthnRPID    string
-	WebAuthnOrigins []string
-	ActionTokenKey  []byte
+	// ChainResetNotify sends connect.chain_reset when a chain is reset. Off until Portal allows the topic.
+	ChainResetNotify bool
+	Audience         string
+	Issuer           string
+	CORSOrigin       string
+	WebAuthnRPID     string
+	WebAuthnOrigins  []string
+	ActionTokenKey   []byte
 	// PublicAPIBase is the externally visible API base, used in push action URLs (D4).
 	PublicAPIBase string
 	// PortalOrigin is the Portal origin, used in enrollment verification links.

@@ -47,6 +47,7 @@ type BridgeOutbox struct {
 	LastError     pgtype.Text
 	CreatedAt     pgtype.Timestamptz
 	DoneAt        pgtype.Timestamptz
+	Seq           pgtype.Int8
 }
 
 type DeviceLinkRequest struct {
