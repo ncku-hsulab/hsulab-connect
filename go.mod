@@ -82,5 +82,3 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
-
-replace github.com/ncku-hsulab/hsulab-connect-protocol => ../hsulab-connect-protocol

@@ -2,9 +2,6 @@
 # One binary, two roles: `api` (connect-api) and `relay` (connect-relay), chosen by the argument.
 FROM golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
 WORKDIR /src
-# The protocol module (go.mod replace). Interim: a sibling checkout passed as the "protocol"
-# build context until the module is published; then drop this line and the replace.
-COPY --from=protocol . /hsulab-connect-protocol
 COPY go.mod go.sum ./
 RUN go mod download
 # Explicit inputs only: deploy/local (with generated local keys) and docs never enter the build.

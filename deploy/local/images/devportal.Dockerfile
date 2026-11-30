@@ -2,8 +2,6 @@
 # Never used for a release: release images come from the root Dockerfile, which does not build this.
 FROM golang:1.27 AS build
 WORKDIR /src
-# Interim sibling protocol module (see the root Dockerfile); pass it as the "protocol" build context.
-COPY --from=protocol . /hsulab-connect-protocol
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
