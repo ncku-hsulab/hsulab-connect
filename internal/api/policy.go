@@ -1,0 +1,519 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+)
+
+// verifier is the WebAuthn expectation of this deployment (RP ID and origins, design 4.2, Q7).
+func (s *Server) policyVerifier() policy.Verifier {
+	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins}
+}
+
+// revokedGrantIDs returns the grant IDs that were revoked on the server. Such IDs never come back.
+func revokedGrantIDs(grants []db.MachineGrant) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, g := range grants {
+		if g.RevokedAt.Valid {
+			out[g.ID.String()] = struct{}{}
+		}
+	}
+	return out
+}
+
+// revokedKeysOf maps the key IDs of the revoked entries in one user's chain to their
+// revokedAtChainSeq (the chain length at revocation).
+func revokedKeysOf(rows []db.UserDeviceKey) map[string]uint64 {
+	out := map[string]uint64{}
+	for _, k := range rows {
+		if k.RevokedAt.Valid {
+			out[policy.KeyIDFor(k.PublicKey)] = uint64(k.RevokedAtChainSeq.Int32) //nolint:gosec // chain positions are small non-negative counters
+		}
+	}
+	return out
+}
+
+// chainRootKeyID returns the key ID of the chain root (chain_seq 0) among a user's chain rows.
+func chainRootKeyID(rows []db.UserDeviceKey) (string, bool) {
+	for _, k := range rows {
+		if k.ChainSeq == 0 {
+			return policy.KeyIDFor(k.PublicKey), true
+		}
+	}
+	return "", false
+}
+
+// checkGranteeRoot verifies that a user grantee's pinned chain root is that user's current root.
+func checkGranteeRoot(ctx context.Context, q *db.Queries, g policy.Grantee) error {
+	if g.Type != "user" {
+		return nil
+	}
+	uid, err := uuid.Parse(g.ID)
+	if err != nil {
+		return unprocessable("document_invalid", "grantee id")
+	}
+	rows, err := q.ListDeviceKeysForUser(ctx, uid)
+	if err != nil {
+		return internalErr(err)
+	}
+	root, ok := chainRootKeyID(rows)
+	if !ok || root != g.ChainRootKeyID {
+		return unprocessable("grantee_chain_mismatch", "the grantee's chainRootKeyId is not the user's chain root")
+	}
+	return nil
+}
+
+// revokedSignerKeys returns the revoked device keys of every pinned signer chain, with their
+// revokedAtChainSeq. The verifier refuses new signatures by them and chain links from that position.
+func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (map[string]uint64, error) {
+	out := map[string]uint64{}
+	for _, sg := range signers {
+		uid, err := uuid.Parse(sg.UserID)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		rows, err := q.ListDeviceKeysForUser(ctx, uid)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		for id, at := range revokedKeysOf(rows) {
+			out[id] = at
+		}
+	}
+	return out, nil
+}
+
+// currentState rebuilds the verifier's chain state from the stored envelope. The signer set of the
+// current version is the set that may sign the next one.
+func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, grants []db.MachineGrant) (policy.MachineState, policy.MachinePolicy, error) {
+	if len(m.PolicyEnvelope) == 0 {
+		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(fmt.Errorf("machine %s has no policy", m.ID))
+	}
+	env, err := policy.DecodeEnvelope(m.PolicyEnvelope)
+	if err != nil {
+		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(err)
+	}
+	raw, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(err)
+	}
+	var doc policy.MachinePolicy
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(err)
+	}
+	revokedKeys, err := revokedSignerKeys(ctx, q, doc.Signers)
+	if err != nil {
+		return policy.MachineState{}, policy.MachinePolicy{}, err
+	}
+	st := policy.MachineState{
+		MachineID:    m.ID.String(),
+		MachineKeyID: policy.KeyIDFor(m.PublicKey),
+		OwnerUserID:  doc.OwnerUserID,
+		Version:      uint64(m.PolicyVersion), //nolint:gosec // values bounded by validation or by the database type
+		HeadHash:     m.PolicyHeadHash.String,
+		Signers:      doc.Signers,
+		Revoked:      revokedGrantIDs(grants),
+		RevokedKeys:  revokedKeys,
+	}
+	// The machine key is pinned so that a local reset-lock version signed by it is accepted (I4 follow-ups).
+	st, err = st.WithMachineKey(m.PublicKey)
+	if err != nil {
+		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(err)
+	}
+	return st, doc, nil
+}
+
+// policyConflict maps the chain-position failures to 409 with the current head (openapi VersionConflict).
+func policyConflict(m db.Machine, err error) error {
+	return &problemError{
+		status: http.StatusConflict, code: "policy_version_conflict", title: "Policy version conflict",
+		detail: policy.CodeOf(err),
+		extra: map[string]any{
+			"currentVersion":  m.PolicyVersion,
+			"currentHeadHash": textOrNil(m.PolicyHeadHash),
+		},
+	}
+}
+
+// rejectPolicy maps a verification failure to a 422 that names the rule (openapi Unprocessable).
+func rejectPolicy(err error) error {
+	code := policy.CodeOf(err)
+	if code == "" {
+		code = "document_invalid"
+	}
+	return unprocessable(code, err.Error())
+}
+
+// acceptPolicy verifies env against the stored chain and stores it. It runs inside q's transaction.
+// requestGrants maps grant IDs introduced by an approval to the access request they answer.
+func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUID, machineID uuid.UUID, env policy.Envelope, requestGrants map[string]uuid.UUID) (policy.MachinePolicy, error) {
+	if len(env.Signatures) == 0 {
+		return policy.MachinePolicy{}, unprocessable("no_signature", "envelope has no signatures")
+	}
+	m, err := q.GetMachine(ctx, machineID)
+	if err != nil {
+		if noRows(err) {
+			return policy.MachinePolicy{}, notFound()
+		}
+		return policy.MachinePolicy{}, internalErr(err)
+	}
+	grants, err := q.ListGrantsForMachine(ctx, machineID)
+	if err != nil {
+		return policy.MachinePolicy{}, internalErr(err)
+	}
+	st, _, err := s.currentState(ctx, q, m, grants)
+	if err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	doc, next, err := st.AcceptPolicy(env, s.policyVerifier(), s.now())
+	if err != nil {
+		switch policy.CodeOf(err) {
+		case policy.CodePolicyRollback, policy.CodePolicyVersionGap, policy.CodePolicyPrevHashMismatch:
+			return policy.MachinePolicy{}, policyConflict(m, err)
+		}
+		return policy.MachinePolicy{}, rejectPolicy(err)
+	}
+	canonical, err := env.Canonical()
+	if err != nil {
+		return policy.MachinePolicy{}, internalErr(err)
+	}
+	updated, err := q.UpdateMachinePolicy(ctx, db.UpdateMachinePolicyParams{
+		NextVersion:     int64(next.Version), //nolint:gosec // values bounded by validation or by the database type
+		HeadHash:        pgtype.Text{String: next.HeadHash, Valid: true},
+		Envelope:        canonical,
+		ID:              machineID,
+		ExpectedVersion: m.PolicyVersion,
+	})
+	if err != nil {
+		if noRows(err) {
+			// Another writer moved the chain between the read and the compare-and-set.
+			current, rerr := q.GetMachine(ctx, machineID)
+			if rerr != nil {
+				return policy.MachinePolicy{}, internalErr(rerr)
+			}
+			return policy.MachinePolicy{}, policyConflict(current, errors.New("concurrent update"))
+		}
+		return policy.MachinePolicy{}, internalErr(err)
+	}
+	_ = updated
+	// A local reset-lock version replaces the signers. The replaced ones are told too (PROTOCOL.md 12.1, I5).
+	var replaced []policy.SignerChain
+	if st.SignedByMachineKey(env) {
+		replaced = st.Signers
+	}
+	if err := s.mirrorPolicy(ctx, q, actor, machineID, doc, grants, requestGrants, next.Version, env.Signatures[0].KeyID, replaced); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	if err := s.recordPolicyVersion(ctx, q, actor, machineID, next.Version, next.HeadHash, env.Signatures[0].KeyID, canonical, doc.IssuedAt.Time); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	// A version issued after a reduction supersedes it (PROTOCOL.md 12.1a).
+	if err := s.clearReductions(ctx, q, machineID, doc.IssuedAt.Time); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	if err := s.refreshAccessViews(ctx, q, machineID); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	feedPayload := map[string]any{
+		"version":  next.Version,
+		"headHash": next.HeadHash,
+		"envelope": string(canonical),
+	}
+	if _, err := store.AppendFeed(ctx, q, "policy", &machineID, feedPayload); err != nil {
+		return policy.MachinePolicy{}, internalErr(err)
+	}
+	if err := s.audit(ctx, q, actor, &machineID, "policy.accepted", fmt.Sprintf("version %d", next.Version), map[string]any{"version": next.Version}); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	return doc, nil
+}
+
+// mirrorPolicy copies services and grants of an accepted document into the mirror tables. Grants
+// that disappear from the document are revoked on the server and reported on the feed.
+// signedBy is the key ID of the signer that introduced this version. Grants new in it record it.
+// replaced are the signers a local reset-lock version replaced; they are notified of grants it adds.
+func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machineID uuid.UUID, doc policy.MachinePolicy, before []db.MachineGrant, requestGrants map[string]uuid.UUID, version uint64, signedBy string, replaced []policy.SignerChain) error {
+	if err := q.DeleteMachineServices(ctx, machineID); err != nil {
+		return internalErr(err)
+	}
+	for _, svc := range doc.Services {
+		if err := q.InsertMachineService(ctx, db.InsertMachineServiceParams{
+			MachineID: machineID, Name: svc.Name, Protocol: svc.Protocol, Port: int32(svc.Port), PublicRoute: svc.PublicRoute, //nolint:gosec // values bounded by validation or by the database type
+		}); err != nil {
+			return internalErr(err)
+		}
+	}
+	inDoc := map[string]bool{}
+	activeBefore := map[string]bool{}
+	for _, g := range before {
+		if !g.RevokedAt.Valid {
+			activeBefore[g.ID.String()] = true
+		}
+	}
+	for _, g := range doc.Grants {
+		gid, err := uuid.Parse(g.ID)
+		if err != nil {
+			return unprocessable("document_invalid", "grant id")
+		}
+		inDoc[g.ID] = true
+		arg := db.UpsertPolicyGrantParams{
+			ID:            gid,
+			MachineID:     machineID,
+			Permissions:   g.Permissions,
+			SshAccounts:   g.SSHAccounts,
+			PolicyVersion: int64(version), //nolint:gosec // values bounded by validation or by the database type
+		}
+		if g.ExpiresAt != nil {
+			arg.ExpiresAt = pgtype.Timestamptz{Time: g.ExpiresAt.Time, Valid: true}
+		}
+		if g.Grantee.Type == "user" {
+			arg.GranteeUserID = uuid.NullUUID{UUID: uuid.MustParse(g.Grantee.ID), Valid: true}
+		} else {
+			arg.GranteeRoleID = uuid.NullUUID{UUID: uuid.MustParse(g.Grantee.ID), Valid: true}
+		}
+		if g.DeviceKey != "" {
+			dk, err := deviceKeyForKeyID(ctx, q, uuid.MustParse(g.Grantee.ID), g.Grantee.Type == "user", g.DeviceKey)
+			if err != nil {
+				return err
+			}
+			arg.DeviceKeyID = uuid.NullUUID{UUID: dk, Valid: true}
+		}
+		if rid, ok := requestGrants[g.ID]; ok {
+			arg.RequestID = uuid.NullUUID{UUID: rid, Valid: true}
+		}
+		if err := checkGranteeRoot(ctx, q, g.Grantee); err != nil {
+			return err
+		}
+		if err := q.UpsertPolicyGrant(ctx, arg); err != nil {
+			return internalErr(err)
+		}
+		if !activeBefore[g.ID] {
+			if err := s.notifyGrantAdded(ctx, q, machineID, doc, g, replaced); err != nil {
+				return err
+			}
+		}
+		if err := q.SetGrantIntroducedBy(ctx, db.SetGrantIntroducedByParams{ID: gid, IntroducedByKeyID: pgtype.Text{String: signedBy, Valid: signedBy != ""}}); err != nil {
+			return internalErr(err)
+		}
+	}
+	for _, g := range before {
+		if g.RevokedAt.Valid || inDoc[g.ID.String()] {
+			continue
+		}
+		if _, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, MachineID: machineID, RevokedByID: uuid.NullUUID{UUID: actor, Valid: true}}); err != nil {
+			if noRows(err) {
+				continue
+			}
+			return internalErr(err)
+		}
+		if _, err := store.AppendFeed(ctx, q, "revocation", &machineID, map[string]any{"revocationKind": "grant", "grantId": g.ID.String()}); err != nil {
+			return internalErr(err)
+		}
+	}
+	return s.refreshAccessViews(ctx, q, machineID)
+}
+
+// deviceKeyForKeyID finds the chain entry of a user whose key ID matches a grant's deviceKey.
+func deviceKeyForKeyID(ctx context.Context, q *db.Queries, userID uuid.UUID, isUser bool, keyID string) (uuid.UUID, error) {
+	if !isUser {
+		return uuid.Nil, unprocessable("device_key_unknown", "device-bound grants must name a user")
+	}
+	keys, err := q.ListDeviceKeysForUser(ctx, userID)
+	if err != nil {
+		return uuid.Nil, internalErr(err)
+	}
+	for _, k := range keys {
+		if policy.KeyIDFor(k.PublicKey) == keyID {
+			return k.ID, nil
+		}
+	}
+	return uuid.Nil, unprocessable("device_key_unknown", "deviceKey is not in the grantee's chain")
+}
+
+// audit appends an audit event in the caller's transaction, so a state change and its audit row
+// commit or roll back together. Details never contain keys, tokens or payloads.
+func (s *Server) audit(ctx context.Context, q *db.Queries, actor uuid.UUID, machineID *uuid.UUID, action, subject string, detail map[string]any) error {
+	var raw []byte
+	if detail != nil {
+		b, err := json.Marshal(detail)
+		if err != nil {
+			return internalErr(err)
+		}
+		raw = b
+	}
+	arg := db.InsertAuditEventParams{Action: action, Subject: pgtextOrNull(subject), Detail: raw}
+	if actor != uuid.Nil {
+		arg.ActorUserID = uuid.NullUUID{UUID: actor, Valid: true}
+	}
+	if machineID != nil {
+		arg.MachineID = uuid.NullUUID{UUID: *machineID, Valid: true}
+	}
+	if err := q.InsertAuditEvent(ctx, arg); err != nil {
+		return internalErr(err)
+	}
+	return nil
+}
+
+func pgtextOrNull(s string) pgtype.Text {
+	return pgtype.Text{String: s, Valid: s != ""}
+}
+
+// policyUpload handles POST /machines/{id}/policy.
+func (s *Server) uploadPolicy(w http.ResponseWriter, r *http.Request, p principal) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	a, err := s.loadAccess(r.Context(), p, id, false)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !a.canApproveRequests() {
+		s.fail(w, forbidden("not_a_signer"))
+		return
+	}
+	env, err := readEnvelope(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var doc policy.MachinePolicy
+	err = s.st.InTx(r.Context(), func(q *db.Queries) error {
+		d, err := s.acceptPolicy(r.Context(), q, p.UserID, id, env, nil)
+		doc = d
+		return err
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"machineId": id.String(), "version": doc.Version, "headHash": policy.HashBase64URL(mustPayload(env)),
+	})
+}
+
+// readEnvelope reads a signed envelope and enforces the strict envelope decoding of pkg/policy.
+func readEnvelope(r *http.Request) (policy.Envelope, error) {
+	raw, err := readRaw(r)
+	if err != nil {
+		return policy.Envelope{}, err
+	}
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return policy.Envelope{}, unprocessable("document_invalid", "envelope: "+err.Error())
+	}
+	return env, nil
+}
+
+func mustPayload(env policy.Envelope) []byte {
+	b, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// policyDraft handles GET /machines/{id}/policy/draft. The draft is the current document with the
+// next version and head; the client re-validates and signs it. It adds no changes by itself.
+func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	a, err := s.loadAccess(r.Context(), p, id, false)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !a.canApproveRequests() {
+		s.fail(w, forbidden("not_a_signer"))
+		return
+	}
+	st, doc, err := s.currentState(r.Context(), s.st.Queries(), a.machine, a.grants)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	ctx := r.Context()
+	reds, err := activeReductions(ctx, s.st.Queries(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	foldReductionsIntoPolicy(&doc, reds)
+	issued := s.now().UTC().Truncate(time.Second)
+	for _, rd := range reds {
+		// The next version must be issued after every active reduction, or accepting it would not
+		// clear them (PROTOCOL.md 12.1a).
+		if !issued.After(rd.ServerTime.Time) {
+			issued = rd.ServerTime.Time.Add(time.Second)
+		}
+	}
+	doc.Version = st.Version + 1
+	doc.PrevHash = st.HeadHash
+	doc.IssuedAt = policy.NewTimestamp(issued)
+	raw, err := jcs.Marshal(doc)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	out := map[string]any{
+		"machineId": id.String(),
+		"version":   doc.Version,
+		"prevHash":  doc.PrevHash,
+		"payload":   policy.EncodeBase64URL(raw),
+		"challenge": policy.HashBase64URL(raw),
+		"signers":   doc.Signers,
+	}
+	// The caller's chain proof travels with the envelope when the caller signs for a pinned chain (PROTOCOL.md 12.1a).
+	if proof, ok := s.signerChainProof(ctx, p, doc.Signers); ok {
+		out["chains"] = []policy.ChainProof{proof}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// signerChainProof returns the caller's full device chain as one proof, when the caller's root is a pinned
+// signer and the chain fits the envelope limit (32 links).
+func (s *Server) signerChainProof(ctx context.Context, p principal, signers []policy.SignerChain) (policy.ChainProof, bool) {
+	rows, err := s.st.Queries().ListDeviceKeysForUser(ctx, p.UserID)
+	if err != nil || len(rows) == 0 || len(rows) > 32 {
+		return policy.ChainProof{}, false
+	}
+	root, ok := chainRootKeyID(rows)
+	if !ok {
+		return policy.ChainProof{}, false
+	}
+	pinned := false
+	for _, sg := range signers {
+		if sg.UserID == p.UserID.String() && sg.RootKeyID == root {
+			pinned = true
+		}
+	}
+	if !pinned {
+		return policy.ChainProof{}, false
+	}
+	links := make([]policy.Envelope, 0, len(rows))
+	for _, k := range rows {
+		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
+		if err != nil {
+			return policy.ChainProof{}, false
+		}
+		links = append(links, env)
+	}
+	return policy.ChainProof{Links: links}, true
+}

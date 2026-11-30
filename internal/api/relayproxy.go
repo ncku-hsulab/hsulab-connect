@@ -1,0 +1,53 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// RelayMetrics reads a machine's usage samples from the relay's internal API (PROTOCOL.md 7). The
+// relay keeps samples in memory only, so a relay restart empties them.
+type RelayMetrics struct {
+	base   string
+	client *http.Client
+}
+
+// NewRelayMetrics returns a client for the relay's internal origin. client should carry the mTLS
+// configuration when the relay requires client certificates.
+func NewRelayMetrics(base string, client *http.Client) *RelayMetrics {
+	return &RelayMetrics{base: base, client: client}
+}
+
+// Samples implements MetricsSource. Requests within the last hour use the 1 h range.
+func (m *RelayMetrics) Samples(ctx context.Context, machineID uuid.UUID, since time.Time) ([]map[string]any, error) {
+	rng := "24h"
+	if time.Since(since) <= time.Hour+time.Minute {
+		rng = "1h"
+	}
+	u := fmt.Sprintf("%s/internal/machines/%s/metrics?range=%s", m.base, machineID, rng)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil) //nolint:gosec // base is operator configuration; the ID is a UUID
+	if err != nil {
+		return nil, err
+	}
+	resp, err := m.client.Do(req) //nolint:gosec // see request construction above
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("relay metrics status %d", resp.StatusCode)
+	}
+	var out struct {
+		Samples []map[string]any `json:"samples"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Samples, nil
+}

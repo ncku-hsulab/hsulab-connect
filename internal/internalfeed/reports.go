@@ -1,0 +1,241 @@
+package internalfeed
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+)
+
+// MaxReportBatch bounds one POST /internal/reports body.
+const MaxReportBatch = 500
+
+// reports consumes the relay's typed reports (PROTOCOL.md 12.1, S4). Every item has a type and a
+// machineId. Items the relay has already verified are still checked where the signed document is
+// stored: host keys are verified against the machine key pinned in the database.
+//
+//	inventory      {hash, cpuModel, cpuCores, memoryTotalBytes, gpus, disks}  written when the hash changes
+//	host_keys      {signedDocument}                                           verified, then stored
+//	policy_result  {version, ok, errorCode}                                   applied state
+//	command_result {commandId, ok, errorCode}                                 clears the pending command
+//	grant_notice   {notice}                                                   logged only (see report)
+//	route_state    {routes: [{routeId, health}]}                              replaces the stored route health
+//	account_removal_result  {removalId, ok, errorCode}                         terminal result of a removal
+//	account_create_result   {confirmationId, ok, errorCode}                    terminal result of a confirmation (created|failed)
+func (h *handler) reports(w http.ResponseWriter, r *http.Request) {
+	items, err := decodeList[map[string]any](r, MaxReportBatch)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := h.st.Queries()
+	for _, it := range items {
+		if err := h.applyReport(r, q, it); err != nil {
+			if errors.Is(err, errBadReport) {
+				h.log.Warn("report item rejected", "type", str(it, "type"))
+				continue
+			}
+			h.log.Error("report write failed", "type", str(it, "type"), "error", err.Error())
+			http.Error(w, "report write failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+var errBadReport = errors.New("bad report item")
+
+// resultCode stores a stable error code; an empty code (success) is NULL.
+func resultCode(code string) pgtype.Text {
+	return pgtype.Text{String: code, Valid: code != ""}
+}
+
+func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any) error {
+	ctx := r.Context()
+	machineID, err := uuid.Parse(str(it, "machineId"))
+	if err != nil {
+		return errBadReport
+	}
+	switch str(it, "type") {
+	case "inventory":
+		raw, err := json.Marshal(it)
+		if err != nil {
+			return errBadReport
+		}
+		hash := str(it, "hash")
+		if len(hash) != 64 {
+			return errBadReport
+		}
+		_, err = q.SetMachineInventory(ctx, db.SetMachineInventoryParams{
+			ID: machineID, Inventory: raw, InventoryHash: pgtype.Text{String: hash, Valid: true},
+		})
+		return err
+	case "host_keys":
+		return h.storeHostKeys(ctx, q, machineID, str(it, "signedDocument"))
+	case "policy_result":
+		if okBool(it, "ok") {
+			version, ok := it["version"].(float64)
+			if !ok || version < 1 {
+				return errBadReport
+			}
+			_, err := q.SetAppliedPolicyVersion(ctx, db.SetAppliedPolicyVersionParams{
+				ID: machineID, Version: pgtype.Int8{Int64: int64(version), Valid: true},
+			})
+			return err
+		}
+		h.log.Warn("policy rejected by daemon", "machine", machineID.String(), "code", str(it, "errorCode"))
+		return nil
+	case "command_result":
+		commandID := str(it, "commandId")
+		if commandID == "" {
+			return errBadReport
+		}
+		_, err := q.ClearPendingCommand(ctx, db.ClearPendingCommandParams{ID: machineID, CommandID: commandID})
+		return err
+	case "grant_notice":
+		// The notice must reach the owner by push and email through Portal P3, which has no topic
+		// for it yet. Until one exists the relay's copy is only counted here.
+		h.log.Info("grant notice received, not yet delivered", "machine", machineID.String())
+		return nil
+	case "account_removal_result":
+		// Terminal for the removal: a result only changes a queued removal (T-B3, PROTOCOL.md 12.1a).
+		removalID, err := uuid.Parse(str(it, "removalId"))
+		if err != nil {
+			return errBadReport
+		}
+		status := "failed"
+		if okBool(it, "ok") {
+			status = "succeeded"
+		}
+		_, err = q.SetAccountRemovalResult(ctx, db.SetAccountRemovalResultParams{
+			MachineID: machineID, RemovalID: removalID, Status: status, ResultCode: resultCode(str(it, "errorCode")),
+		})
+		return err
+	case "account_create_result":
+		confirmationID, err := uuid.Parse(str(it, "confirmationId"))
+		if err != nil {
+			return errBadReport
+		}
+		status := "failed"
+		if okBool(it, "ok") {
+			status = "created"
+		}
+		_, err = q.SetAccountConfirmationResult(ctx, db.SetAccountConfirmationResultParams{
+			MachineID: machineID, ID: confirmationID, Status: status, ResultCode: resultCode(str(it, "errorCode")),
+		})
+		return err
+	case "route_state":
+		return h.storeRouteState(ctx, q, machineID, it)
+	case "local_accounts":
+		return h.storeLocalAccounts(ctx, q, machineID, it)
+	case "session":
+		return h.storeSession(ctx, q, machineID, it)
+	default:
+		return errBadReport
+	}
+}
+
+// storeHostKeys verifies the signed host-keys document against the machine's stored key and keeps
+// the verified payload. A document that does not verify is rejected.
+func (h *handler) storeHostKeys(ctx context.Context, q *db.Queries, machineID uuid.UUID, encoded string) error {
+	raw, err := policy.DecodeBase64URL(encoded)
+	if err != nil {
+		return errBadReport
+	}
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return errBadReport
+	}
+	m, err := q.GetMachine(ctx, machineID)
+	if err != nil {
+		return errBadReport
+	}
+	key := policy.PinnedKey{ID: policy.KeyIDFor(m.PublicKey), Type: policy.KeyTypeEd25519, Public: m.PublicKey}
+	hk, err := policy.AcceptHostKeys(env, key, policy.Verifier{})
+	if err != nil || hk.MachineID != machineID.String() {
+		h.log.Warn("host keys rejected", "machine", machineID.String())
+		return errBadReport
+	}
+	stored, err := json.Marshal(hk)
+	if err != nil {
+		return err
+	}
+	// The envelope is kept as the machine signed it (canonical JSON), so clients can verify it themselves.
+	envelope, err := env.Canonical()
+	if err != nil {
+		return err
+	}
+	_, err = q.SetHostKeys(ctx, db.SetHostKeysParams{ID: machineID, HostKeys: stored, HostKeysEnvelope: envelope})
+	return err
+}
+
+// storeRouteState replaces the route health of a machine with the daemon's report (PROTOCOL.md
+// 12.1a, route_state). Health names arrive as ROUTE_HEALTH_*; unknown names are stored as
+// UNSPECIFIED. Route IDs that are not UUIDs are dropped.
+func (h *handler) storeRouteState(ctx context.Context, q *db.Queries, machineID uuid.UUID, it map[string]any) error {
+	routes, ok := it["routes"].([]any)
+	if !ok {
+		return errBadReport
+	}
+	if len(routes) > MaxRouteStateEntries {
+		return errBadReport
+	}
+	type entry struct {
+		id     uuid.UUID
+		health string
+	}
+	entries := make([]entry, 0, len(routes))
+	for _, raw := range routes {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return errBadReport
+		}
+		id, err := uuid.Parse(str(m, "routeId"))
+		if err != nil {
+			continue
+		}
+		entries = append(entries, entry{id: id, health: routeHealthName(str(m, "health"))})
+	}
+	if err := q.DeleteRouteStateForMachine(ctx, machineID); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := q.InsertRouteState(ctx, db.InsertRouteStateParams{MachineID: machineID, RouteID: e.id, Health: e.health}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MaxRouteStateEntries bounds one route_state report.
+const MaxRouteStateEntries = 1000
+
+// routeHealthName maps the protocol enum name to the stored value.
+func routeHealthName(s string) string {
+	switch s {
+	case "ROUTE_HEALTH_OK":
+		return "OK"
+	case "ROUTE_HEALTH_SERVICE_DOWN":
+		return "SERVICE_DOWN"
+	case "ROUTE_HEALTH_PORT_NOT_LISTENING":
+		return "PORT_NOT_LISTENING"
+	default:
+		return "UNSPECIFIED"
+	}
+}
+
+func str(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return s
+}
+
+func okBool(m map[string]any, k string) bool {
+	b, _ := m[k].(bool)
+	return b
+}

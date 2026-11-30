@@ -1,0 +1,620 @@
+{
+  "format": "hsulab-vectors/1",
+  "suite": "account-removal",
+  "cases": [
+    {
+      "name": "accepted: account removal signed by a device of a pinned chain",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9LHsicmVtb3ZlSG9tZSI6ZmFsc2UsInVzZXJuYW1lIjoiYm9iIn1dLCJpc3N1ZWRBdCI6IjIwMjYtMTEtMjlUMTE6NTg6MDBaIiwibWFjaGluZUlkIjoiN2QxZjRjNTItM2E4ZS00YjZkLTljMjEtNWUwYThmMmI5ZDEwIiwicmVtb3ZhbElkIjoiNmUwYjlkMmEtNGMxZi00ZThiLTlhN2QtM2Y1YzJiMWUwZDk5IiwidHlwZSI6ImhzdWxhYi5hY2NvdW50LXJlbW92YWwvMSJ9",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "PUpjC0Cy1_gNnCwk8hhchS2IUe_bQ_xZNelyevAFf72wcvqDVy9GpPJrGzW_OCU-KTyqZsGCKhDjkFoxFCP9Bg"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "accept": true
+      }
+    },
+    {
+      "name": "rejected: signer chain is not pinned",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDExOjU4OjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuYWNjb3VudC1yZW1vdmFsLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:a66956c535faceea0acf51ff4c744d190260f9df2f006811da8029b1455c5ec3",
+            "signature": "-Srot_YJfOJ2_EkJff3mPYMDLTKkjRI4hGJKtm6IHM-g72G2xCQA4KdyRKalH3oMbzaUdcT1Sln4e28GgY8NAA"
+          }
+        ]
+      },
+      "expect": {
+        "reject": "signer_not_in_previous_set"
+      }
+    },
+    {
+      "name": "rejected: issuedAt older than the freshness window",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI4VDExOjAwOjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuYWNjb3VudC1yZW1vdmFsLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "AfEQDY12wuPf2cS4OGy8eK3fZz1_S1R9cG7Ze-IWg3bm_XeRmXu5MJB4mt-tUSw5kpRRsTTc6Kq8nyIxEQL7AQ"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "account_removal_stale"
+      }
+    },
+    {
+      "name": "rejected: issuedAt ahead of the clock",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDEyOjEwOjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuYWNjb3VudC1yZW1vdmFsLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "nTQgdMjPlNG7p-RvpgAmgNi1U-tP_m7UJedCrLq5TDX4rVcMUCBPNg-fH98t4aOjgWSTWB8aVJQghep0jYYACg"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "issued_in_future"
+      }
+    },
+    {
+      "name": "rejected: another machine",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDExOjU4OjAwWiIsIm1hY2hpbmVJZCI6IjExMTExMTExLTIyMjItNDMzMy04NDQ0LTU1NTU1NTU1NTU5OSIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuYWNjb3VudC1yZW1vdmFsLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "pyYWnJdBlKUL_72POOLZJkEjP7EucnHzcaDc7f9H4euD5YVfIz8H0xiswpD9jzkysM6iZ9O1-IZoPuQ7r_czBw"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "document_machine_mismatch"
+      }
+    },
+    {
+      "name": "rejected: wrong type",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDExOjU4OjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuZ3JhbnQtbm90aWNlLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "mj5eAW5Wbx4dkd3bVAItRhYbpfkBqzDZg9zF_S_2r127gJRbojtImbhynP9DkfYjRl3-GnOWMFE66Aed_TV4Cg"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "document_type_mismatch"
+      }
+    },
+    {
+      "name": "rejected: duplicate account",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9LHsicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDExOjU4OjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuYWNjb3VudC1yZW1vdmFsLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "fQ7Yt0-ApfkvNg95ChKLutbuheM2nE5VH-e_eevewS_KEWHysW3oiJhpM_NxoSBtcvwKGT3tCJEqq2fotjNvDw"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "account_removal_invalid"
+      }
+    },
+    {
+      "name": "rejected: uppercase account name",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJSb290In1dLCJpc3N1ZWRBdCI6IjIwMjYtMTEtMjlUMTE6NTg6MDBaIiwibWFjaGluZUlkIjoiN2QxZjRjNTItM2E4ZS00YjZkLTljMjEtNWUwYThmMmI5ZDEwIiwicmVtb3ZhbElkIjoiNmUwYjlkMmEtNGMxZi00ZThiLTlhN2QtM2Y1YzJiMWUwZDk5IiwidHlwZSI6ImhzdWxhYi5hY2NvdW50LXJlbW92YWwvMSJ9",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "HnuOQ2gGUSKvtjXAsZA2hBPq2TZuVHRW0lsiOo32AAZU-nxajxb7DI0Mokc0UfLyrYGZheOISH3XgR7SYfsMCA"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "account_removal_invalid"
+      }
+    },
+    {
+      "name": "rejected: no accounts",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6bnVsbCwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDExOjU4OjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6IjZlMGI5ZDJhLTRjMWYtNGU4Yi05YTdkLTNmNWMyYjFlMGQ5OSIsInR5cGUiOiJoc3VsYWIuYWNjb3VudC1yZW1vdmFsLzEifQ",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "flqpFks5MwgYlWyRPEB-4g8CNORmZXBGGilCx5_CeYUtTpCXYIo3vqc8OPlXp_6HYGQHFu-EpO29019TdkotBg"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "account_removal_invalid"
+      }
+    },
+    {
+      "name": "rejected: removalId is not a UUID",
+      "now": "2026-11-29T12:00:00Z",
+      "verifier": {
+        "rpId": "portal.hsulab.net",
+        "origins": [
+          "https://portal.hsulab.net"
+        ]
+      },
+      "initial": {
+        "machineId": "7d1f4c52-3a8e-4b6d-9c21-5e0a8f2b9d10",
+        "machineKeyId": "sha256:220a99b63e5e71600768b5dc601fb35892a1bdb7e7a9e8e7cf7cf1ab8d709b92",
+        "ownerUserId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+        "version": 1,
+        "headHash": "K6lmR6R0pqK1wi5zZon_IQChEkQqrU7SucCEywUsSNw",
+        "signers": [
+          {
+            "userId": "5a9e2b41-0c7d-4f3e-8b65-1d2c3e4f5a60",
+            "chainRootKeyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54"
+          }
+        ],
+        "revokedGrantIds": [],
+        "revokedDeviceKeys": []
+      },
+      "envelope": {
+        "payload": "eyJhY2NvdW50cyI6W3sicmVtb3ZlSG9tZSI6dHJ1ZSwidXNlcm5hbWUiOiJhbGljZSJ9XSwiaXNzdWVkQXQiOiIyMDI2LTExLTI5VDExOjU4OjAwWiIsIm1hY2hpbmVJZCI6IjdkMWY0YzUyLTNhOGUtNGI2ZC05YzIxLTVlMGE4ZjJiOWQxMCIsInJlbW92YWxJZCI6Im5vdC1hLXV1aWQiLCJ0eXBlIjoiaHN1bGFiLmFjY291bnQtcmVtb3ZhbC8xIn0",
+        "signatures": [
+          {
+            "type": "ed25519",
+            "keyId": "sha256:0f9ac27daf8a99304f6538489a03546443dd2f0cb433006715df687de049f888",
+            "signature": "y7l-ONLsWF-OQqe73132DP-_LM-xZlfOnY2zEH5t9z7fzW6QIqBINAldDiGfmQ3UBYM7lPFly5IjdyXL26o8BA"
+          }
+        ],
+        "chains": [
+          {
+            "links": [
+              {
+                "payload": "eyJjaGFpblNlcSI6MCwibGFiZWwiOiJBIHJvb3QiLCJuZXdLZXkiOnsia2V5SWQiOiJzaGEyNTY6ZTA0MTQ0YzhlNTdiOGMzMDhiNmIxZDUzNTkxMDE4MWEyNWFkNDY3NjE2ZGVmZDk2YzhlMmM1MmI3NzY3ZWM1NCIsImxhYmVsIjoiQSByb290IiwicHVibGljS2V5IjoidjM2Z3BtMVZEczBubzBmd3FsTHViazFFN2p0d2JDY0x5WGI3V0FoUG8tVSIsInR5cGUiOiJlZDI1NTE5In0sIm5vaXNlS2V5IjoiVEtLbFBlQ21GSVBBNkV3WDlSdnNIMWl5S3dMVTlKTHlqMWJkMEFOR0J4QSIsInByZXZIYXNoIjoiIiwidHlwZSI6ImhzdWxhYi5kZXZpY2UtbGluay8xIiwidXNlcklkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIn0",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "O9kgea2I_A9rnLOow5DlK9TKSy7tqDIBk-9ZlR2N9xdMroGXnWZWOp4ND0AM1qUTz_gNBdPUpr31M-V6o3E7DA"
+                  }
+                ]
+              },
+              {
+                "payload": "eyJjaGFpblNlcSI6MSwibGFiZWwiOiJBMiIsIm5ld0tleSI6eyJrZXlJZCI6InNoYTI1NjowZjlhYzI3ZGFmOGE5OTMwNGY2NTM4NDg5YTAzNTQ2NDQzZGQyZjBjYjQzMzAwNjcxNWRmNjg3ZGUwNDlmODg4IiwibGFiZWwiOiJBMiIsInB1YmxpY0tleSI6IlNQRlh5NlM4TGtFWGVZTnUxV2F2RDM5U2txZUV0MUlBSktMcXRBVUxleWciLCJ0eXBlIjoiZWQyNTUxOSJ9LCJub2lzZUtleSI6InZURktwQ1VaYnItdS1Ydm5QS0N2RTlLOUtiYlQ5Wm1VUWNUZWlWVXV6MjgiLCJwcmV2SGFzaCI6Ik9wTGlneFZKd0tEVkl6S3JoTEJJM3ZDNmFRZ2R0eEFyS3VKaXNDQzNmbkkiLCJ0eXBlIjoiaHN1bGFiLmRldmljZS1saW5rLzEiLCJ1c2VySWQiOiI1YTllMmI0MS0wYzdkLTRmM2UtOGI2NS0xZDJjM2U0ZjVhNjAifQ",
+                "signatures": [
+                  {
+                    "type": "ed25519",
+                    "keyId": "sha256:e04144c8e57b8c308b6b1d535910181a25ad467616defd96c8e2c52b7767ec54",
+                    "signature": "Gr7D0hetlupMuzf9MfoxPnxs3EcL8_HXSxiz60SRE2eG5Q74mu_rV4P3jE8EczfOAOpyqsPjxRlL6WipWPTwDw"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "reject": "account_removal_invalid"
+      }
+    }
+  ]
+}

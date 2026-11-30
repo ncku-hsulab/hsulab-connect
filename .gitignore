@@ -1,0 +1,6 @@
+# Local tool state and build output
+/dist/
+/.mise/
+*.test
+*.out
+.DS_Store

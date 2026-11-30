@@ -1,0 +1,111 @@
+{
+  "format": "hsulab-vectors/1",
+  "suite": "wordlist",
+  "cases": [
+    {
+      "name": "empty input",
+      "input": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "indexes": [
+        270,
+        1134,
+        1214,
+        953,
+        733,
+        133
+      ],
+      "words": [
+        "dab",
+        "tasty",
+        "verse",
+        "shed",
+        "open",
+        "bunt"
+      ]
+    },
+    {
+      "name": "ascii text",
+      "input": "aHN1bGFi",
+      "sha256": "dc8d690d8d98694feb6733bcea1142fa5827e0692bf5627a65a122800107ab6e",
+      "indexes": [
+        1276,
+        273,
+        545,
+        631,
+        493,
+        1182
+      ],
+      "words": [
+        "wrist",
+        "dairy",
+        "heat",
+        "lemon",
+        "golf",
+        "tulip"
+      ]
+    },
+    {
+      "name": "all zero bytes",
+      "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "sha256": "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925",
+      "indexes": [
+        529,
+        590,
+        906,
+        1151,
+        1196,
+        869
+      ],
+      "words": [
+        "gut",
+        "jolt",
+        "salsa",
+        "tiara",
+        "uncle",
+        "rice"
+      ]
+    },
+    {
+      "name": "sha256 of label",
+      "input": "E41Kludz0aoZmq9F2VZfx4DWaFp1_o1y0aIhBQ88WJQ",
+      "sha256": "bcf7f6b87703c64824aaf1856949caa2de2a5f0985d57fdd817f6594c0dec31e",
+      "indexes": [
+        765,
+        1156,
+        988,
+        560,
+        1255,
+        430
+      ],
+      "words": [
+        "perm",
+        "tilt",
+        "skip",
+        "hunk",
+        "wind",
+        "flask"
+      ]
+    },
+    {
+      "name": "grant object (JCS)",
+      "input": "eyJleHBpcmVzQXQiOiIyMDI3LTAxLTAxVDAwOjAwOjAwWiIsImdyYW50ZWUiOnsiY2hhaW5Sb290S2V5SWQiOiJzaGEyNTY6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsImlkIjoiNWE5ZTJiNDEtMGM3ZC00ZjNlLThiNjUtMWQyYzNlNGY1YTYwIiwidHlwZSI6InVzZXIifSwiaWQiOiIwYjZmMWU3ZS0yZDRhLTRjMWItOWYzZS01YTdjOWQ4ZTFmMjAiLCJwZXJtaXNzaW9ucyI6WyJWSUVXIiwiU1NIIl0sInNzaEFjY291bnRzIjpbImFsaWNlIl19",
+      "sha256": "9a28223fe03722d728827e63ef682214ad79a43f871a19dc9e459d2bcfc6e13f",
+      "indexes": [
+        1097,
+        350,
+        467,
+        1076,
+        1111,
+        1231
+      ],
+      "words": [
+        "stung",
+        "duke",
+        "gag",
+        "stick",
+        "swell",
+        "wad"
+      ]
+    }
+  ]
+}

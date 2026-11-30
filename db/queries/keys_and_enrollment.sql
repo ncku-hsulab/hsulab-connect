@@ -1,0 +1,113 @@
+-- name: InsertDeviceKey :one
+-- Appends to the live chain (the newest generation of the user).
+INSERT INTO user_device_keys (user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, link_envelope, chain_generation)
+VALUES (@user_id, @kind, @public_key, @credential_id, @label, @signed_by_id, @signature, @chain_seq, @link_envelope,
+        (SELECT COALESCE(MAX(g.chain_generation), 0) FROM user_device_keys g WHERE g.user_id = @user_id))
+RETURNING *;
+
+-- name: InsertDeviceKeyInGeneration :one
+-- Starts a generation (chain reset): the root of the new chain, at an explicit generation.
+INSERT INTO user_device_keys (user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, link_envelope, chain_generation)
+VALUES (@user_id, @kind, @public_key, @credential_id, @label, @signed_by_id, @signature, @chain_seq, @link_envelope, @chain_generation)
+RETURNING *;
+
+-- name: NewestChainGeneration :one
+SELECT COALESCE(MAX(chain_generation), 0)::integer FROM user_device_keys WHERE user_id = @user_id;
+
+-- name: GetDeviceKey :one
+SELECT * FROM user_device_keys WHERE id = @id;
+
+-- name: ListDeviceKeysForUser :many
+-- The live chain: the newest generation only. Older generations were replaced by a chain reset.
+SELECT k.* FROM user_device_keys k
+WHERE k.user_id = @user_id
+  AND k.chain_generation = (SELECT COALESCE(MAX(g.chain_generation), 0) FROM user_device_keys g WHERE g.user_id = @user_id)
+ORDER BY k.chain_seq;
+
+-- name: ListDeviceKeysForUserAllGenerations :many
+SELECT * FROM user_device_keys WHERE user_id = @user_id ORDER BY chain_generation, chain_seq;
+
+-- name: ListUserIDsByKeyHashes :many
+-- Maps key IDs (hex SHA-256 of the public key) to the owning users of active chain entries.
+SELECT DISTINCT user_id FROM user_device_keys
+WHERE revoked_at IS NULL AND encode(sha256(public_key), 'hex') = ANY(@key_hashes::text[]);
+
+-- name: RevokeDeviceKey :one
+UPDATE user_device_keys
+SET revoked_at = now(),
+    revoked_at_chain_seq = @revoked_at_chain_seq
+WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
+RETURNING *;
+
+-- name: InsertMachineEnrollment :one
+INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at)
+VALUES (@id, @user_id, @code_hash, @public_key, @name, @kind, @expires_at)
+RETURNING *;
+
+-- name: GetMachineEnrollment :one
+SELECT * FROM machine_enrollments WHERE id = @id;
+
+-- name: GetMachineEnrollmentByCodeHash :one
+SELECT * FROM machine_enrollments WHERE code_hash = @code_hash;
+
+-- name: ConsumeMachineEnrollment :execrows
+-- Enrollment is single use and must still be inside its 10 minute window.
+UPDATE machine_enrollments
+SET consumed_at = now(), machine_id = @machine_id
+WHERE id = @id AND consumed_at IS NULL AND expires_at > now();
+
+-- name: DeleteEnrollmentsExpiredBefore :execrows
+DELETE FROM machine_enrollments WHERE expires_at < @cutoff;
+
+-- name: InsertJoinToken :one
+INSERT INTO join_tokens (issued_by_user_id, signed_by_device_key_id, token_hash, kind, max_uses, document, signature, expires_at)
+VALUES (@issued_by_user_id, @signed_by_device_key_id, @token_hash, @kind, @max_uses, @document, @signature, @expires_at)
+RETURNING *;
+
+-- name: ListJoinTokensForIssuer :many
+SELECT * FROM join_tokens WHERE issued_by_user_id = @issued_by_user_id ORDER BY created_at DESC LIMIT 200;
+
+-- name: DeleteJoinTokensExpiredBefore :execrows
+DELETE FROM join_tokens WHERE expires_at < @cutoff;
+
+-- name: InsertMachineEnrollmentMethodA :one
+-- Method A (device code on the machine): no user yet, poll secret hash and Noise key stored.
+INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at, method, poll_hash, noise_key)
+VALUES (@id, NULL, @code_hash, @public_key, @name, @kind, @expires_at, 'A', @poll_hash, @noise_key)
+RETURNING *;
+
+-- name: StoreEnrollmentApproval :execrows
+UPDATE machine_enrollments
+SET approved_by_user_id = @approved_by_user_id, genesis_policy = @genesis_policy,
+    signer_chain_fingerprint = @signer_chain_fingerprint
+WHERE id = @id AND consumed_at IS NULL;
+
+-- name: GetJoinTokenByHash :one
+SELECT * FROM join_tokens WHERE token_hash = @token_hash;
+
+-- name: IncrementJoinTokenUses :execrows
+-- Counts one redemption. Zero rows means revoked, expired or used up.
+UPDATE join_tokens SET uses = uses + 1
+WHERE id = @id AND revoked_at IS NULL AND expires_at > now() AND uses < max_uses;
+
+-- name: SetEnrollmentJoinToken :exec
+UPDATE machine_enrollments SET join_token_id = @join_token_id WHERE id = @id;
+
+-- name: SetDirectoryUserAdmin :exec
+UPDATE directory_users SET admin = @admin WHERE id = @id;
+
+-- name: GetJoinToken :one
+SELECT * FROM join_tokens WHERE id = @id;
+
+-- name: ListActiveCLIDeviceKeys :many
+-- Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay).
+SELECT * FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY user_id, chain_generation, chain_seq;
+
+-- name: LockDeviceChain :exec
+-- Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the
+-- same chain position (PROTOCOL.md 12.1a, chain positions).
+SELECT pg_advisory_xact_lock(hashtextextended(@user_id::text, 0));
+
+-- name: SetEnrollmentNoiseKey :exec
+-- Method B carries the machine's Noise key at creation, so the MACHINE link can be checked at approval.
+UPDATE machine_enrollments SET noise_key = @noise_key WHERE id = @id;

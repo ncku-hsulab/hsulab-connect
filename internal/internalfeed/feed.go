@@ -1,0 +1,222 @@
+// Package internalfeed serves the connect-api side of the Connect ↔ relay internal API
+// (PROTOCOL.md section 7, frozen as v1 by decision Q13). It is reachable only on the internal
+// listener, protected by mTLS and a NetworkPolicy.
+//
+//	GET  /internal/feed?after=seq   JSON lines, one feed item per line, in seq order
+//	POST /internal/presence         batched presence transitions from the relay
+//	POST /internal/audit            batched audit events from the relay
+//	GET  /internal/directory-proof  last verified Portal snapshot envelope and P2 key set (12.1a)
+package internalfeed
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+)
+
+// Limits on internal batches.
+const (
+	MaxPresenceBatch = 1000
+	MaxAuditBatch    = 1000
+	feedBatch        = 200
+	feedPoll         = 500 * time.Millisecond
+	feedMaxAge       = 25 * time.Minute
+)
+
+// Handler returns the internal mux.
+func Handler(st *store.Store, log *slog.Logger) http.Handler {
+	h := &handler{st: st, log: log}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /internal/feed", h.feed)
+	mux.HandleFunc("POST /internal/presence", h.presence)
+	mux.HandleFunc("POST /internal/audit", h.audit)
+	mux.HandleFunc("GET /internal/snapshot", h.snapshot)
+	mux.HandleFunc("POST /internal/reports", h.reports)
+	mux.HandleFunc("GET /internal/directory-proof", h.directoryProof)
+	return mux
+}
+
+type handler struct {
+	st  *store.Store
+	log *slog.Logger
+}
+
+// FeedLine is one JSON line of the feed. Payload fields are merged at the top level.
+func feedLine(item db.FeedItem) (map[string]any, error) {
+	line := map[string]any{}
+	if len(item.Payload) > 0 {
+		if err := json.Unmarshal(item.Payload, &line); err != nil {
+			return nil, err
+		}
+	}
+	line["seq"] = item.Seq
+	line["kind"] = item.Kind
+	if item.MachineID.Valid {
+		line["machineId"] = item.MachineID.UUID.String()
+	}
+	return line, nil
+}
+
+// feed streams items with seq greater than after. The stream ends when the client disconnects or
+// after feedMaxAge, so that the relay reconnects and resumes from its last seq.
+func (h *handler) feed(w http.ResponseWriter, r *http.Request) {
+	after := int64(0)
+	var err error
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		after, err = strconv.ParseInt(raw, 10, 64)
+	}
+	if err != nil || after < 0 {
+		http.Error(w, "after must be a non-negative integer", http.StatusBadRequest)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	deadline := time.Now().Add(feedMaxAge)
+	ticker := time.NewTicker(feedPoll)
+	defer ticker.Stop()
+	enc := json.NewEncoder(w)
+	for {
+		items, err := h.st.Queries().ListFeedItemsAfter(r.Context(), db.ListFeedItemsAfterParams{AfterSeq: after, MaxRows: feedBatch})
+		if err != nil {
+			if r.Context().Err() == nil {
+				h.log.Warn("feed read failed", "error", err.Error())
+			}
+			return
+		}
+		for _, item := range items {
+			line, err := feedLine(item)
+			if err != nil {
+				h.log.Error("feed item is not valid JSON", "seq", item.Seq)
+				return
+			}
+			if err := enc.Encode(line); err != nil {
+				return
+			}
+			after = item.Seq
+		}
+		if len(items) > 0 {
+			flusher.Flush()
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type presenceItem struct {
+	MachineID string   `json:"machineId"`
+	Online    bool     `json:"online"`
+	Transport string   `json:"transport"`
+	Addrs     []string `json:"addrs"`
+	At        string   `json:"at"`
+}
+
+// presence writes only real transitions (the query is IS DISTINCT FROM).
+func (h *handler) presence(w http.ResponseWriter, r *http.Request) {
+	items, err := decodeList[presenceItem](r, MaxPresenceBatch)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := h.st.Queries()
+	// Any presence batch proves the relay is up; the dashboard reads this as relayHealthy.
+	if err := q.UpsertRelayHeartbeat(r.Context()); err != nil {
+		http.Error(w, "heartbeat write failed", http.StatusInternalServerError)
+		return
+	}
+	for _, it := range items {
+		id, err := uuid.Parse(it.MachineID)
+		if err != nil {
+			continue
+		}
+		transport := pgtype.Text{}
+		if it.Transport == "quic" || it.Transport == "tcp" || it.Transport == "ws" {
+			transport = pgtype.Text{String: it.Transport, Valid: true}
+		}
+		if _, err := q.SetMachineOnlineState(r.Context(), db.SetMachineOnlineStateParams{Online: it.Online, Transport: transport, ID: id}); err != nil {
+			http.Error(w, "presence write failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type auditItem struct {
+	At        string  `json:"at"`
+	MachineID string  `json:"machineId"`
+	UserID    *string `json:"userId"`
+	GrantID   *string `json:"grantId"`
+	Action    string  `json:"action"`
+	Transport string  `json:"transport"`
+}
+
+// audit stores session open, close and route attach events. Keys and payloads are never accepted.
+func (h *handler) audit(w http.ResponseWriter, r *http.Request) {
+	items, err := decodeList[auditItem](r, MaxAuditBatch)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := h.st.Queries()
+	for _, it := range items {
+		if it.Action == "" || len(it.Action) > 64 {
+			http.Error(w, "action is required (max 64 characters)", http.StatusUnprocessableEntity)
+			return
+		}
+		arg := db.InsertAuditEventParams{Action: it.Action}
+		if mid, err := uuid.Parse(it.MachineID); err == nil {
+			arg.MachineID = uuid.NullUUID{UUID: mid, Valid: true}
+		}
+		if it.UserID != nil {
+			if uid, err := uuid.Parse(*it.UserID); err == nil {
+				arg.ActorUserID = uuid.NullUUID{UUID: uid, Valid: true}
+			}
+		}
+		detail := map[string]any{"transport": it.Transport, "at": it.At}
+		if it.GrantID != nil {
+			detail["grantId"] = *it.GrantID
+		}
+		raw, _ := json.Marshal(detail)
+		arg.Detail = raw
+		if err := q.InsertAuditEvent(r.Context(), arg); err != nil {
+			http.Error(w, "audit write failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// decodeList reads a JSON array of at most max items.
+func decodeList[T any](r *http.Request, max int) ([]T, error) {
+	var out []T
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
+	if err := dec.Decode(&out); err != nil {
+		return nil, errors.New("body must be a JSON array")
+	}
+	if len(out) > max {
+		return nil, errors.New("batch too large")
+	}
+	return out, nil
+}

@@ -1,0 +1,739 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/transport"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+)
+
+// Feed item kinds (PROTOCOL.md section 7). Unknown kinds are skipped; their sequence number is
+// still consumed so that the relay never asks for them again.
+const (
+	kindMachineKey  = "machine_key"
+	kindUserChain   = "user_chain"
+	kindPolicy      = "policy"
+	kindRevocation  = "revocation"
+	kindCommand     = "command"
+	kindRouteAttach = "route_attach"
+	kindRouteDetach = "route_detach"
+	kindAccessView  = "access_view"
+	kindReduction   = "reduction"
+	// kindMachineSettings carries the machine's settings (autoUpdate). kindAccountRemoval carries a
+	// signed account-removal envelope for the machine.
+	kindMachineSettings = "machine_settings"
+	kindAccountRemoval  = "account_removal"
+	// kindAccountConfirm carries a shared-server account confirmation; kindPortalKeyPin the signed Portal
+	// key pin of a machine (T-B3, PROTOCOL.md 12.1a).
+	kindAccountConfirm = "account_confirm"
+	kindPortalKeyPin   = "portal_key_pin"
+)
+
+// feedHead is the part of every feed item the dispatcher reads before decoding the kind.
+type feedHead struct {
+	Seq       uint64 `json:"seq"`
+	Kind      string `json:"kind"`
+	MachineID string `json:"machineId"`
+}
+
+// runFeed keeps the feed connected, resuming from the last applied sequence number with backoff.
+func (r *Relay) runFeed(ctx context.Context) {
+	delay := time.Second
+	for {
+		progressed, err := r.feedOnce(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if progressed {
+			delay = time.Second
+		}
+		r.metrics.feedErrors.Inc()
+		r.log.Warn("feed disconnected", "error", err.Error(), "after_seq", r.dir.lastFeedSeq(), "retry_in", delay.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if delay < 30*time.Second {
+			delay *= 2
+		}
+	}
+}
+
+// feedOnce runs one connection to connect-api's feed. It reports whether any item was applied.
+func (r *Relay) feedOnce(ctx context.Context) (bool, error) {
+	after := r.dir.lastFeedSeq()
+	url := r.cfg.FeedURL + "/internal/feed?after=" + strconv.FormatUint(after, 10)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := r.feedHTTP.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("feed status %d", resp.StatusCode)
+	}
+	dec := json.NewDecoder(resp.Body)
+	progressed := false
+	for {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return progressed, err
+		}
+		if r.applyFeedItem(raw) {
+			progressed = true
+		}
+	}
+}
+
+// applyFeedItem applies one item in order. Side effects run after the directory lock is released.
+func (r *Relay) applyFeedItem(raw []byte) bool {
+	var head feedHead
+	if err := json.Unmarshal(raw, &head); err != nil || head.Seq == 0 {
+		r.metrics.feedErrors.Inc()
+		return false
+	}
+	if head.Seq <= r.dir.lastFeedSeq() {
+		return false
+	}
+	r.metrics.feedItems.Inc(head.Kind)
+	effects := r.dispatchFeed(head, raw)
+	r.dir.setSeq(head.Seq)
+	for _, fn := range effects {
+		fn()
+	}
+	return true
+}
+
+// dispatchFeed decodes one item and updates the directory. It returns the side effects.
+func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
+	switch head.Kind {
+	case kindMachineKey:
+		return r.applyMachineKey(head, raw)
+	case kindUserChain:
+		return r.applyUserChain(raw)
+	case kindPolicy:
+		return r.applyPolicy(head, raw)
+	case kindRevocation:
+		return r.applyRevocation(head, raw)
+	case kindCommand:
+		return r.applyCommand(head, raw)
+	case kindRouteAttach:
+		return r.applyRouteAttach(head, raw)
+	case kindRouteDetach:
+		return r.applyRouteDetach(head, raw)
+	case kindAccessView:
+		return r.applyAccessView(raw)
+	case kindReduction:
+		return r.applyReduction(head, raw)
+	case kindMachineSettings:
+		return r.applyMachineSettings(head, raw)
+	case kindAccountRemoval:
+		return r.applyAccountRemoval(head, raw)
+	case kindAccountConfirm:
+		return r.applyAccountConfirm(head, raw)
+	case kindPortalKeyPin:
+		return r.applyPortalKeyPin(head, raw)
+	default:
+		return nil
+	}
+}
+
+func (r *Relay) applyMachineKey(head feedHead, raw []byte) []func() {
+	var p struct {
+		KeyID       string `json:"keyId"`
+		PublicKey   string `json:"publicKey"`
+		OwnerUserID string `json:"ownerUserId"`
+		AutoUpdate  *bool  `json:"autoUpdate"`
+	}
+	if json.Unmarshal(raw, &p) != nil || head.MachineID == "" {
+		return nil
+	}
+	pub, err := policy.DecodeBase64URL(p.PublicKey)
+	if err != nil || len(pub) != 32 || transport.KeyID(pub) != p.KeyID {
+		r.log.Warn("machine key item rejected", "seq", head.Seq)
+		return nil
+	}
+	r.dir.setMachineKey(head.MachineID, p.KeyID, pub, p.OwnerUserID)
+	// An item without autoUpdate means the default, which keeps automatic updates on.
+	autoUpdate := true
+	if p.AutoUpdate != nil {
+		autoUpdate = *p.AutoUpdate
+	}
+	r.dir.setAutoUpdate(head.MachineID, autoUpdate)
+	return nil
+}
+
+func (r *Relay) applyUserChain(raw []byte) []func() {
+	var p struct {
+		UserID    string `json:"userId"`
+		KeyID     string `json:"keyId"`
+		Revoked   bool   `json:"revoked"`
+		PublicKey string `json:"publicKey"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.KeyID == "" {
+		r.log.Debug("user chain item rejected", "keyId", p.KeyID, "decode_error", err != nil)
+		return nil
+	}
+	if p.Revoked {
+		r.dir.revokeDevice(p.KeyID)
+		keyID := p.KeyID
+		return []func(){func() {
+			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
+			r.hub.cutPipes(func(pp *pipe) bool { return pp.keyID == keyID }, goodbyeRevoked)
+		}}
+	}
+	// Only Ed25519 device keys can authenticate a relay session. Passkeys are never relay keys.
+	pub, err := policy.DecodeBase64URL(p.PublicKey)
+	if err != nil || len(pub) != 32 || transport.KeyID(pub) != p.KeyID {
+		r.log.Debug("user chain item is not an Ed25519 device key", "keyId", p.KeyID)
+		return nil
+	}
+	r.dir.addDevice(p.KeyID, p.UserID)
+	return nil
+}
+
+func (r *Relay) applyPolicy(head feedHead, raw []byte) []func() {
+	var p struct {
+		Version  uint64 `json:"version"`
+		HeadHash string `json:"headHash"`
+		Envelope string `json:"envelope"`
+	}
+	if json.Unmarshal(raw, &p) != nil || head.MachineID == "" {
+		return nil
+	}
+	rec, err := parsePolicy(head.MachineID, []byte(p.Envelope))
+	if err != nil || rec.version != p.Version {
+		r.log.Warn("policy item rejected", "seq", head.Seq, "machine", head.MachineID)
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	rec.headHash = p.HeadHash
+	if !r.dir.setPolicy(head.MachineID, rec) {
+		return nil
+	}
+	machineID := head.MachineID
+	return []func(){func() {
+		_ = r.hub.sendToMachine(machineID, &controlv1.Envelope{Body: &controlv1.Envelope_Policy{
+			Policy: &controlv1.Policy{Envelope: rec.envelope},
+		}})
+	}}
+}
+
+// parsePolicy reads the services of a canonical machine-policy envelope. The relay does not
+// verify signatures here: the daemon does, and the relay only needs the coarse service checks.
+func parsePolicy(machineID string, canonical []byte) (policyRec, error) {
+	env, err := policy.DecodeEnvelope(canonical)
+	if err != nil {
+		return policyRec{}, err
+	}
+	raw, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return policyRec{}, err
+	}
+	var doc policy.MachinePolicy
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return policyRec{}, err
+	}
+	if doc.Type != policy.TypeMachinePolicy || doc.MachineID != machineID {
+		return policyRec{}, errors.New("relay: policy is for another machine")
+	}
+	services := make(map[string]serviceInfo, len(doc.Services))
+	for _, svc := range doc.Services {
+		services[svc.Name] = serviceInfo{publicRoute: svc.PublicRoute}
+	}
+	return policyRec{version: doc.Version, envelope: canonical, services: services}, nil
+}
+
+func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
+	// The subtype is "revocationKind". The envelope key "kind" is always the feed kind, so a payload
+	// "kind" would be overwritten by connect-api's feed line.
+	var p struct {
+		Kind              string `json:"revocationKind"`
+		GrantID           string `json:"grantId"`
+		KeyID             string `json:"keyId"`
+		UserID            string `json:"userId"`
+		RevokedAtChainSeq uint64 `json:"revokedAtChainSeq"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	machineID := head.MachineID
+	switch p.Kind {
+	case "grant":
+		if p.GrantID == "" {
+			return nil
+		}
+		r.dir.revokeGrant(p.GrantID)
+		rec := revocationRec{seq: head.Seq, kind: "grant", grantID: p.GrantID, subjectID: p.GrantID}
+		r.dir.recordRevocation(machineID, rec)
+		grant := p.GrantID
+		return r.revocationEffects(machineID, rec, func(pp *pipe) bool { return pp.grantID == grant })
+	case "device_key":
+		if p.KeyID == "" {
+			return nil
+		}
+		r.dir.revokeDevice(p.KeyID)
+		if p.GrantID != "" {
+			r.dir.revokeGrant(p.GrantID)
+		}
+		rec := revocationRec{
+			seq: head.Seq, kind: "device_key", grantID: p.GrantID, subjectID: p.KeyID, revokedAtChainSeq: p.RevokedAtChainSeq,
+		}
+		r.dir.recordRevocation(machineID, rec)
+		keyID, grant := p.KeyID, p.GrantID
+		return append(r.revocationEffects(machineID, rec, func(pp *pipe) bool {
+			return pp.keyID == keyID || (grant != "" && pp.grantID == grant)
+		}), func() {
+			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
+		})
+	case "machine_removed":
+		if machineID == "" {
+			return nil
+		}
+		r.dir.removeMachine(machineID, head.Seq)
+		return []func(){func() {
+			r.hub.dropMachine(machineID)
+			r.hub.cutPipes(func(pp *pipe) bool {
+				return pp.machineID == machineID || (pp.clientCarrier != nil && pp.clientCarrier.machineID == machineID)
+			}, goodbyeRemoved)
+		}}
+	case "user_disabled":
+		if p.UserID == "" {
+			return nil
+		}
+		r.dir.disableUser(p.UserID)
+		user := p.UserID
+		return []func(){func() {
+			r.hub.dropCarriers(func(c *carrier) bool { return c.client == clientCLI && c.userID == user }, goodbyeUserDisabled)
+			r.hub.cutPipes(func(pp *pipe) bool { return pp.userID == user }, goodbyeUserDisabled)
+		}}
+	}
+	return nil
+}
+
+// revocationEffects builds the effects of a revocation: cut matching pipes, and push the item to
+// the machine so that it applies the revocation without waiting for a reconnect. A global
+// device_key item (no machine) is pushed to every online machine.
+func (r *Relay) revocationEffects(machineID string, rec revocationRec, match func(*pipe) bool) []func() {
+	return []func(){func() {
+		r.hub.cutPipes(match, goodbyeRevoked)
+		msg := &controlv1.Envelope{Body: &controlv1.Envelope_Revocations{
+			Revocations: &controlv1.Revocations{Seq: rec.seq, Items: []*controlv1.Revocation{revocationMsg(rec)}},
+		}}
+		switch {
+		case machineID != "":
+			_ = r.hub.sendToMachine(machineID, msg)
+		case rec.kind == "device_key":
+			for _, id := range r.hub.onlineMachines() {
+				_ = r.hub.sendToMachine(id, msg)
+			}
+		}
+	}}
+}
+
+// revocationMsg converts a stored revocation to its control message.
+func revocationMsg(rec revocationRec) *controlv1.Revocation {
+	return &controlv1.Revocation{
+		Seq: rec.seq, Kind: rec.kind, GrantId: rec.grantID, SubjectId: rec.subjectID,
+		RevokedAtChainSeq: rec.revokedAtChainSeq,
+	}
+}
+
+func (r *Relay) applyCommand(head feedHead, raw []byte) []func() {
+	// The subtype is "commandKind" for the same reason as revocationKind.
+	var p struct {
+		CommandID string `json:"commandId"`
+		Kind      string `json:"commandKind"`
+		Version   string `json:"version"`
+		Canceled  bool   `json:"canceled"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.CommandID == "" || head.MachineID == "" {
+		return nil
+	}
+	if p.Canceled {
+		// A canceled command leaves the pending list and is not sent to the machine, whatever its kind.
+		machineID, id := head.MachineID, p.CommandID
+		return []func(){func() { r.hub.finishCommand(machineID, id) }}
+	}
+	// Pending commands are state, not events: a command from the snapshot or the feed stays pending
+	// until its CommandResult arrives, and is delivered on every control-stream connect.
+	kind, ok := commandKind(p.Kind)
+	if !ok {
+		return nil
+	}
+	cmd := pendingCommand{id: p.CommandID, kind: kind, version: p.Version}
+	machineID := head.MachineID
+	return []func(){func() {
+		r.hub.enqueueCommand(machineID, cmd)
+		_ = r.hub.sendToMachine(machineID, &controlv1.Envelope{Body: &controlv1.Envelope_Command{Command: &controlv1.Command{
+			Id: cmd.id, Kind: cmd.kind, Version: cmd.version,
+		}}})
+	}}
+}
+
+// commandKind maps the command kind of the feed to the protocol enum.
+func commandKind(s string) (controlv1.CommandKind, bool) {
+	switch strings.ToUpper(s) {
+	case "RESTART":
+		return controlv1.CommandKind_COMMAND_KIND_RESTART, true
+	case "UPDATE":
+		return controlv1.CommandKind_COMMAND_KIND_UPDATE, true
+	case "REMOVE":
+		return controlv1.CommandKind_COMMAND_KIND_REMOVE, true
+	}
+	return controlv1.CommandKind_COMMAND_KIND_UNSPECIFIED, false
+}
+
+func (r *Relay) applyRouteAttach(head feedHead, raw []byte) []func() {
+	var p struct {
+		RouteID string `json:"routeId"`
+		Service string `json:"service"`
+		Port    uint32 `json:"port"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.RouteID == "" || head.MachineID == "" {
+		return nil
+	}
+	rt := routeRec{id: p.RouteID, machineID: head.MachineID, service: p.Service, port: p.Port}
+	r.dir.setRoute(rt)
+	return []func(){func() {
+		_ = r.hub.sendToMachine(rt.machineID, &controlv1.Envelope{Body: &controlv1.Envelope_RouteAttach{
+			RouteAttach: &controlv1.RouteAttach{RouteId: rt.id, Service: rt.service, Port: rt.port},
+		}})
+	}}
+}
+
+func (r *Relay) applyRouteDetach(head feedHead, raw []byte) []func() {
+	var p struct {
+		RouteID string `json:"routeId"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.RouteID == "" || head.MachineID == "" {
+		return nil
+	}
+	r.dir.removeRoute(p.RouteID, head.MachineID)
+	routeID, machineID := p.RouteID, head.MachineID
+	return []func(){func() {
+		_ = r.hub.sendToMachine(machineID, &controlv1.Envelope{Body: &controlv1.Envelope_RouteDetach{
+			RouteDetach: &controlv1.RouteDetach{RouteId: routeID},
+		}})
+		r.hub.cutPipes(func(pp *pipe) bool { return pp.routeID == routeID }, "route_detached")
+	}}
+}
+
+// applyMachineSettings stores the auto-update setting of a machine and pushes it to the machine when
+// it is online. The autoUpdate key is required: a missing key is a bad item, not a default.
+func (r *Relay) applyMachineSettings(head feedHead, raw []byte) []func() {
+	var p struct {
+		AutoUpdate *bool `json:"autoUpdate"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.AutoUpdate == nil || head.MachineID == "" {
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	autoUpdate, machineID := *p.AutoUpdate, head.MachineID
+	r.dir.setAutoUpdate(machineID, autoUpdate)
+	msg := &controlv1.Envelope{Body: &controlv1.Envelope_MachineSettings{MachineSettings: &controlv1.MachineSettings{
+		AutoUpdate: autoUpdate,
+	}}}
+	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
+}
+
+// applyAccountRemoval queues a signed account-removal envelope for its machine. The removal stays pending,
+// and is sent when the machine is online and again on every Welcome, until the daemon reports a result for
+// its removalId or the removal expires (PROTOCOL.md 12.1a, T-B2 follow-ups). The relay neither verifies
+// nor reads the document; the envelope bytes are forwarded as received.
+func (r *Relay) applyAccountRemoval(head feedHead, raw []byte) []func() {
+	var p struct {
+		RemovalID string          `json:"removalId"`
+		Envelope  json.RawMessage `json:"envelope"`
+		ExpiresAt string          `json:"expiresAt"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		r.log.Warn("account removal item rejected", "seq", head.Seq, "code", "account_removal_invalid")
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	expires, err := time.Parse(time.RFC3339, p.ExpiresAt)
+	if head.MachineID == "" || p.RemovalID == "" || err != nil || !isJSONObject(p.Envelope) {
+		r.log.Warn("account removal item rejected", "seq", head.Seq, "code", "account_removal_invalid")
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	if !time.Now().Before(expires) {
+		return nil
+	}
+	machineID := head.MachineID
+	doc := []byte(p.Envelope)
+	r.dir.setPendingRemoval(machineID, pendingRemoval{removalID: p.RemovalID, seq: head.Seq, document: doc, expiresAt: expires})
+	msg := &controlv1.Envelope{Body: &controlv1.Envelope_AccountRemoval{AccountRemoval: &controlv1.AccountRemovalOut{
+		Document: doc,
+	}}}
+	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
+}
+
+// applyAccountConfirm forwards a shared-server account confirmation to its machine. It is not queued: the
+// confirmation lasts two minutes, so an offline machine simply lets it expire on the server.
+func (r *Relay) applyAccountConfirm(head feedHead, raw []byte) []func() {
+	var p struct {
+		ConfirmationID string `json:"confirmationId"`
+		UserID         string `json:"userId"`
+		GrantID        string `json:"grantId"`
+		Account        string `json:"account"`
+		ExpiresAt      string `json:"expiresAt"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		r.log.Warn("account confirm item rejected", "seq", head.Seq, "code", "account_confirm_invalid")
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	expires, err := time.Parse(time.RFC3339, p.ExpiresAt)
+	if head.MachineID == "" || p.ConfirmationID == "" || p.Account == "" || err != nil {
+		r.log.Warn("account confirm item rejected", "seq", head.Seq, "code", "account_confirm_invalid")
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	if !time.Now().Before(expires) {
+		return nil
+	}
+	machineID := head.MachineID
+	msg := &controlv1.Envelope{Body: &controlv1.Envelope_AccountCreateConfirm{AccountCreateConfirm: &controlv1.AccountCreateConfirm{
+		ConfirmationId: p.ConfirmationID, UserId: p.UserID, GrantId: p.GrantID, Account: p.Account,
+		ExpiresAt: timestamppb.New(expires),
+	}}}
+	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
+}
+
+// applyPortalKeyPin stores the newest Portal key pin of a machine and forwards it. The relay replays the
+// stored pin on every Welcome, so a daemon that was offline still receives it.
+func (r *Relay) applyPortalKeyPin(head feedHead, raw []byte) []func() {
+	var p struct {
+		Envelope json.RawMessage `json:"envelope"`
+	}
+	if json.Unmarshal(raw, &p) != nil || head.MachineID == "" || !isJSONObject(p.Envelope) {
+		r.log.Warn("portal key pin item rejected", "seq", head.Seq, "code", "portal_key_pin_invalid")
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	machineID := head.MachineID
+	doc := []byte(p.Envelope)
+	r.dir.setPortalPin(machineID, doc)
+	msg := &controlv1.Envelope{Body: &controlv1.Envelope_PortalKeyPin{PortalKeyPin: &controlv1.PortalKeyPin{Document: doc}}}
+	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
+}
+
+// isJSONObject reports whether b is a JSON object, ignoring surrounding white space.
+func isJSONObject(b []byte) bool {
+	t := bytes.TrimSpace(b)
+	return len(t) > 0 && t[0] == '{'
+}
+
+// snapshotLimit bounds one snapshot body. A snapshot is current state, not history.
+const snapshotLimit = 64 << 20
+
+// snapshotMaxDelay caps the retry backoff while connect-api has no snapshot.
+const snapshotMaxDelay = 30 * time.Second
+
+// snapshotDoc is connect-api's current state at sequence Seq (PROTOCOL.md section 12.1, S4).
+type snapshotDoc struct {
+	Seq   uint64            `json:"seq"`
+	Items []json.RawMessage `json:"items"`
+}
+
+// bootFromSnapshot loads the current state before the relay admits any client. It applies every
+// snapshot item, sets the feed cursor to the snapshot sequence and reports true. It retries with
+// backoff until the snapshot is available or ctx ends, and then reports false.
+func (r *Relay) bootFromSnapshot(ctx context.Context) bool {
+	delay := time.Second
+	for {
+		doc, code, err := r.fetchSnapshot(ctx)
+		if ctx.Err() != nil {
+			return false
+		}
+		if err == nil {
+			for _, raw := range doc.Items {
+				r.applySnapshotItem(raw)
+			}
+			r.dir.setSeq(doc.Seq)
+			r.log.Info("snapshot applied", "seq", doc.Seq, "items", len(doc.Items))
+			return true
+		}
+		r.metrics.feedErrors.Inc()
+		r.log.Warn("snapshot not applied", "code", code, "retry_in", delay.String())
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+		if delay < snapshotMaxDelay {
+			delay *= 2
+		}
+	}
+}
+
+// fetchSnapshot reads GET /internal/snapshot. It returns a stable code with the error; neither
+// includes the response body.
+func (r *Relay) fetchSnapshot(ctx context.Context) (snapshotDoc, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.FeedURL+"/internal/snapshot", nil)
+	if err != nil {
+		return snapshotDoc{}, "snapshot_request_invalid", err
+	}
+	resp, err := r.feedHTTP.Do(req)
+	if err != nil {
+		return snapshotDoc{}, "snapshot_unavailable", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return snapshotDoc{}, "snapshot_status_" + strconv.Itoa(resp.StatusCode), fmt.Errorf("snapshot status %d", resp.StatusCode)
+	}
+	var doc snapshotDoc
+	if err := json.NewDecoder(io.LimitReader(resp.Body, snapshotLimit)).Decode(&doc); err != nil {
+		return snapshotDoc{}, "snapshot_invalid", errors.New("snapshot body")
+	}
+	return doc, "", nil
+}
+
+// applySnapshotItem applies one snapshot item through the feed dispatcher. The sequence guard does
+// not apply here: snapshot items may carry a sequence at or below the snapshot sequence.
+func (r *Relay) applySnapshotItem(raw json.RawMessage) {
+	var head feedHead
+	if err := json.Unmarshal(raw, &head); err != nil {
+		r.metrics.feedErrors.Inc()
+		return
+	}
+	for _, fn := range r.dispatchFeed(head, raw) {
+		fn()
+	}
+}
+
+// accessViewItem is an access_view feed item: the complete view of one owner (PROTOCOL.md 12.1, S6).
+type accessViewItem struct {
+	OwnerUserID string            `json:"ownerUserId"`
+	Version     uint64            `json:"version"`
+	Entries     []accessEntryItem `json:"entries"`
+}
+
+type accessEntryItem struct {
+	MachineID     string              `json:"machineId"`
+	MachineName   string              `json:"machineName"`
+	NoiseKey      string              `json:"noiseKey"`
+	GenesisPolicy string              `json:"genesisPolicy"`
+	GrantID       string              `json:"grantId"`
+	Services      []accessServiceItem `json:"services"`
+	AnyPort       bool                `json:"anyPort"`
+	SSHAccounts   []string            `json:"sshAccounts"`
+	SSH           bool                `json:"ssh"`
+}
+
+type accessServiceItem struct {
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	Port     uint32 `json:"port"`
+	Enabled  *bool  `json:"enabled"`
+}
+
+// applyAccessView stores a newer view of an owner and pushes it to the owner's online machines.
+// An item that does not parse is dropped and counted; the stored view stays in place.
+func (r *Relay) applyAccessView(raw []byte) []func() {
+	var p accessViewItem
+	if json.Unmarshal(raw, &p) != nil || p.OwnerUserID == "" {
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	view, err := accessViewProto(p)
+	if err != nil {
+		r.log.Warn("access view rejected", "code", "access_view_invalid")
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	if !r.dir.setAccessView(p.OwnerUserID, view) {
+		return nil
+	}
+	owner := p.OwnerUserID
+	return []func(){func() {
+		msg := &controlv1.Envelope{Body: &controlv1.Envelope_AccessView{AccessView: view}}
+		for _, id := range r.dir.ownedMachines(owner, "") {
+			_ = r.hub.sendToMachine(id, msg)
+		}
+	}}
+}
+
+// applyReduction stores an access reduction of a machine and pushes it to the machine when it is
+// online. A cleared item removes the stored reduction. Items are feed-shaped: reductionId names the
+// reduction, reductionKind and target say what it does, serverTime when it happened (12.1a).
+func (r *Relay) applyReduction(head feedHead, raw []byte) []func() {
+	var p struct {
+		ReductionID   string `json:"reductionId"`
+		ReductionKind string `json:"reductionKind"`
+		Target        string `json:"target"`
+		ServerTime    string `json:"serverTime"`
+		Cleared       bool   `json:"cleared"`
+	}
+	if json.Unmarshal(raw, &p) != nil || head.MachineID == "" || p.ReductionID == "" {
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	if p.Cleared {
+		r.dir.clearReduction(head.MachineID, p.ReductionID)
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339, p.ServerTime)
+	if err != nil || p.ReductionKind == "" {
+		r.metrics.feedErrors.Inc()
+		return nil
+	}
+	rec := reductionRec{id: p.ReductionID, seq: head.Seq, kind: p.ReductionKind, target: p.Target, serverTime: at}
+	r.dir.setReduction(head.MachineID, rec)
+	machineID := head.MachineID
+	msg := &controlv1.Envelope{Body: &controlv1.Envelope_Reduction{Reduction: reductionMsg(rec)}}
+	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
+}
+
+// reductionMsg converts a stored reduction to its control message.
+func reductionMsg(rec reductionRec) *controlv1.Reduction {
+	return &controlv1.Reduction{Seq: rec.seq, Kind: rec.kind, Target: rec.target, ServerTime: timestamppb.New(rec.serverTime)}
+}
+
+// accessViewProto converts an access_view item to its control message. Keys are checked for their
+// size; an entry that fails is an error for the whole view, so a partial view is never stored.
+func accessViewProto(p accessViewItem) (*controlv1.AccessView, error) {
+	view := &controlv1.AccessView{Version: p.Version, Entries: make([]*controlv1.AccessEntry, 0, len(p.Entries))}
+	for _, e := range p.Entries {
+		noise, err := policy.DecodeBase64URL(e.NoiseKey)
+		if err != nil || len(noise) != 32 {
+			return nil, errors.New("relay: access entry noise key")
+		}
+		var genesis []byte
+		if e.GenesisPolicy != "" {
+			genesis, err = policy.DecodeBase64URL(e.GenesisPolicy)
+			if err != nil {
+				return nil, errors.New("relay: access entry genesis policy")
+			}
+		}
+		services := make([]*controlv1.AccessService, 0, len(e.Services))
+		for _, s := range e.Services {
+			// A service without the enabled key is enabled.
+			enabled := s.Enabled == nil || *s.Enabled
+			services = append(services, &controlv1.AccessService{Name: s.Name, Protocol: s.Protocol, Port: s.Port, Enabled: &enabled})
+		}
+		view.Entries = append(view.Entries, &controlv1.AccessEntry{
+			MachineId: e.MachineID, MachineName: e.MachineName, NoiseKey: noise, GenesisPolicy: genesis,
+			GrantId: e.GrantID, Services: services, AnyPort: e.AnyPort, SshAccounts: e.SSHAccounts, Ssh: e.SSH,
+		})
+	}
+	return view, nil
+}

@@ -1,0 +1,1160 @@
+# HsuLab Connect protocol (C0 contracts)
+
+Status: contracts for phase C0. Nothing here is implemented beyond the packages named in each
+section. Source of truth: the design doc `hsulab-daemon-design.md` (rev. 4, 2026-11-29). Where
+this document adds a detail the design leaves open, it is marked **Proposal** and listed in
+[Questions for the main agent](#questions-for-the-main-agent). Those items are not decided.
+
+Contents
+
+1. Components and trust boundaries
+2. Keys and identifiers
+3. Signed documents
+4. Chain rules
+5. Connect API (`connect.hsulab.net`)
+6. Portal endpoints P1–P7 as Connect uses them
+7. Connect ↔ relay internal API
+8. Wire protocol `hsulab-connect/1`
+9. Limits
+10. Test vectors
+11. Deviations from the design doc
+12. Questions for the main agent
+
+---
+
+## 1. Components and trust boundaries
+
+| Component | Holds | Never holds or produces |
+|---|---|---|
+| `hsulabd` (machine) | machine private key (TPM or 0600 file), pinned signer chain, verified policy, local revocation list | another machine's keys |
+| `hsulab` CLI | user device private key, device chain it trusts | passkey private keys (those stay in the authenticator) |
+| `connect-api` | public keys, signed envelopes, grants and audit in Postgres `connect`, SSH CA key (sealed) | any policy or grant signature, machine private keys |
+| `connect-relay` | presence, telemetry ring buffer (memory), routing state from `connect-api` | any authorization decision beyond coarse checks; forwarded payloads are opaque (Noise) |
+| Portal | users, roles, sessions, passkeys, notification system, JWT signing key | Connect data, device chains |
+
+The authoritative check is always the target machine's `hsulabd`, which verifies signatures,
+chain rules, revocations and its clock locally. Connect and the relay are not trusted to
+authorize access; they forward documents and enforce coarse limits.
+
+## 2. Keys and identifiers
+
+| Key | Algorithm | Where it lives | Pinned by |
+|---|---|---|---|
+| Machine key | Ed25519 | TPM, or `/var/lib/hsulabd/machine.key` (0600, root) | Connect stores the public key; the relay pins it for mTLS |
+| CLI device key | Ed25519 | user's OS keychain | user's device chain (first sign-in pins it) |
+| Passkey | P-256 (ES256) or Ed25519 (EdDSA) | authenticator | user's device chain, via `device-link/1` |
+| Portal JWT key | ES256 | Portal | connect-api via JWKS (P7), **not** the gateway identity key |
+| SSH CA key | Ed25519 (`ssh-ed25519` CA) | sealed in Connect's DB | `ssh_ca_keys` and `ssh/ca.pub` |
+
+**Key ID.** `keyId = "sha256:" + hex(SHA-256(publicKeyBytes))`, where `publicKeyBytes` is the
+raw 32-byte Ed25519 key, or the COSE_Key bytes of a passkey exactly as stored. A `keyId` in a
+document must match its `publicKey` (`PinnedKeyFromRef` checks this).
+
+**Passkey COSE keys** accepted: `kty=2 (EC2), alg=-7 (ES256), crv=1 (P-256)` with `x`, `y` of 32
+bytes; and `kty=1 (OKP), alg=-8 (EdDSA), crv=6 (Ed25519)` with `x` of 32 bytes. Anything else is
+`key_invalid`.
+
+**Identifiers.** Machine, user, role, grant, request and device-key IDs are UUIDs. Machine names,
+service names and SSH account names are DNS labels (`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`) and
+POSIX account names (`^[a-z_][a-z0-9_-]{0,31}$`) respectively.
+
+## 3. Signed documents
+
+### 3.1 Envelope
+
+```json
+{
+  "payload": "<base64url of the JCS bytes that every signature covers>",
+  "signatures": [
+    {"type": "ed25519", "keyId": "sha256:…", "signature": "<base64url, 64 bytes>"},
+    {"type": "webauthn", "keyId": "sha256:…",
+     "authenticatorData": "<base64url>", "clientDataJSON": "<base64url>", "signature": "<base64url>"}
+  ]
+}
+```
+
+- Unknown fields are rejected. `signatures` must not be empty and a key may sign only once.
+- Optional `chains: [{"links": [envelope, …]}]` (omitted when empty). Each entry proves that a
+  signing key is a member of a user's device chain (§4.1, decision Q3). Links are replayed from the
+  chain root, at most 8 proofs and 32 links per envelope.
+- Stored and forwarded form: `JCS(envelope)` (`Envelope.Canonical()`).
+- The payload must already be canonical. A verifier canonicalizes the decoded payload and rejects
+  it (`payload_not_canonical`) if the bytes differ. Two implementations therefore never sign
+  different bytes for the same document.
+
+### 3.2 Canonical JSON (`pkg/jcs`, RFC 8785 subset)
+
+- Members sorted by UTF-16 code units of their keys; no insignificant whitespace; strings use
+  only the mandatory escapes plus lowercase `\u00xx` for other control characters.
+- **Numbers must be integers** with magnitude ≤ 2^53−1. `-0` is written as `0`. Fractions and
+  exponents are rejected, so no ECMAScript float formatting is involved.
+- **Duplicate object keys are rejected.** Trailing data is rejected.
+- Timestamps are strings in the form `YYYY-MM-DDTHH:MM:SSZ` (UTC, whole seconds). Anything else
+  fails to parse (`pkg/policy/time.go`).
+- Arrays are always present. Absent or `null` arrays fail validation.
+
+The Portal's existing `canonicalJson` (`portal/apps/api/src/features/app-routes/gateway-config.ts`)
+produces the same bytes for documents restricted to integers and strings, which is the case here.
+
+### 3.3 Signing procedure
+
+1. Build the document as a JSON value; canonicalize with JCS; this is `payload bytes`.
+2. Ed25519: `signature = Ed25519.Sign(priv, payload bytes)`.
+3. WebAuthn: `challenge = base64url(SHA-256(payload bytes))` (no padding). Ask the authenticator
+   with `userVerification: "required"`. Put `authenticatorData` and `clientDataJSON` (both base64url)
+   and the assertion `signature` into the signature object. Passkeys that report UV = 0 are rejected.
+
+### 3.4 Verification procedure (`Verifier.VerifyEnvelope`)
+
+1. At least one signature; decode `payload` strictly (unpadded base64url).
+2. Payload must be canonical JCS.
+3. For each signature: no duplicate `keyId`; the key must be in the trusted set for this step
+   (`signer_not_in_previous_set` otherwise); the signature type must match the key type.
+4. Ed25519: `ed25519.Verify(pub, payload bytes, sig)`.
+5. WebAuthn (`Verifier.verifyWebAuthn`), in this order:
+   - `authenticatorData` ≥ 37 bytes; `rpIdHash` (bytes 0–31) = SHA-256(RP ID) (`webauthn_rp_id_mismatch`).
+   - Flags byte: UP (0x01) and UV (0x04) must both be set (`webauthn_user_presence_missing`,
+     `webauthn_user_verification_missing`).
+   - `clientDataJSON.type == "webauthn.get"`, `challenge == base64url(SHA-256(payload bytes))`,
+     `origin` in the allowed origins, `crossOrigin != true`.
+   - Signature over `authenticatorData ‖ SHA-256(clientDataJSON)`: ES256 with DER signature
+     (SHA-256 digest), or EdDSA signing the message directly.
+   - The signature counter is not checked (synced passkeys report 0).
+
+### 3.5 Document types
+
+| `type` | Signed by | Verified by | Carries |
+|---|---|---|---|
+| `hsulab.machine-policy/1` | any key of the previous signer set (one or more) | `MachineState.AcceptPolicy` | §4.1 |
+| `hsulab.device-link/1` | root: the new CLI key itself; later: an existing chain key or passkey | `DeviceChain.AcceptLink` | §4.2 |
+| `hsulab.join-token/1` | issuer's CLI device key (Ed25519) | `AcceptJoinToken` | §4.3 |
+| `hsulab.grant-notice/1` | machine key (Ed25519) | `AcceptGrantNotice` | §4.4 |
+| `hsulab.host-keys/1` | machine key (Ed25519) | `AcceptHostKeys` | §4.5 |
+
+#### 3.5.1 Machine policy (`hsulab.machine-policy/1`)
+
+```
+{ type, machineId, machineKeyId, noiseKeyId, version, prevHash, kind (PERSONAL|LAB),
+  signers: [{userId, chainRootKeyId}],
+  adminsAllowed: {tunnel: bool, sshAccounts: [account]},
+  ssh: {enabled, portalCert, accountMap: [{grantee, accounts}], sharedServer: {enabled, groups}},
+  services: [{name, protocol (TCP|HTTP|UDP), port, publicRoute: bool}], ownerAnyPort,
+  grants: [{id (UUID), grantee: {type: user, id, chainRootKeyId} | {type: role, id}, permissions: [VIEW|FORWARD|SSH],
+            sshAccounts, deviceKey?: keyId, expiresAt?}],
+  issuedAt }
+```
+
+#### 3.5.2 Device link (`hsulab.device-link/1`)
+
+`{type, userId, chainSeq, prevHash, newKey: {keyId, type, publicKey, label?}, noiseKey?, label}`
+
+`noiseKey` is the X25519 Noise static key (32 bytes, base64url, Q4). It is required when `newKey` is
+Ed25519 and must be absent for passkeys. `noiseKeyId` in machine policy is `sha256:` of those bytes.
+
+#### 3.5.3 Join token (`hsulab.join-token/1`)
+
+`{type, tokenId, issuedBy, kind: "LAB", maxUses (1–1000), issuedAt, expiresAt, tokenHash}`.
+`tokenHash` is the lowercase hex SHA-256 of the secret. The CLI generates the secret and sends
+only the hash. Lifetime is at most 7 days (`MaxJoinTokenLifetime`, a proposal; see questions).
+The document also carries `signers: [{userId, chainRootKeyId}]`, the administrator chains that a LAB
+enrollment redeeming the token pins as its genesis signer set (12.1, "Lab genesis"). Empty is
+invalid. Connect checks at creation, redemption and approval that every signer is an active
+administrator whose chain root is `chainRootKeyId` and not revoked.
+
+#### 3.5.4 Grant notice (`hsulab.grant-notice/1`)
+
+`{type, machineId, grantId, policyVersion, grantee, permissions, issuedAt, expiresAt?}`. Sent
+end to end through the relay to the owner's other machines. Portal can drop a notice but cannot
+forge one.
+
+#### 3.5.5 Host keys (`hsulab.host-keys/1`)
+
+`{type, machineId, issuedAt, hostKeys: [{algorithm, publicKey (OpenSSH text)}]}`. Clients pin the
+keys in `known_hosts`, so there is no trust-on-first-use.
+
+## 4. Chain rules
+
+### 4.1 Machine policy chain (`MachineState.AcceptPolicy`)
+
+State: `{machineKeyId, version, headHash, signers, revokedGrantIds, revokedDeviceKeyIds}`. Genesis is
+version 0 with `headHash = ""`. The signers are pinned `{userId, chainRootKeyId}` entries confirmed at
+enrollment (Q3).
+
+**Signer check (decision Q3, S1 follow-up).** A signature counts only if its key is an active member
+of a chain proven in the envelope (`chains`) whose root equals a pinned `chainRootKeyId` for the same
+`userId`. The chain is replayed with `DeviceChain.AcceptLink`, so passkey links carry UV. A signature
+by a key in `revokedDeviceKeyIds` is `signer_revoked`, and so is any chain link signed by such a key.
+Earlier versions are not re-evaluated, which keeps policies signed before a revocation valid.
+
+A candidate envelope is accepted only if, in this order:
+
+1. The payload decodes and `type` and `machineId` match.
+2. `version > current` (otherwise `policy_rollback`) **and** `version == current + 1`
+   (otherwise `policy_version_gap`).
+3. `prevHash == headHash` (`policy_prev_hash_mismatch`).
+4. Every signature verifies, and every signing key is a member of a chain pinned in the **previous**
+   signer set (`signer_not_in_previous_set`, `signer_revoked`, `signature_invalid`, `payload_not_canonical`, ...).
+   Every version must carry `machineKeyId` equal to the machine's key ID (`machine_key_mismatch`);
+   a missing or malformed value is `document_invalid`.
+5. The document validates structurally (`document_invalid`).
+6. `issuedAt` is not more than 5 minutes ahead of the verifier clock (`issued_in_future`).
+7. No grant ID is in `revokedGrantIds` (`grant_resurrected`). A revoked ID is never re-introduced,
+   by any signer, at any version.
+8. No grant's `expiresAt` is more than 5 minutes in the past (`grant_expired`).
+
+On success the new state is `{version, headHash = base64url(SHA-256(payload bytes)), signers = the
+document's signers (with public keys), revokedGrantIds unchanged}`. A signer change therefore
+takes effect only after a document signed by the previous set, which makes rotation auditable.
+
+Revocations arrive through the relay feed (section 8.5), not through signed policy. They are
+accepted unconditionally because they only reduce access. `WithRevocation` adds the grant ID to the
+state; earlier states are never mutated.
+
+Grant activity (`GrantActive`): a grant is in force while `now < expiresAt` (no slack). Clock
+checks use `CheckClockSkew`, which fails closed when the local clock differs from relay time by
+more than 5 minutes.
+
+### 4.2 Device chain (`DeviceChain.AcceptLink`)
+
+- Root (`chainSeq 0`): `prevHash` empty; signed by the new key itself; the key must be Ed25519
+  (`device_key_kind_unsupported` otherwise).
+- Later links: `chainSeq == length`; `prevHash == headHash`; signed by an **active** key already in
+  the chain; the new key is not already in the chain (`device_key_duplicate`).
+- Portal never appends a link. The server only stores what the client signed.
+
+### 4.3 Join tokens and grant notices
+
+Checked as in §3.5. A join token additionally requires `expiresAt` not earlier than 5 minutes ago
+and a lifetime of at most `MaxJoinTokenLifetime`.
+
+## 5. Connect API (`connect.hsulab.net/api/v1`)
+
+Contract: `api/openapi.yaml` (OpenAPI 3.1, the single source of the Go types in `internal/api/gen`).
+Operations and their paths match the design's §4.3 table; section 12 lists the additions.
+
+- **Authentication.** `Authorization: Bearer <JWT>` only; never cookies. The JWT is ES256 with
+  audience `https://connect.hsulab.net`, lifetime 5 minutes, claims `sub, username, roles, admin,
+  sid, iat, exp` (P6). Connect verifies it locally against the JWKS (P7).
+- **Per-request checks** (design §4.3 obligations): `exp`, audience, signature, `sid` not in
+  `directory_revoked_sessions`, and `sub` ACTIVE in `directory_users`. A disabled user is cut off
+  within about 1 s of the directory delta.
+- **CORS.** Allowlist exactly `https://portal.hsulab.net`, credentials off.
+- **Errors.** `application/problem+json` (RFC 9457) with a stable `code`. 409 carries the current
+  head for policy conflicts; 422 names the rule that failed; 429 carries `Retry-After`.
+- **Visibility.** Members see owned and shared machines. Administrators see every machine
+  (read-only, `scope=all`) and have no implicit SSH or tunnel access. Visibility filtering is done in
+  the server, not in the UI.
+- **Signing.** Connect stores and forwards envelopes and never produces one. Policy changes come
+  from `POST /machines/{id}/policy` or from approving a request with a signed policy.
+- **Presence and metrics** come from the relay (section 7), not from Postgres. Inventory is written
+  only when `inventory_hash` changes.
+- **SSH certificates.** Eight hours. Principals are the accounts in the target's signed policy
+  that the caller's grant allows. Key ID is `userId:grantId:deviceKeyId`.
+
+## 6. Portal endpoints P1–P7 as Connect uses them
+
+Owned by the Portal session. Connect obligations are listed where they apply. All requests from
+Connect use the Portal internal origin, a `BridgeCredential` (scoped, hashed, rotatable) and TLS.
+Connect never calls any other Portal endpoint.
+
+| # | Endpoint | Auth and limits | Connect behaviour |
+|---|---|---|---|
+| P1 | `GET /api/v1/connect-bridge/stream?generation&digest` | `stream:read`; one long poll per credential (second gets 409); waits up to 25 s; gzip; full snapshot at most once per minute unless the digest mismatches | One leader holds `pg_try_advisory_lock` in the `connect` database. Applies snapshot or delta to `directory_*`, then stores `generation` and `digest` in `directory_state`. Triggers: users, roles, statuses, machine-attached routes. |
+| P2 | `GET /api/v1/connect-bridge/stream-keys` | public, cacheable 1 h | Verifies P1 signatures. Refetched on unknown key ID. |
+| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, optionally `connect.machine_offline`. Batched. Retries with backoff while Portal is down. |
+| P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
+| P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.addresses_changed`, `machine.removed`, `service.removed`. A 422 with `targetProblem` changes nothing and is logged. |
+| P6 | token endpoint with `resource=https://connect.hsulab.net` | Portal session cookie + CSRF (dashboard) or refresh token (CLI) | Dashboard reuses a token until 60 s before expiry. |
+| P7 | `GET /.well-known/connect-token-keys.json` | public, cacheable 1 h; refetch on unknown `kid`, at most once a minute | Verifies P6 tokens. |
+
+**Failure behaviour.** If Portal is unreachable, Connect keeps its last verified snapshot. Access
+that increases continues only within the JWT lifetime. P3 and P4 queue with backoff. TEMPORARY
+routes may expire, as they do today. Revocations and disables resume as soon as P1 reconnects.
+
+**Snapshot digest.** The `digest` covers the canonical snapshot. A mismatch on a delta forces a
+full snapshot, which is what makes the stream self-correcting.
+
+## 7. Connect ↔ relay internal API
+
+Internal to the `hsulab-connect` namespace. Connect runs as `connect-api` and the relay as
+`connect-relay`; they talk over ClusterIP with mTLS and a NetworkPolicy. These shapes are a
+**Proposal**. They are not in `api/openapi.yaml` because they are not public.
+
+| Call | Direction | Shape (proposal) |
+|---|---|---|
+| `GET /internal/feed?after=seq` | Connect → relay (long-lived) | JSON lines: `{seq, kind, …}` with kinds `machine_key`, `user_chain`, `policy`, `revocation`, `command`, `route_attach`, `route_detach`, `grant_notice`. Items are public or signed material only. |
+| `POST /internal/presence` | relay → Connect, at most every 10 s | `[{machineId, online, transport, addrs[], at}]`. Connect writes Postgres only on a transition. |
+| `POST /internal/audit` | relay → Connect, batched | `[{at, machineId, userId?, deviceKeyId?, grantId?, action, transport}]` (session open and close, route attach). |
+| metrics pull | Connect → relay | `GET /internal/machines/{id}/metrics?range=24h` and a live SSE mode that sets `MetricsMode` on the control stream. |
+| directory proof | relay → Connect | `GET /internal/directory-proof` → `{body, signature, kid, jwks}`: the last verified Portal P1 envelope and P2 set, forwarded to daemons as `DirectoryProof` and `PortalKeys` (12.1a). |
+
+The relay can read public material and report presence. It cannot create grants or change policy.
+A feed item that is not a signed document is still checked by the target machine.
+
+## 8. Wire protocol `hsulab-connect/1`
+
+### 8.1 Transports
+
+- **ALPN** `hsulab-connect/1` on QUIC (UDP 443 via the relay VIP) and on TLS 1.3 over TCP (443,
+  SNI passthrough through Traefik `apps-wan` and the LAN entrypoint).
+- **WebSocket** `wss://relay.hsulab.net/v1/ws`, then yamux. Used when forced or when both others fail.
+- **Race** (`pkg/transport`): QUIC first; TCP starts after `RaceStagger` (300 ms); the first to connect
+  wins, within `RaceBudget` (3 s). The winner is remembered per network through `PathMemory`.
+  After a fallback, QUIC is re-probed every `ReprobeInterval` (5 min) and only new streams move to it.
+- **QUIC settings**: keepalive 15 s, idle timeout 60 s, handshake timeout 5 s.
+- **yamux**: keepalive 15 s, `MaxStreamWindowSize` 8 MiB.
+
+### 8.2 Client authentication
+
+- mTLS. The client certificate is self-signed by the machine key (daemon) or the user device key
+  (CLI without daemon). The relay pins the public key from its feed and admits only active keys.
+- Admission: at most 10 new connections per second per source IP. A failed mTLS handshake blocks the
+  source IP for 60 s.
+- A new session from the same machine replaces the older one (`Goodbye{reason: "replaced"}`).
+
+### 8.3 Control stream (stream 0)
+
+- Client opens stream 0. Each frame is a `uint32` big-endian length followed by one protobuf
+  `Envelope` (`proto/hsulab/connect/v1/control.proto`). Maximum frame size: 1 MiB (proposal).
+- Sequence: client `Hello` → relay `Welcome` (relay clock, LAN candidates, stream ceiling). Then the
+  relay sends the revocations after `Hello.revocations_seen`, the current `Policy`, and any
+  `RouteAttach`. The client sends `Inventory` (on change), `HostKeys` (on change), `RouteState`
+  (on change) and `Metrics` (60 s, or 2 s when `MetricsMode` says so).
+- `Ping`/`Pong` every 30 s (`AppPingInterval`). A missed pong closes the session.
+- Reconnect backoff: 1 s doubling to 32 s with jitter, reset after 5 min stable.
+
+### 8.4 Policy delivery
+
+- The relay forwards `Policy{envelope}` unchanged. The daemon runs `AcceptPolicy`. A rejected
+  document is kept out of state and reported by logging a code; the daemon keeps its last good
+  policy. A **Proposal** adds a `PolicyResult` message so the server can show the rejection; see Q9.
+- `Hello.policy_version` and `policy_head_hash` tell the relay which version the daemon already has,
+  so the relay sends the next one only when needed.
+
+### 8.5 Revocations
+
+- `Revocations{seq, items}` is replayed from `Hello.revocations_seen`. The daemon applies each item
+  with `WithRevocation` and persists the grant IDs, so an older policy cannot resurrect them.
+- `Ack{seq}` confirms the highest applied sequence. Connect deletes a revocation row only after every
+  online machine has acknowledged it (or after 30 days for removed machines).
+- Revocations are accepted without a signature because they only reduce access.
+
+### 8.6 Commands and inventory
+
+- `Command{id, kind: RESTART|UPDATE|REMOVE, version}`. Result: `CommandResult{id, ok, error_code}`.
+  `UPDATE` installs only a release whose cosign identity verifies, as `hsulab update` does.
+- `Inventory` carries a hash. The relay writes the document to Postgres only when the hash changes.
+
+### 8.7 Data streams
+
+The relay opens data streams toward the target. Each stream begins with one length-prefixed
+`StreamHeader` (same framing as the control stream):
+
+| `kind` | After the header | Authorization |
+|---|---|---|
+| `KIND_HTTP_ROUTE` | raw bytes from Traefik (TLS ends at Traefik) | Traefik forwardAuth before the relay; the route ID must be attached to this machine |
+| `KIND_FORWARD` | Noise IK handshake, then Noise transport | target checks the grant (below) |
+| `KIND_SSH` | Noise IK handshake, then SSH bytes | target checks the grant |
+| `KIND_UDP` (phase 3) | Noise IK handshake, then 2-byte length-prefixed datagrams, 60 s idle timeout | target checks the grant |
+
+For `FORWARD`, `SSH` and `UDP`, the target `hsulabd`:
+
+1. Checks `grantId` against its verified policy, its revocation list and its clock.
+2. If the grant has `deviceKey`, checks that it equals the requester's key ID.
+3. Dials `127.0.0.1:<port>` (or sshd on `localhost:22`) only after 1 and 2 pass.
+
+Noise pattern `Noise_IK_25519_ChaChaPoly_BLAKE2s`. **Open:** the Noise static keys are X25519 and the
+design keys are Ed25519 (Q4).
+
+### 8.8 Stream limits and errors
+
+- At most `MaxConcurrentStreamsPerMachine` (4,096) data streams per machine. This is a safety ceiling,
+  not a quota.
+- A stream that fails its header or the target check is closed without data.
+
+## 9. Limits
+
+| Limit | Value | Where |
+|---|---|---|
+| connect-relay | requests 100m/128 Mi, limits 2 CPU/1 Gi, PriorityClass below Portal and Traefik | K8s (infra) |
+| connect-api | requests 50m/128 Mi, limits 1 CPU/512 Mi | K8s (infra) |
+| Concurrent data streams per machine | 4,096 | relay |
+| Control connections | one per machine; newest replaces the old | relay |
+| New connections per source IP | 10/s; failed mTLS blocks 60 s | relay |
+| Idle timeouts | forwards none (TCP keepalive); UDP flow 60 s | relay |
+| Postgres role | `CONNECTION LIMIT 20`, `statement_timeout 5s` | database |
+| Audit and retention | 30 days (requests, revocations, grants, audit) | Connect hourly job |
+| Frame size | 1 MiB | control stream (proposal) |
+| Join token | ≤ 1,000 uses, ≤ 7 days | Connect and CLI (proposal for the lifetime) |
+
+## 10. Test vectors
+
+`testdata/vectors/` contains deterministic vectors, generated by `go run ./tools/genvectors
+testdata/vectors`. Format and consumers are documented in `testdata/vectors/README.md`. Go verifies
+them in `pkg/policy` tests. The same files are for the TypeScript dashboard.
+
+## 11. Deviations from the design doc
+
+1. **Added tables.** `directory_revoked_sessions` (P1 `revokedSessions` plus the per-request `sid`
+   check from §4.3) and `directory_machine_routes` (P1 `machineRoutes`) are not in §4.1 but are
+   required by §4.3 and §5. `join_tokens` is added for the join-token operation. `directory_roles`
+   membership is stored as `role_ids uuid[]` on `directory_users` rather than a join table.
+2. **Added endpoints.** `GET /enrollments/{id}` (CLI poll), `GET`/`POST /join-tokens`.
+3. **Added protocol messages.** `Welcome` (relay clock and LAN candidates, from §1 rev. 4 O2),
+   `CommandResult`, `RouteState` entries with health, and `StreamHeader.Requester` as a message.
+4. **`adminsAllowed.sshAccounts`.** The design gives `[..] | "none"`. v1 uses an array; empty means
+   none, to avoid a union type.
+5. **`deviceKey` in grants.** The design doesn't say whether this is the server row ID or the key
+   ID. v1 uses the key ID (`sha256:…`) so the daemon can bind offline (Q2).
+6. **Passkey verification.** Implemented as §8.2 of the design, plus the explicit `crossOrigin`
+   rejection, which the design does not mention.
+7. **Revoked grants in a later version** cause the whole document to be rejected (`grant_resurrected`),
+   not just the grant to be dropped (Q6).
+8. **JCS scope.** Non-integer numbers are rejected instead of formatted (see §3.2).
+9. **`DeleteMachineRequest.confirmName`.** Added to the delete operation as a typed-name confirmation.
+   The design's "multi-step confirm" is in the web UI, so this is a server guard only.
+
+## 12. Questions for the main agent
+
+Each item needs a product, security or contract decision. Nothing here is decided in this document.
+
+**Q1. Enrollment status and join tokens are not in the §4.3 table.** The task lists join tokens, and
+the CLI's device-code flow (method A) has to poll. I added `GET /enrollments/{id}` and
+`GET`/`POST /join-tokens`. Confirm, or name the intended endpoint.
+
+**Q2. `deviceKey` identity.** Grants and `StreamHeader.Requester.deviceKeyId` need one identifier
+that both the signed policy and the target can check offline. Proposal: the key ID `sha256:…`.
+Decide, and whether Connect's API returns the row UUID separately (currently it does).
+
+**Q3. Genesis signer set for a new machine.** Enrollment carries only the machine public key. Method
+B says the CLI "pushes the signer chain over SSH", and method A says the user "confirms the
+signer-chain fingerprint". The approval that creates version 1 needs the genesis signer set,
+pinned from the user's chain or the lab admin set. Neither §4.1 nor §4.3 defines the object that
+carries it, so it is not in the contract yet. Decide the field and what signs it.
+
+**Q4. Noise static keys.** `Noise_IK_25519…` needs X25519 static keys. The design gives Ed25519 keys
+to machines, CLIs and (for WebAuthn) passkeys, and passkeys cannot do X25519. Options: a separate
+X25519 key per machine and per CLI device, pinned in the signed chain, or a standard Ed25519→X25519
+conversion. The choice changes the device-link and machine-policy formats.
+
+**Q5. Clock skew and grant expiry.** §8.1 says ±5 min tolerance and fail closed. Implemented as:
+fail closed beyond 5 min, and no slack on grant expiry (`now < expiresAt`). Confirm there is no
+grace period for expiry.
+
+**Q6. Revoked grant in a later version.** Currently the whole document is rejected. The alternative
+is to drop the grant and accept the rest. Rejecting is stricter. Confirm. The server draft must then
+exclude revoked grants, and signers must re-sign after a revocation.
+
+**Q7. WebAuthn origins and RP ID.** Verifier configuration: RP ID `portal.hsulab.net`, origins
+`["https://portal.hsulab.net"]`. Confirm there are no other origins (for example a staging host).
+
+**Q8. Join-token lifetime and use counts.** I enforce `maxUses ≤ 1000` and a lifetime of ≤ 7 days.
+These are protective choices I made. Confirm the values.
+
+**Q9. Policy rejection feedback.** Nothing in `control.proto` lets the daemon tell the relay that a
+policy was rejected. A proposal adds `PolicyResult{version, ok, error_code}`. Accept or decline.
+
+**Q10. Grant notices are not in the control protocol.** Design §3 says notices go end to end through
+the relay to the owner's other machines, but there is no envelope variant for them. A proposal adds
+`GrantNotice` to the relay → daemon messages. Decide the carrier and whether it is per-stream or on
+the control stream.
+
+**Q11. Passkey UV on device-link signing.** I require UV on every WebAuthn signature. Confirm this
+also applies to device-link approvals made on the CLI confirm page.
+
+**Q12. Connect JWT claim details.** P6 lists `sub, username, roles, admin, sid, iat, exp` and `aud`.
+`iss`, `kid` and `nbf` are not listed. I assume `iss` is the Portal origin and `kid` is required.
+Confirm.
+
+**Q13. Internal feed and presence shapes** (section 7) are proposals only. The relay and Connect
+sessions should agree on them before S1 and S4 start.
+
+**Q14. Retention of join-token and enrollment rows.** Design §4.1 says 30 days for requests, revocations
+and grants. It says nothing about enrollments or join tokens. I delete expired ones on the hourly job.
+Confirm.
+
+**Q15. Device-key revocation in the verifier.** Revoking a chain key (`POST /device-keys/{id}/revoke`)
+is server state (`user_device_keys.revoked_at`), but the chain is append-only and the verifier has no
+feed item for it. Until this is defined, `AcceptLink` cannot tell a revoked key from an active one, so
+callers must filter. Decide whether revocations join the relay revocation feed (§8.5) and what happens
+to grants bound to that key.
+
+### 12.1 Decisions (main agent, 2026-11-29; binding for S1–S9)
+
+- **Q1.** Accepted: `GET /enrollments/{id}`, `GET`/`POST /join-tokens`.
+- **Q2.** Signed documents and `StreamHeader` identify keys by **key ID** (`sha256:` of the public key). The API returns the row UUID as well, for display and links only.
+- **Q3. Genesis signer set.** Signers are pinned as user **chains**, `{userId, chainRootKeyId}`, not as individual keys; any active key in a pinned chain may sign.
+  - Version 1 of `machine-policy/1` is the genesis document. It carries the signer set and `machineKeyId`.
+  - It is signed by a key in the enrolling user's chain: the CLI device key for method B, a chain passkey for method A.
+  - For a lab machine, the signer set is the administrators' chains pinned in the signed join token, or in an admin-signed enrollment.
+  - The daemon pins version 1 only after the local confirmation: delivery over SSH (B), or the fingerprint words plus the signer-chain fingerprint (A).
+  - Add `genesisPolicy` to the enrollment approval body.
+- **Q4.** Each machine and each CLI device has a **separate X25519 static key** for Noise. It is listed in the signed machine-registration (genesis) and device-link documents, next to the Ed25519 key. Passkeys never take part in Noise; browsers do not open data streams.
+- **Q5.** Confirmed: no grace period on expiry; fail closed beyond ±5 min of clock skew.
+- **Q6.** Confirmed: a later version that contains a revoked grant is rejected as a whole. The server draft excludes revoked grants.
+- **Q7.** RP ID `portal.hsulab.net`, origin `https://portal.hsulab.net` only. Development builds may override this with a build flag; release builds cannot.
+- **Q8.** Confirmed: `maxUses ≤ 1000`, lifetime ≤ 7 days. The CLI default stays 1 h.
+- **Q9.** Accepted: `PolicyResult{version, ok, error_code}`, sent daemon → relay and forwarded to connect-api for the UI's 「已生效」 state.
+- **Q10.** Accepted: the grant notice travels on the **control stream**.
+  - The target daemon sends `GrantNoticeOut{notice}`, signed with its machine key.
+  - The relay forwards it to the owner's online machines as `GrantNotice{notice, originMachineId}`.
+  - The receiving daemon verifies the notice against the origin machine key from its feed, then raises the OS notification.
+  - The notice is also queued in connect-api, which sends push and email through P3.
+- **Q11.** Confirmed: UV is required on every WebAuthn signature, including device-link approvals on the CLI confirm page.
+- **Q12.** `iss = https://portal.hsulab.net`; `kid` required; `nbf` optional and ≤ `iat`; `exp − iat ≤ 300`; `aud = https://connect.hsulab.net`. Shared with the Portal session.
+- **Q13.** The §7 feed and presence shapes are frozen as v1. S1 implements the producer and S4 the consumer; changes go through the main agent.
+- **Q14.** Confirmed: expired enrollments and join tokens are deleted 30 days after they expire.
+- **Q15.** Device-key revocation is an access reduction, so it is server-side.
+  - A `device_key` item goes on the revocation feed. Verifiers treat the key as inactive for any signature made after the revocation sequence.
+  - Grants bound to that device (`deviceKey`) are revoked with it.
+  - Policies that key signed earlier stay valid, unless the person chose 「一併撤銷」 at removal (rev. 3). In that case Connect revokes those grants explicitly.
+- **D12 (user, 2026-11-29). Public routes need the owner's signature.** Each `services[]` entry in `machine-policy/1` gains `publicRoute: bool`. hsulabd accepts `HTTP_ROUTE` streams only for services whose signed `publicRoute` is true. `hsulab expose` run on the machine signs this automatically through the local daemon (machine key or CLI device key).
+- **D4 push deny.** Each P3 event may carry `actions: [{id, method, url, token}]`.
+  - For `connect.access_request`, Connect adds `deny` with `POST https://connect.hsulab.net/api/v1/requests/{id}/deny` and a one-time token. The token is Connect-signed, bound to the request ID and the recipient user ID, valid until the request expires, and single-use.
+  - The Portal service worker posts it cross-origin. CORS allows `https://portal.hsulab.net` only, with no credentials.
+  - The endpoint accepts either a normal Bearer JWT or `{"actionToken": …}` in the body.
+  - Approving always goes through the dashboard page, because it needs a signature.
+- **Bridge credential (Portal session, 2026-11-29).** Connect reads it from env `HSULAB_PORTAL_BRIDGE_TOKEN`, a k8s Secret for connect-api.
+  - Scopes: `stream:read`, `notify:write`, `leases:write`, `routes:write`.
+  - One active credential at a time. Rotation keeps the old one valid for a 0–24 h overlap (default 1 h). Revoke takes effect immediately.
+  - Lifecycle: portal `docs/CONNECT-BRIDGE.md`.
+  - Until G1 lands, P5 validates only (422 on a bad `directCandidate`) and answers 501 for changes; Connect treats 501 as retryable-later and keeps the event queued.
+- **S3 follow-ups (main agent, 2026-11-29).**
+  - **Re-probe versus "newest replaces older".** A daemon's carriers share a `pathId` (random 128-bit, created per daemon run) sent in `Hello`.
+    - A new session with the same `pathId` is an additional carrier, not a replacement.
+    - Control stream 0 migrates: the daemon opens a new control stream on the new carrier with `Hello{pathId, resume:true}`, the relay switches control to it and acks with `Welcome`, and the old carrier drains.
+    - Replacement applies only when the `pathId` differs, for example after a daemon restart or on a second host using a copied key, which is also flagged in audit.
+  - **Race order.** QUIC at t=0, TCP at 300 ms, WS at 600 ms, within a 3 s budget. §8.1 is updated to match; WS is no longer "forced-only".
+  - **WS identity.** WS runs only on `relay.hsulab.net` through SNI passthrough, so the relay terminates TLS and sees the client certificate. There is no Traefik-terminated WS path and no forwarded identity. Networks whose TLS-intercepting proxies break mTLS are unsupported in v1, and the daemon reports `mtls_intercepted`.
+  - **QUIC rejection after the handshake.** The caller learns of it through `Done` and treats it as an auth failure, with backoff and the `PolicyResult`/status shown in the CLI.
+  - **LAN candidates (O2).** `Welcome` carries `lanEndpoints`. The daemon adds them to the race when its own address is inside a lab network. S4 sends them; S5 consumes them.
+
+**S5 follow-ups (approved by main agent; implemented in S1, migration `00003_enrollment_rename.sql`).**
+- **Reserved machine ID.** `POST /enrollments` returns `machineId` at creation (equal to the enrollment ID). Method B builds the genesis document for it before approval.
+- **Method A (device code on the machine).** `POST /enrollments` without a bearer token, with `{name, kind, publicKey, noiseKey}`, returns `{id, userCode, verificationUri, pollSecret, machineId, expiresAt}`. Limits: 10 per minute per IP and 100 per hour in total. The enrollment lives 10 minutes. The owner approves in the dashboard with the JWT and `userCode` plus `genesisPolicy`. The machine polls `GET /enrollments/{id}` with `X-Enrollment-Secret: pollSecret` (no JWT). Once approved, the response carries `genesisPolicy` and `signerChainFingerprint`.
+- **Rename.** `POST /machines/{id}/rename {name}` is allowed for the owner, a signer, and an administrator of a lab machine. It is audited and adds a `machine_renamed` feed item, so every daemon's hosts block and SSH config follow within about 1 s (D9). The old name is kept in `machine_aliases` for 30 days, resolved by `GET /machines/by-name?name=`, and reserved against new enrollments in that window.
+- **S1 follow-ups (main agent, 2026-11-29).**
+  - **Chain pinning (fixes the pkg/policy gap).**
+    - `machine-policy/1` signers become `{userId, chainRootKeyId}`.
+    - The genesis version carries `machineKeyId` and `noiseKeyId`.
+    - The policy envelope travels with the device-link documents it needs, the chain from the root to the signing key, so verifiers can check offline that the signing key is an active member of a pinned chain.
+    - Owner: the S0b worker. pkg/policy, the vectors and the call sites are updated together.
+  - **Revocation delivery does not depend on feed retention.**
+    - On every Welcome, including resume, the relay sends a full `Revocations` snapshot for that machine: all revoked grant IDs and device keys that still matter.
+    - Incremental items follow after that.
+    - Feed items may be deleted after 30 days safely.
+    - The daemon acks seq for UI status only.
+  - **Device-key revocation** also emits one global `device_key` feed item. The relay kicks sessions using that key, and every daemon marks it inactive.
+  - **LAB enrollment** is limited to admins, as implemented. Lab machine signers are admin chains.
+  - **Client IP behind Traefik.**
+    - `X-Forwarded-For` is trusted only when the immediate peer is in `CONNECT_TRUSTED_PROXY_CIDRS`, the Traefik pod or Service CIDRs. Otherwise `RemoteAddr` is used.
+    - Method A rate limits key on that IP.
+  - **Expiry notifications** (`access_expiring` 1 h before expiry, `grant_ended`) are an S1b follow-up.
+- **S0b follow-ups (main agent, 2026-11-29).**
+  - **Revocation and enrolled devices.** Links signed by a revoked key stay valid when their `chainSeq` is lower than the revocation's recorded `revokedAtChainSeq`; the chain is append-only and ordered.
+    - After revocation, no new link by that key is accepted.
+    - The device-removal flow lists the devices this device approved and offers 「一併移除它加入的裝置」. That option is on by default when 遺失／被盜 is chosen, matching rev. 3 for grants.
+    - The revocation feed item carries `revokedAtChainSeq`.
+  - **Lab genesis.** Approved: the signed join token gains `signers: [{userId, chainRootKeyId}]`. LAB genesis pins exactly that set. Connect redeems join tokens and validates that the signers are current admin chains.
+  - **`GET /device-keys`.** Approved: it returns `userId`, `chainRootKeyId` and the link envelopes (root to each key), so the CLI can build genesis inputs.
+  - **Test database for workers.** The local container is `hsulab-connect-testdb` on `127.0.0.1:55439`, database `connect_test`. Read the password with `docker inspect` (it is a disposable local test container) and build `CONNECT_TEST_DATABASE_URL` from it. Never commit it.
+- **S6 follow-ups (main agent, 2026-11-29). Implemented by the integration worker after S4 and S0b land.**
+  - **Machine Noise key.** It is registered at enrollment, bound by genesis `noiseKeyId`, returned in machine detail and in the relay feed, and verified by clients against the genesis document.
+  - **Requester identity in the Noise handshake.** The requester sends its chain proof, the device-link envelopes from its root to the device (which carry `noiseKey`), as the first Noise payload. The target verifies:
+    - the proof is valid and not revoked;
+    - the device's `noiseKey` matches the Noise static key;
+    - the chain root equals the grantee root pinned in the grant.
+  - **Pinned grantee roots.** User grants in `machine-policy/1` pin `grantee: {type:"user", id, chainRootKeyId}`, so the server cannot swap a grantee's chain. Role grants cannot pin roots: they rely on Connect for role membership and on each member's own chain. This is an accepted, documented weaker case.
+  - **`Authorize` checks the exact `grantId` from the StreamHeader.** The grant must be active and its grantee must match the verified requester. `deviceKey` must match for device-bound grants. Requests from the owner, or from administrators allowed by policy, use pseudo-grant IDs `owner` and `admin`.
+  - **Access view for client daemons.** connect-api computes, per owner, the machines and services they can reach, including renames and `noiseKey`s. The relay pushes it on the control stream as `AccessView{version, entries[]}`; the daemon needs no user token. A CLI snapshot push is a manual refresh only. `machine_renamed` arrives as a new `AccessView`.
+  - **Owner identity.** The daemon's owner user ID is persisted from genesis, and `Self.UserID` reads it.
+  - **Mount preferences.** These stay local in `forwards.json` for v1. D10 asks for per person on all devices, so a Connect preference endpoint is a follow-up and is tracked, not silently dropped.
+  - **Shared Connect client.** The generated Connect client moves to `internal/api/connect`, shared by `machinecmd` and `connectcmd`.
+- **S4 follow-ups (main agent, 2026-11-29). Implemented by the integration workers.**
+  - **Feed snapshot.** connect-api serves `GET /internal/snapshot`: all current-state items at seq N, including machine keys with `ownerUserId` and `noiseKey`, policies, user chains, route attachments, pending commands, access views and active revocations.
+    - The relay boots from the snapshot and then follows `feed?after=N`.
+    - Retention may delete feed items older than 30 days, because current state always comes from the snapshot.
+  - **Feed payload naming.** The feed `kind` stays the envelope kind. Payload subtypes are `commandKind` and `revocationKind`. Producers are renamed accordingly.
+  - **Missing producers** to add: `user_disabled` revocations, `route_attach`/`route_detach` `{machineId, routeId, service, port}`, `machine_renamed`, and `access_view`.
+  - **Commands are durable.** Pending commands live in Connect state and are cleared by `CommandResult`. The relay delivers them from current state on every connect. There is no 5 s window.
+  - **Unknown keys.** A valid TLS handshake with an unregistered key gets `Goodbye{unknown_key}` and the same 60 s per-IP penalty as a failed mTLS check. Revoked, removed or disabled known keys get `Goodbye` without a penalty.
+  - **ALPN.** Connections without ALPN go to the WS server, which serves only `/v1/ws`. Accepted.
+  - **Certificates.** `pkg/transport` gains a `GetCertificate`-based hot reload; the relay watches the cert-manager files.
+  - **WS dial bug.** The WS client uses ALPN `http/1.1`. Fixed in `pkg/transport`.
+  - **Metrics rings.** Rings grow lazily, so idle machines don't pre-allocate 1440 slots.
+  - **Approved internal endpoints.** `GET /internal/machines/{id}/metrics?range=`, `.../metrics/live` (SSE), and `POST /internal/reports`, whose typed items connect-api consumes.
+  - **QUIC accept bursts.** Daemons dial with jittered backoff; the relay raises quic-go's accept queue to 1024.
+
+### 12.1a Implementation status (T-A, 2026-11-29)
+
+Recorded against the approved items above. "Implemented" means code and tests exist in this repository.
+Anything not listed as implemented is still open.
+
+- **Genesis owner (`ownerUserId`).** Implemented. `machine-policy/1` carries `ownerUserId` (UUID) in every
+  version. Version 1 fixes it, and later versions must repeat it (`owner_mismatch`). The API accepts genesis
+  only when `ownerUserId` is the approving user. Vectors: `policy-chain.json`, "owner is fixed at genesis".
+- **MACHINE device-link kind.** Implemented in `pkg/policy`. `hsulab.device-link/1` may carry
+  `kind: "MACHINE"` (default: absent, a user device). A MACHINE link needs an Ed25519 key, a 32-byte
+  `noiseKey` and `chainSeq ≥ 1`, and it is signed by a user signing key. The machine key is recorded in
+  `DeviceChain.Machines` and is never a signer for links or policies. Vectors: `device-chain.json`.
+  Not yet implemented: the enrollment approval that issues the link, and its storage in the owner's chain
+  (`internal/api/devicekeys.go` derives the chain length from rows, so it needs a design pass first).
+- **`hsulab.account-removal/1`.** Implemented in `pkg/policy` (`AcceptAccountRemoval`): machine ID, 1–32
+  distinct POSIX usernames, `removeHome`, `issuedAt`, signed by the machine's current pinned signers.
+  Vectors: `account-removal.json`. **Proposal, not approved:** `MaxAccountRemovalAge = 10 min` (a freshness
+  window so a captured removal cannot be replayed). Needs approval or a different value.
+- **Wordlist fingerprint (D13).** Implemented in `pkg/wordlist`, vectors `wordlist.json`. The 10-bit
+  chunk rule described here was replaced by the T-A encoding (12.1 "T-A follow-ups"); see T-B1 below.
+- **Admin status for daemons.** Implemented. The P1 snapshot's `users[].admin` is required. Admin counts only
+  while the user is ACTIVE. `CONNECT_PORTAL_ADMIN_ROLE_ID` and the role-ID fallback are removed.
+- **`connect.grant_added`.** Implemented. Queued in the same transaction as each newly accepted grant
+  (a grant that was not active in the previous version). Payload exactly as the Portal schema lists.
+  `fingerprint` = the six EFF words of the grantee's pinned identity (user: `chainRootKeyId`; role: role ID),
+  joined by spaces. **Assumption to confirm:** which identity the native notice shows. Recipients: the owner
+  and each signer user (the lead's brief); the Portal table lists only the owner, so confirm whether signers
+  should be included. Event IDs are `connect.grant_added:<grantId>:<recipientId>`.
+- **T-B1 (2026-11-29).** Implemented since this list was written: reduction endpoint and kinds, `AccessViewRequest`,
+  `DirectoryProofRequest`/`DirectoryProof`/`PortalKeys`, `Reduction`, enrollment kind and LAB signer defaults, join-token
+  kind precedence, the MACHINE device link and chain positions, role grants in AccessView, the remote address and
+  unknown-key penalty, and `route_state` storage with `routeHealth` on machine detail. See 12.1a (continued).
+  Still not implemented: `requesterDevice`, `credentialId`, the other `MachineDetail` fields, `/people`, `/by-code`
+  account listing, activity, policy history, command cancel, settings, mounts, device-key grants, passkey-link draft
+  and chain reset, account-removal upload endpoint, draft `chains`, the QUIC item beyond the remote address, and the
+  daemon-side reduction overlay.
+
+### 12.1a (continued) Implementation status (T-B1, 2026-11-29)
+
+Everything below is implemented and covered by tests in this repository (`mise run check` with
+`CONNECT_TEST_DATABASE_URL` set, which runs the database and end-to-end tests). Nothing is committed.
+
+- **Wordlist encoding (T-A fix).** `pkg/wordlist.Fingerprint` reads SHA-256 as a big-endian integer, reduces
+  it mod 1296^6 and writes six base-1296 digits, most significant first. `Indexes` exposes the digits.
+  `tools/genvectors` computes them with `math/big` independently. Vectors regenerated; `wordlist.json` has
+  a `grant object (JCS)` case. `pkg/wordlist` has a test that words 1024–1295 are reachable.
+  - **Note.** Vector regeneration also changes the ECDSA signatures in `policy-chain.json` and
+    `device-chain.json`, because Go's ECDSA signing is randomized. The verifiers accept both. Deterministic
+    vectors would need a fixed signing nonce; not done here.
+- **`grant_added` (12.1a, "grant_added recipients").** The fingerprint is six words of SHA-256(JCS(grant
+  object)), where the grant object is the `policy.Grant` as it is canonicalized in the signed document. Recipients
+  are the owner and each current signer, one event per recipient (`internal/api/grantnotice.go`).
+- **Proto (`proto/hsulab/connect/v1/control.proto`, fields only added).**
+  - Daemon to relay: `Envelope.access_view_request = 12` (`AccessViewRequest {}`), `Envelope.directory_proof_request = 13`
+    (`DirectoryProofRequest {}`).
+  - Relay to daemon: `Envelope.directory_proof = 30` (`DirectoryProof {bytes body = 1; bytes signature = 2;
+    string kid = 3}`), `Envelope.portal_keys = 31` (`PortalKeys {bytes jwks = 1}`), `Envelope.reduction = 32`
+    (`Reduction {uint64 seq = 1; string kind = 2; string target = 3; google.protobuf.Timestamp server_time = 4}`).
+  - `body` is the exact P1 snapshot bytes (UTF-8 JSON text), `signature` the 64 raw Ed25519 bytes, `kid` the
+    `sha256:` key ID, `jwks` the P2 JWK set as received.
+- **AccessView request.** The relay answers `AccessViewRequest` with the owner's current `AccessView` (`internal/relay/control.go`).
+- **Directory proof.** connect-api stores the last verified P1 envelope and the P2 set it was checked with (table
+  `directory_proof`, written in the same transaction as the snapshot). The relay reads them through
+  `GET /internal/directory-proof` (`{body, signature, kid, jwks}`, 404 before the first snapshot) and forwards
+  them unchanged (`internal/relay/proof.go`). Connect never signs them. If the proof is unavailable the relay
+  sends nothing and logs `directory_proof_unavailable`; the daemon times out.
+- **Reductions (U1–U4).** `POST /machines/{id}/reductions {kind, target}` returns 201
+  `{id, machineId, kind, target, serverTime, seq}`. Allowed for the owner, a signer, or an administrator of a
+  LAB machine (otherwise 404 for users without visibility, as for every machine route). Audited (`machine.reduced`).
+  - Kinds and targets: `disable_ssh`, `disable_portal_cert`, `disable_admins`, `disable_shared_server`: no target.
+    `remove_service`, `unpublish_route`: the service name. `remove_grantee_account`: `<grantee UUID>:<account>`
+    (**decision needed**, see below).
+  - Storage: `machine_reductions` (migration `00006`). Each reduction appends a `reduction` feed item with payload
+    `{reductionId, reductionKind, target, serverTime}`. `serverTime` is whole seconds.
+  - The AccessView changes at once. `disable_ssh` turns ssh off; `disable_portal_cert` empties the account list;
+    `remove_service` removes the service; `disable_admins` removes admin entries; `remove_grantee_account` removes
+    the account for that grantee. `unpublish_route` and `disable_shared_server` do not appear in the view.
+  - `GET /machines/{id}/policy/draft` folds active reductions into the next document (services removed, `publicRoute`
+    off, `ssh.enabled` off, `portalCert` off, `sharedServer` off, admin tunnel and accounts off, account removed from
+    the grantee's map and grants). The draft's `issuedAt` is at least one second after the latest active reduction.
+  - **Clearing.** Accepting a version whose `issuedAt` is after a reduction's `serverTime` clears it. Connect appends a
+    feed item `{reductionId, cleared: true}`; the relay stops replaying it. The snapshot lists only active reductions.
+  - **Relay.** Active reductions are pushed to an online daemon as `Reduction` and replayed on every `Welcome`
+    after the revocations (`catchUp`). The daemon keeps its own overlay (hsulab-cli), which is not in this repository.
+- **Enrollment kind and signers (12.1a, "Machine kind").**
+  - The genesis document's `kind` decides the kind. The approval body may repeat it as `kind`; a mismatch is `kind_mismatch`.
+  - LAB needs an administrator approver (`admin_required`). A join token fixes the kind to LAB (`kind_fixed`).
+  - LAB without a join token pins the current administrator chains (`admin` and `ACTIVE`, each with a device chain root)
+    and the genesis must list exactly those chains (`genesis_signers`). With no administrator it is `no_admin_signers`.
+  - A join token pins its own signers, exactly as before. A personal genesis pins the approver's chain, as before.
+  - **Preview.** `GET /enrollments/by-code/{userCode}?kind=PERSONAL|LAB` returns the pinned signers with names and roots,
+    `signerChainFingerprint`, `signerChainWords` and an unsigned genesis draft (`payload`, `challenge`). This endpoint is
+    an addition for the approval page (dashboard API), not in the §12.1 list.
+  - **Approval response** (201) adds `signers: [{userId, name, chainRootKeyId}]`, `signerChainFingerprint` and
+    `signerChainWords`. Words are `wordlist.Fingerprint` over the sorted `userId rootKeyId` lines.
+  - **MACHINE link.** The optional body field `machineLink` is a `device-link/1` with `kind: "MACHINE"`, signed by the
+    owner's chain. It must name the machine's Ed25519 key and Noise key (`machine_link_mismatch`), replay on the owner's
+    chain, and is stored as a `user_device_keys` row of kind `MACHINE` at its `chainSeq`. It is optional in this
+    version (**decision needed**).
+  - **Chain positions (design).** The position of a new link is the length of the owner's stored link list, not the row
+    count. `chainOf` replays the stored envelopes in `chain_seq` order from the root with `DeviceChain.AcceptLink`.
+    Every row must sit at its own index and every stored link must replay (a gap or a stored link that fails is a server
+    fault, 500). The replay gives the head hash, the length and the signer keys. Revoked keys stay in the replay, because
+    they signed earlier links, but are removed from the signers. MACHINE keys are recorded and never signers. Appends
+    take a transaction-scoped advisory lock on the user (`LockDeviceChain`), so two appends cannot take the same position.
+    `POST /device-keys` uses the same replay.
+  - **Access requests.** `deviceKeyId` may name a MACHINE key of the caller's chain. The existing lookup already accepts it
+    (`createRequest`), and `deviceKeyForKeyID` resolves it for grants. No new code path.
+- **Role grants in AccessView (item 5).** Membership comes from the directory mirror: the owner's `directory_users.role_ids`.
+  Active grants to those roles are included, and reductions are folded in as for user grants (`internal/accessview`).
+- **Transport and unknown keys (item 6).** `transport.Session` has `RemoteAddr() netip.AddrPort` (zero on client
+  sessions and on a `Path`). A carrier records it on accept. An unregistered key, daemon or CLI, gets
+  `Goodbye{unknown_key}` and the failed-mTLS penalty for its source address (60 s, the same `transport.Admission`
+  table as QUIC, TCP and WS). Revoked, removed and disabled known keys still get Goodbye without a penalty.
+- **Route health (item 7).** `route_state` reports are stored in `machine_route_state` (`00006`). Each report replaces the
+  machine's set; health names map to `OK`, `SERVICE_DOWN`, `PORT_NOT_LISTENING`, otherwise `UNSPECIFIED`. Machine detail
+  adds `routeHealth: [{routeId, health, reportedAt}]`.
+- **Tests.** `internal/e2e` adds four scenarios: a reduction reaches the daemon and is replayed on Welcome (after a
+  reconnect); `AccessViewRequest` is answered; the DirectoryProof round trip verifies with the Portal key; the
+  portal key set lists it. `internal/api` adds `TestReductionsFoldAndClear`, `TestAccessViewRoleGrants`,
+  `TestLabKindPreviewAndApproval`, `TestMachineLinkStoredInOwnerChain`. `internal/relay` checks the penalty for
+  an unknown key. `internal/internalfeed` checks route health replacement.
+
+**Decisions needed (T-B1).**
+
+1. `remove_grantee_account` target format `<grantee UUID>:<account>`, and that it removes the account from the grantee's
+   account map and grants only.
+2. Whether a MACHINE link is required at approval. It is optional here, so a machine without it cannot present a
+   daemon-originated forward proof.
+3. The T-A decision says LAB signers "default to" the current administrator chains. Here the genesis must list exactly
+   those chains. Confirm, or allow a subset chosen by the approver.
+4. The enrollment preview endpoint `GET /enrollments/by-code/{userCode}`, added here for the approval page.
+5. Whether `unpublish_route` and `disable_shared_server` should show in the AccessView. Here they do not.
+
+Not done here: the daemon-side reduction overlay (hsulab-cli), the dashboard contract additions listed in 12.1
+(`/people`, accounts, activity, policy history, commands cancel, settings, mounts, device-key grants, passkey-link draft,
+chain reset, account-removal upload), and `requesterDevice`, `credentialId`, and the other fields in 12.1 "Contract
+additions for the dashboard".
+
+### 12.1a (continued) Implementation status (T-B2, 2026-11-29)
+
+Migration `00007_contract_additions.sql`. `mise run check` passes with the test database. Nothing is committed.
+
+- **T-B1 follow-ups.** Admins (any administrator) may create reductions on any machine, personal or LAB, through
+  `POST /machines/{id}/reductions`. `approve` requires `machineLink` (`machine_link_required`). Method B enrollment
+  requires `noiseKey` (32-byte X25519, base64url), so the MACHINE link can name it. **Contract change:** the daemon
+  and CLI must send it.
+- **AccessRequest.requesterDevice** `{keyId, label}`. **DeviceKey.credentialId** (base64url or null).
+- **Enrollment approval words (I3).** The approval response adds `machineId`, `signerChainWords` and `machineWords`
+  (`wordlist.Fingerprint` of the machine public key). `GET /enrollments/{id}` returns the same words after approval.
+- **MachineDetail** adds: `policy` `{ssh{enabled, portalCert, accountMap, sharedServer}, adminsAllowed{tunnel, sshAccounts},
+  ownerAnyPort, signers[{userId, name, chainRootKeyId}]}` (null without a stored policy); `autoUpdate`; `latestVersion`
+  (config `CONNECT_LATEST_DAEMON_VERSION`, null when empty); `relayHealthy` (the relay sent a presence batch in the last
+  60 s; one global heartbeat); `networkRxBytesPerSec` / `networkTxBytesPerSec` (latest relay sample, null when none);
+  `appliedPolicyVersion`; `machineKey` (base64url), `machineKeyId`, `noiseKey` (base64url); `grantId` (`owner`, the
+  caller's active grant ID, `admin`, or null).
+- **PATCH /machines/{id}/settings** `{autoUpdate}`: owner or administrator. Stored on `machines.auto_update`, delivered as a
+  feed item `machine_settings {autoUpdate}`. The relay sends the daemon `MachineSettings` now and on every Welcome. The
+  snapshot and `machine_key` feed items carry `autoUpdate`.
+- **GET /machines/{id}/accounts**: `{items: [{username, createdFor, createdForUserId, createdAt, homeBytes, groups}]}`
+  from the daemon's `local_accounts` report (a full list; missing accounts are retired).
+- **GET /machines/{id}/activity?before=**: `{items, next}`, newest first, 50 per page. Each item has `id, at, kind, person,
+  service, device` (the key ID), `grantId`, `durationSec`, `bytesIn`, `bytesOut`. Sessions come from the relay's `session`
+  report at the end of each data stream (kinds SSH, FORWARD, ROUTE; UDP not reported). Kept 30 days.
+- **GET /machines/{id}/policy/history?before=**: `{items: [{version, signedAt, signerName, signerDevice, summary, headHash}]}`.
+  Every accepted version is stored (`machine_policy_versions`). `signerName` is the uploading user. Not pruned.
+- **POST /machines/{id}/commands/{cid}/cancel**: 200 `{id, cancelled}` only while the command is queued. Refused with 409
+  `command_in_flight` when the machine is online, because the command was already sent. Feed item `command {commandId, canceled: true}`.
+- **GET /people?q=**: ACTIVE users whose username or name matches (case-insensitive, at most 20, 30 requests per minute).
+  Items: `{id, username, name, avatar, chainRootKeyId}`.
+- **PUT /me/mounts/{machineId}/{service}** `{enabled}`: the caller's preference (`user_service_mounts`). It is applied to
+  the caller's AccessView entries (`services[].enabled`). Needs access to the machine and a known service.
+- **GET /device-keys/{id}/grants**: active grants bound to the caller's key (`relation: "bound"`) or introduced by it
+  (`"signed"`), with machine name and grantee name.
+- **POST /device-keys/link-draft** `{kind: "PASSKEY", label, publicKey (COSE), credentialId}`: returns the unsigned
+  device-link `{payload, challenge, chainSeq, prevHash}` for the caller's live chain.
+- **POST /device-keys/reset** `{root}`: needs the token's `auth_time` within 5 minutes (else 403
+  `recent_verification_required`). It revokes every live CLI and passkey key with its bound and introduced grants, and
+  starts a new chain generation (`user_device_keys.chain_generation`) with the new self-signed root. Grant end
+  notices come from the existing `grant_ended` job. MACHINE keys are not revoked (see decisions).
+- **Draft chains.** `GET /machines/{id}/policy/draft` attaches `chains: [{links}]`, the caller's whole chain, when the
+  caller's root is a pinned signer and the chain has at most 32 links.
+- **Account removal** `POST /machines/{id}/account-removals` (owner or administrator): the body is a signed
+  `hsulab.account-removal/1` envelope, verified against the machine's current signers. Single use by the SHA-256 of its
+  payload (`machine_account_removals`; 409 `removal_replayed`). Forwarded as feed item `account_removal {envelope}`.
+  The relay sends it to an online daemon as `AccountRemoval`. Offline: not stored. Response 202 `{documentHash, online}`.
+- **AccessView services** carry `enabled` (proto `AccessService.enabled`, optional bool, absent means true).
+- **Relay reports.** `local_accounts` and `session` items (see `internal/relay/reports.go`). Byte counts are the relay's
+  per-direction copy counts. The relay never inspects stream content.
+- **auth_time.** The verifier reads the optional `auth_time` claim. It is not yet in Portal's P6 claims (Q12).
+
+**Not done in T-B2 (open):**
+1. The I3 addendum, items 4 and 5 (`removalId` in `hsulab.account-removal/1`, vector regeneration, `AccountRemovalOut`
+   and `AccountRemovalResult`, and the shared-server confirmation endpoints and messages). The relay sends `AccountRemoval`.
+2. `api/openapi.yaml` does not describe the new paths yet.
+3. End-to-end coverage: account-removal forwarding and the mount preference are covered at API and relay level, not in
+   `internal/e2e`.
+4. The dashboard uses different paths in places (`/directory/search`, `POST .../services/{s}/mount`, `POST` settings).
+   Its client must move to the paths above.
+
+**Decisions needed (T-B2).**
+1. Portal must add `auth_time` to P6 (Q12) for the chain reset gate. Until then reset is refused.
+2. Chain reset leaves MACHINE keys in the old generation. Machines must be re-linked after a reset, or MACHINE keys should
+   be revoked too.
+3. Account removal for an offline machine is dropped, not queued. A durable queue would need a pending-state table.
+4. `latestVersion` comes from configuration, not from GitHub release metadata.
+5. `relayHealthy` is one global heartbeat, not per machine.
+6. Command cancel is refused once an online machine has the command.
+
+### 12.1a (continued) Implementation status (T-B3, 2026-11-29)
+
+Migration `00008_removals_confirmations_pins.sql`. `mise run check` passes with the test database (`go test -race`,
+lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not in this repository.
+
+- **Wire (proto, `proto/hsulab/connect/v1/control.proto`, only added or renamed in place).**
+  - Relay to daemon: `AccountRemovalOut {bytes document}` at field 33 (was `AccountRemoval {bytes envelope}`; same
+    field number and wire type, so the encoding is unchanged). `AccountCreateConfirm {string confirmation_id,
+    string user_id, string grant_id, string account, Timestamp expires_at}` at 35. `PortalKeyPin {bytes document}` at 36.
+  - Daemon to relay: `AccountRemovalResult {string removal_id, bool ok, string code}` at 15. `AccountCreateResult
+    {string confirmation_id, bool ok, string code}` at 16.
+  - `code` is a stable code, empty on success. `already_exists` is a success-like code for an existing account (I4).
+- **Account removal delivery (durable).** `hsulab.account-removal/1` gains `removalId` (UUID, single use on the daemon).
+  `MaxAccountRemovalAge` is 24 h. The feed item `account_removal {removalId, envelope, expiresAt}` is held by the relay
+  per machine until a result arrives or it expires. The relay sends it when the machine is online and again on every
+  Welcome. A result (`account_removal_result {removalId, ok, errorCode}` report) is terminal: any result, including a
+  refusal, ends the queue for that removalId.
+  - `POST /machines/{id}/account-removals` returns 202 `{documentHash, removalId, status: "queued", queuedAt, expiresAt, online}`.
+  - `GET /machines/{id}/account-removals/{removalId}` returns `{removalId, documentHash, status: queued|succeeded|failed|expired, errorCode, queuedAt, expiresAt, resultAt}`.
+    A queued removal past `expiresAt` reads as `expired`.
+  - Vectors: `account-removal.json` (stale case now 25 h old; `removalId` required; non-UUID case added).
+- **Shared-server confirmation (I3 and I4).**
+  - `POST /machines/{id}/account-confirmations {account, pending?}` returns 202 `{id, account, status, expiresAt, online}`.
+    `status` is `approved` (relayed at once, the default) or `pending` (`pending: true`, relayed only by approve).
+    The caller's grant or the owner's accountMap must map the account, shared-server mode must be on in the signed policy,
+    and the reduction overlay must not turn it off. Otherwise 403 `account_not_mapped`, 422 `shared_server_disabled`,
+    400 `account_invalid`.
+  - `POST /machines/{id}/account-confirmations/{cid}/approve` (same user only) relays `account_confirm`. 409
+    `confirmation_not_pending` or `confirmation_expired` otherwise.
+  - `GET /machines/{id}/account-confirmations/{cid}` returns `{id, account, status: pending|approved|created|failed|expired, code, expiresAt, resultAt}`.
+    Visible to the person who asked and to owners and administrators. Expiry is two minutes after creation.
+  - The daemon's `account_create_result` moves `approved` to `created` or `failed`.
+- **Portal stream-key rotation.** P1 `body.streamKeys` is validated when present (at most 14 entries, `kid` of the form
+  `sha256:<hex>`, unique, with `x` and `notBefore`). The body is stored and forwarded unchanged. Endorsements are verified by
+  the daemon, not by Connect (JCS of `{kid, notBefore, prevKid, x}`, per Portal).
+  - `hsulab.portal-key-pin/1` is `{type, kids: [sha256:<hex>, 1–16 unique], issuedAt}`, signed by a machine signer, and
+    checked with `AcceptPortalKeyPin` (`portal_key_pin_invalid` for shape). The trusted set becomes exactly the pinned kids.
+  - `POST /machines/{id}/portal-key-pins` (owner or administrator; the body is the envelope) returns 202
+    `{issuedAt, kids, online}`. A pin older than the stored one is refused with 409 `portal_key_pin_rollback`.
+    The feed item `portal_key_pin {envelope}` is stored as the newest pin and replayed on every Welcome.
+- **Reset-lock (local root authority, I4).**
+  - `MachineState` pins the machine's own Ed25519 key (`WithMachineKey`). A version signed by that key is accepted as a
+    signer change, so `hsulabd` can re-pin the signers after a chain reset. A state without a pinned machine key refuses it
+    (`signer_not_in_previous_set`).
+  - Connect pins the machine key from `machines.public_key` in `currentState`.
+  - `GET /machines/{id}/policy/history` items carry `source: "signed" | "local_reset"`. `local_reset` means the signer key
+    ID equals `machineKeyId`. The dashboard shows 「本機重設」.
+  - `POST /machines/{id}/machine-links` (owner only) stores a MACHINE link under the owner's live chain. It must name the
+    machine's Ed25519 key and Noise key. Returns 201 `{machineId, keyId}`.
+  - Migration 00008 changes `user_device_keys` uniqueness from `(user_id, public_key)` to
+    `(user_id, chain_generation, public_key)`, so a reset-lock can link the same machine key again.
+  - Vectors: `policy-chain.json` gains the "local reset" cases (machine-key signature accepted when pinned, refused when not).
+    Initial states may carry `machinePublicKey`.
+- **Chain reset (T-B3 item 4).** The `auth_time` gate (within 5 min; absent is refused with `recent_verification_required`)
+  was already in place. Reset now revokes the MACHINE links of the live chain as well, with the normal `device_key`
+  revocation feed item and `user_chain` items.
+- **Relay reports (uplink, `/internal/reports`).** `account_removal_result {removalId, ok, errorCode}` and
+  `account_create_result {confirmationId, ok, errorCode}`. Connect updates the stored status only from its pending or
+  queued state, so a repeated report changes nothing.
+- **Tests.** API: `internal/api/t3_test.go` (confirmation pending and approve, shared-server off, pin rollback, removal
+  status, machine-link owner check). Route contract: `internal/api/openapi_test.go`. e2e (`internal/e2e`): removal
+  delivery, replay on reconnect and result stored; confirmation relayed and created; pin delivered and replayed;
+  mount preference reaches the AccessView as `enabled: false`.
+
+**Not done in T-B3 (open):**
+1. The dashboard and CLI are not in this repository. The dashboard must use the paths above and show `source`.
+2. The daemon side (hsulabd): the single-use `removalId` set, `already_exists`, the pinned-kid trust set, the `local_reset`
+   signing path, and re-sending results for an already-run removal.
+3. `go.mod` still marks `gopkg.in/yaml.v3` as indirect, because `internal/api/openapi_test.go` imports it. `go mod tidy`
+   was not run.
+4. Connect does not verify `streamKeys` endorsements. Daemons verify them.
+
+**Decisions needed (T-B3).**
+1. Whether a reset-lock version may also change owner grants without the owner's signer (the current rule accepts any
+   version signed by the pinned machine key).
+2. The removal queue is held in relay memory, rebuilt from the feed on restart (feed retention is 30 days, and each item
+   carries `expiresAt`). Confirm that a relay restart is acceptable as the durability boundary.
+
+### 12.2 Implementation notes (S0b follow-ups, 2026-11-29)
+
+- **Device revocation by chain position.** `user_device_keys.revoked_at_chain_seq` records the chain
+  length when the key was revoked. The verifier rejects a new signature by any revoked key, and a link
+  signed by a revoked key whose `chainSeq` is at or above that position. Earlier links stay valid. The
+  feed item is `revocation {kind: "device_key", keyId, revokedAtChainSeq, lost}`, global. The daemon's
+  `Revocation.RevokedAtChainSeq` must be carried by the relay (S4); until then 0 fails closed.
+- **Revocation options.** `POST /device-keys/{id}/revoke` takes optional `{lost, alsoRemoveApproved,
+  alsoRevokeGrants}`. `lost` is recorded only. Bound grants are always revoked.
+  `GET /device-keys/{id}/revoke-preview` lists the devices approved (transitively, with depth) and the
+  still-valid grants introduced by the key and those devices (`machine_grants.introduced_by_key_id`).
+- **Chain proofs for CLIs.** `GET /device-keys` returns `userId`, `chainRootKeyId`, and per item
+  `links`: the canonical link envelopes from the root to that key.
+- **Join redemption.** `POST /enrollments` accepts `joinSecret` for LAB kind. It counts one use. The
+  enrollment stores `join_token_id`, and approval pins the token's signers exactly. Method B with a
+  join secret does not need the admin flag, because the signer check replaces it.
+- **Administrator status.** `directory_users.admin` is required for join-token signers. Implemented: P1 carries
+  `users[].admin` and the directory sync stores `admin && ACTIVE` (see 12.1a).
+- **Trusted proxies.** `CONNECT_TRUSTED_PROXY_CIDRS` lists the Traefik peers. X-Forwarded-For is read only
+  from them, and the rightmost untrusted entry is the client. Method A rate limits use that IP.
+
+- **Portal bridge wire format (2026-11-29).** The source of truth is Portal `docs/CONNECT-BRIDGE.md` § "Portal bridge wire format", currently at `/Users/henry753951/Developer/projects/lab-website/.worktrees/portal-connect-bridge/docs/CONNECT-BRIDGE.md` on branch `connect-bridge`, commit b766319. Connect adapts to it.
+  - **P1**
+    - `body` is a string of canonical JSON, and the Ed25519 signature is over those bytes.
+    - `digest` is lowercase hex, stored and echoed as is.
+    - The only `kind` for now is snapshot; there are no deltas yet.
+    - Honour `Retry-After` on 429.
+  - **P2** is a JWK set: `kid` = `sha256:<hex>`, and `x` = base64url raw Ed25519.
+  - **P3:** events Portal drops come back as `dropped` inside a 200 and are not retried.
+  - **P5:** one event per request. Status handling: 400 is permanent (drop it), 501 is retried later, 422 is dropped. `addresses_changed` carries `services: [{service, directCandidate}]`.
+  - **Notification payloads**
+    - `access_decided` adds `machineName`, `deciderUserId` and `until`.
+    - `access_expiring` and `grant_ended` add `machineName`.
+  - **Request validation:** `sshAccounts` defaults to `[]`, and `durationSec` is ≥ 60 or null.
+  - **P6:** the dashboard and the CLI both call `POST /api/v1/me/connect-token {resource:"https://connect.hsulab.net"}`. The CLI authenticates with its normal Portal bearer token; there is no OAuth resource refresh.
+  - **D6:** the browser login's token response includes `hsulab_device_link`, the signature over the device link. The device-code flow (`--device`) does not offer it. It requires an Ed25519 key, `chainSeq ≥ 1` and `noiseKey`.
+  - **Directory**
+    - User status is ACTIVE or DISABLED only.
+    - `users.roles` holds role IDs; the JWT `roles` claim holds role keys.
+  - **D4 deny:** implemented by Portal's service worker. `CONNECT_PUBLIC_API_BASE` must stay `https://connect.hsulab.net/api/v1`.
+- **U1–U4 follow-ups (main agent, 2026-11-29).**
+  - **Unsigned reductions.** `POST /machines/{id}/reductions {kind, target}`, where `kind` is one of:
+    - `disable_ssh`
+    - `disable_portal_cert`
+    - `remove_service`
+    - `unpublish_route` (sets `publicRoute` false)
+    - `disable_admins`
+    - `disable_shared_server`
+    - `remove_grantee_account`
+
+    Rules:
+    - Owner, signer or admin; audited.
+    - Each produces a `reduction` feed item.
+    - The daemon keeps a monotonic reduction overlay on top of its signed policy. A later signed version re-enables something only if that version was signed after the reduction: its `issuedAt` is later than the reduction's server time, checked with the usual skew rule.
+    - The draft endpoint folds active reductions into the next document, so signing again clears them.
+  - **Contract additions for the dashboard.**
+    - `AccessRequest.requesterDevice {keyId, label}`
+    - `DeviceKey.credentialId`
+    - `MachineDetail`: `policy` summary (ssh, adminsAllowed, signers), `autoUpdate`, `latestVersion`, `relayHealthy`, net rx/tx
+    - `GET /enrollments/by-code/{userCode}`, returning the machine info, the genesis draft and `signerChainFingerprint`
+    - `GET /people?q=`: members' display name, avatar and `chainRootKeyId`, limited to ACTIVE users, for share pickers and adding signers
+    - `GET /machines/{id}/accounts`
+    - `GET /machines/{id}/activity`: recent sessions, paginated
+    - `GET /machines/{id}/policy/history`
+    - `POST /machines/{id}/commands/{cid}/cancel`
+    - `PATCH /machines/{id}/settings {autoUpdate}`
+    - `PUT /me/mounts/{machineId}/{service} {enabled}`: per-person mount preference, applied on all of that person's devices through AccessView (D10)
+    - `GET /device-keys/{id}/grants`
+    - The passkey-link draft and the chain reset
+    - The `hsulab.account-removal/1` signed document for deleting local accounts and home directories
+    - An applied/acknowledged state on policy uploads, from PolicyResult
+  - **Envelope `chains`.** The server's draft attaches the chain proofs for the signer's chain. The client signs the document and keeps `chains` as provided.
+- **User decisions and I2 follow-ups (2026-11-29).**
+  - **D13 fingerprint words.** The EFF Short Wordlist #1 (CC BY 3.0 US) is vendored unmodified at `pkg/wordlist/`, with its NOTICE.
+    - `pkg/wordlist` renders the fingerprint as 6 words, from the first 60 bits of SHA-256 taken in 10-bit chunks, mod 1296.
+    - The CLI and the dashboard use the same function. Its vectors live in `testdata/vectors/wordlist.json`.
+  - **Removing a machine (user).** The dashboard shows the preview and then a press-and-hold confirmation, with the name filled in automatically; the CLI still asks the user to type the name. Deleting local accounts or home directories needs a signature.
+  - **Machine kind (user).** The kind can be changed on the web approval page. Switching a personal machine to LAB requires the approver to be an admin.
+    - The genesis LAB signer set is the current admin chains, shown to the approver with names and the signer-chain fingerprint before signing.
+    - If a signed join token was used, its `signers` take precedence and the kind is fixed.
+  - **Requester proof framing.** The proof is a plain frame sent after the StreamHeader and before the Noise handshake. This is accepted: the proof is public, and the target binds it by requiring the proof's `noiseKey` to equal the authenticated static key. `pkg/noise` stays unchanged.
+  - **Daemon-originated forwards.** At enrollment approval, the machine key and its noise key are linked into the owner's chain as a `MACHINE` device link, signed together with the genesis. The client daemon presents that proof.
+    - An access request made from a machine running hsulabd binds to the machine key: dashboard requests choose a device, and the CLI uses the local machine when its daemon is running.
+  - **Role grants and the admin pseudo-grant.**
+    - The relay forwards Portal's signed directory snapshot (the P1 `body` bytes, the signature and the `kid`) and the P2 key set to daemons on demand.
+    - The daemon verifies with the Portal stream keys, trust-on-first-use from the relay and then rotation-checked, and evaluates role membership and admin status from that snapshot.
+    - This is the documented weaker case: it trusts Portal for roles, not Connect.
+  - **Manual sync.** A new control message, `AccessViewRequest`, has the relay resend the current AccessView.
+  - **Genesis owner.**
+    - Personal machines: the enrolling user.
+    - Lab machines: the enrolling admin, used for display and AccessView routing only.
+    - Either way, the owner is stored explicitly in genesis as `ownerUserId`, not inferred from signers.
+- **I2 questions (main agent, 2026-11-29).**
+  - **Admin status for daemons** comes from an explicit admin indicator in Portal's signed directory snapshot, never from a role named `admin`. If the snapshot lacks one, I1 reports that and the Portal session adds it.
+  - **`disable_portal_cert`** turns off only Portal-certificate logins: the principals command returns nothing. The SSH tunnel and the person's own keys or passwords keep working. `disable_ssh` closes the tunnel.
+- **T-A follow-ups (main agent, 2026-11-29).**
+  - **Wordlist encoding fix.** The earlier 10-bit rule never selects words 1024–1295. The replacement:
+    1. Interpret the full SHA-256 digest as a big-endian 256-bit integer.
+    2. Reduce it mod 1296^6.
+    3. Emit 6 base-1296 digits, most significant first.
+
+    The bias is negligible (under 2^-190). Regenerate the vectors.
+  - **`MaxAccountRemovalAge`.** 10 min is approved. The document ID is also single-use.
+  - **`grant_added` recipients.** The union of the owner and all current signers. Each recipient gets one event.
+  - **Grant fingerprint.** 6 words of SHA-256(JCS(grant object exactly as in the signed policy)). The dashboard review, the native notice and `grant_added` all show this same value.
+- **T-B1 follow-ups (main agent, 2026-11-29).**
+  - **`remove_grantee_account` target.** The format is `<granteeUUID>:<account>`. Approved.
+  - **`MACHINE` link at enrollment approval.** It is required, because daemon-originated forwards depend on it.
+  - **LAB genesis.** The signer set must exactly match the current admin chains, as implemented.
+  - **`GET /enrollments/by-code/{userCode}`.** Approved.
+  - **AccessView.** It does not reflect `unpublish_route` or `disable_shared_server`, since they don't affect clients.
+  - **Reductions by admins.** Admins may reduce access on any machine, personal or LAB (design §1: admins can perform reduce-access actions anywhere). Approving requests keeps its existing rule.
+- **I3 follow-ups (main agent, 2026-11-29).**
+  - **Enrollment API.** `ApproveEnrollmentRequest.machineLink` is required. The approval response, a dedicated `EnrollmentApproval` (not `MachineDetail`), and `GET /enrollments/{id}` both carry `signerChainWords` and `machineWords`.
+  - **`MachineDetail` field names:** `machineKey` (base64url), `machineKeyId`, `noiseKey` (base64url), `grantId` (`owner`, `admin` or a grant ID, or null).
+  - **`AccessService.enabled`** becomes `optional bool`; when absent it means true.
+  - **Account removal delivery.**
+    - Connect stores the signed document and relays it as `AccountRemovalOut{document}` on the control stream, relay → daemon.
+    - `hsulab.account-removal/1` gains `removalId` (a UUID); the daemon keeps a single-use set.
+    - The daemon reports the result in `AccountRemovalResult{removalId, ok, code}`.
+  - **Shared-server account confirmation.**
+    1. The connecting person (CLI with a JWT, or a dashboard page) calls `POST /machines/{id}/account-confirmations {account}`. Connect checks that the caller's grant maps that account and that shared-server mode is on, then returns `{id, status}`.
+    2. Connect relays `AccountCreateConfirm{confirmationId, userId, grantId, account, expiresAt(2 min)}` to the daemon.
+    3. The daemon creates the account only on that message, re-checking its signed policy and overlay, then reports `AccountCreateResult`.
+    4. The CLI polls `GET /machines/{id}/account-confirmations/{cid}` for up to 2 min.
+    5. The dashboard confirm page is `/connect/m/<machine>/accounts/confirm?account=…`.
+  - **Portal stream-key rotation.** The P1 body lists `streamKeys: [{kid, x, notBefore, notAfter}]`, signed under the current key. That list is the announcement channel daemons use to accept rotated keys. This was requested from the Portal session.
+- **Portal stream-key rotation (agreed with the Portal session, 2026-11-29).**
+  - **Shape.** P1 `body.streamKeys: [{kid, prevKid, x, notBefore, notAfter, endorsement}]`.
+    - `endorsement` is an Ed25519 signature by `prevKid`'s key over JCS({kid, x, notBefore, prevKid}). It is null for the first key and for emergency rotations.
+    - The list holds the current key, the next key, and the last 12 predecessors.
+  - **Daemon rule.** Accept a snapshot signed by K only if K is already trusted, or if a verified endorsement chain leads from a trusted kid to K.
+  - **Emergency re-pin (main agent).** A machine signer signs an `hsulab.portal-key-pin/1` document `{kids:[…], issuedAt}` once in the dashboard (Touch ID), and it applies to all of that signer's machines. The relay delivers it, and daemons accept it from any pinned signer of the machine. Until then the affected daemons fail closed on role and admin decisions only. Owner and user grants keep working, because they don't depend on the Portal directory.
+  - The exact JCS input follows CONNECT-BRIDGE.md once that lands.
+- **T-B2 follow-ups (main agent, 2026-11-29).**
+  - **Chain-reset gate.** Requires P6 `auth_time` (requested from Portal). Reset is allowed only when `auth_time` is within 5 min.
+  - **After a chain reset.** The user's MACHINE links in the old generation are revoked along with it. Their own machines then need the local `sudo hsulab machine reset-lock`, per design: the machine is re-pinned to the new chain and a new MACHINE link is created.
+  - **Account removals.** They are durable. Connect queues a removal for up to 24 h until the machine is online, and `MaxAccountRemovalAge` is 24 h. The `removalId` is single-use on the daemon, which prevents replay.
+  - **Accepted as implemented:** `latestVersion` from config, set by the release pipeline. `relayHealthy` is global. Command cancel is refused once delivered.
+- **Portal commits 06dd1c6 (streamKeys) and 8f4f7ac (auth_time) on branch connect-bridge (2026-11-29).**
+  - **`streamKeys` entries:** `{kid ("sha256:<hex>"), x (base64url, no padding), notBefore (ISO UTC with ms, publish time + 2 h), notAfter (ISO or null), prevKid, endorsement}`.
+    - `endorsement` is a base64url Ed25519 signature over the UTF-8 JCS of `{kid, notBefore, prevKid, x}`.
+    - It is null for the first key, after an emergency rotation, or after the sealing key changes.
+    - At most 14 entries; `notAfter` is never extended.
+  - **`auth_time`:** always present.
+    - Its value is the session's `verifiedAt`.
+    - For the CLI it is the approving browser session's `verifiedAt`; refreshing the token does not move it.
+    - A CLI chain reset therefore needs a fresh `hsulab auth login`.
+  - **Device links:** Portal's confirm page accepts only passkey-signed links. `MACHINE` links are signed by CLI device keys and go only to Connect, never through Portal.
+- **I4 follow-ups (main agent, 2026-11-29).**
+  - **A human approves every account creation (design §1).**
+    - With a TTY, the CLI asks y/N and then `POST /machines/{id}/account-confirmations {account}`. That request is the approval, and Connect relays `AccountCreateConfirm` right away.
+    - Without a TTY (VS Code), the CLI `POST`s `{account, pending:true}`, prints the dashboard URL `/connect/m/<machine>/accounts/confirm/<cid>`, and polls. Connect relays nothing until the same user approves on that page with `POST …/{cid}/approve`. The confirmation expires after 2 min.
+  - **Accounts that already exist.** `AccountCreateConfirm` for an account that already exists locally returns `ok` with code `already_exists` and adds no ledger entry. The principals helper already answers for mapped accounts that exist.
+  - **`PortalKeyPin`.** The trusted set becomes exactly the pinned kids.
+  - **`reset-lock` (local root authority).** Approved:
+    - The machine key may sign a policy version, because root on the machine already controls it.
+    - `sudo hsulab machine reset-lock` makes hsulabd sign v+1 with the machine key. That version replaces the signers with the owner's new chain root and carries a new MACHINE link signed by the new chain's CLI device key.
+    - Connect accepts policy uploads signed by the genesis `machineKeyId`, plus MACHINE link re-registration.
+    - The dashboard marks such versions as 「本機重設」 in the policy history.
+  - **Session records.** The relay produces them; daemons send none.
+- **T-B3 follow-ups (main agent, 2026-11-29).**
+  - **What a `local_reset` version may change.** Anything. Root on the machine already controls it.
+    - Every `local_reset` version is audited.
+    - The owner and the signers are notified: `grant_added` for each grant it adds, and the dashboard marks the version 「本機重設」.
+  - **Queued account removals live in the `/internal/snapshot` current state.** A relay restart therefore rebuilds them from the snapshot without depending on feed retention. The 24 h expiry also applies.
+  - **`go mod tidy`.** The next Connect task runs it, marking yaml.v3 as direct.
+- **I5 follow-ups (main agent, 2026-11-29).**
+  - **`ssh-host-keys`.** Connect stores the machine-signed host-key envelope and returns it as is, alongside the verified payload for display. Clients verify the envelope against the machine key and never trust the payload alone.
+  - **`local_reset` notices.** The recipients are the owner, the new signers and the replaced signers. A replaced signer must learn that a local reset removed them.
+  - **reset-lock privilege split.**
+    - `hsulab machine reset-lock` runs as the normal user. It uses that user's keyring and Portal token to check `auth_time`, fetch the new chain, sign the MACHINE link, and upload both documents.
+    - Only the machine-key signing step needs root. The CLI calls `sudo hsulab daemon reset-lock-sign` as a subprocess, which shows the password prompt. That step talks to hsulabd over the local socket as root and returns the signed v+1.
+    - The CLI never reads root's config, and root never reads the user's keyring.
+- **E2E-local follow-ups (main agent, 2026-11-29).**
+  - **Chain root on first sign-in (design rev. 3).**
+    - When a user has no chain, the first CLI device key becomes the chain root, trusted on first use, through any sign-in mode, device-code included.
+    - The CLI calls `POST /device-keys` with the root registration. Connect requires `auth_time` within 5 min.
+    - Adding a key to an existing chain still needs a link signed by a chain key. That signature comes from a passkey (browser login, D6) or from an existing CLI device (`hsulab device approve <code>`, a follow-up).
+  - **Daemon install path.** An empty root maps to `/`. The install wrote relative paths before, which was a bug.
+  - **CLI hint for `device_key_not_registered`.** It names the actual fix: sign in with `hsulab auth login` (browser) on this computer, or approve this device from one that is already a signing device.
+  - **Software WebAuthn authenticator in the dev portal.** It is allowed in `tools/devportal`, DEV ONLY and never in release images, so the e2e can exercise D6 and the passkey-signed paths.
+- **Chain root on first sign-in. User decision, 2026-11-30: 「有 passkey 就用，沒有才首次信任」.** This supersedes the first bullet of "E2E-local follow-ups".
+  - **The user has at least one Portal passkey.** The chain must be rooted in a passkey: the first CLI key joins through the browser login's D6 passkey-signed link. A device-code sign-in cannot create the chain, and the CLI explains how to proceed.
+  - **The user has no passkey.** Their first CLI device key, from any sign-in mode, becomes the chain root, trusted on first use. Connect requires `auth_time` within 5 min.
+  - **In both cases** Connect sends a push and email notification when a chain root is created. The topic is requested from Portal.
+  - **Connect learns `hasPasskey`** from the P1 directory snapshot (`users[].hasPasskey`), also requested from Portal. Until that field exists, Connect treats the user as having a passkey, which fails safe.
+  - Every later addition still needs a signature from a key already in the chain.
+- **Dashboard update-pass questions (main agent, 2026-11-30).**
+  - **Chain reset:** completed by the next sign-in under the rule above.
+  - **Enrollment approval on the web:** one Touch ID. The approver signs a single `hsulab.enrollment-approval/1` bundle `{genesis, machineLink}`, and the daemon and Connect verify the bundle signature in place of two separate ones.
+  - **Removing a machine and deleting its accounts:**
+    - The machine is removed only after the account-removal result arrives.
+    - If the machine is offline, the dashboard offers 「等機器上線後一併刪除帳號」 (queued, up to 24 h) or 「只移除機器，帳號留在電腦上」.
+    - Removing a machine whose account deletion is still pending keeps a tombstone, so the queued deletion can still be delivered.
+  - **Portal key re-pin:** it pins the kids Portal currently publishes, shown to the signer with their fingerprint words. The signer's Touch ID is the attestation.
+  - **Fingerprints:** a grant shows its grant words, and every other document shows its payload words. The public-route switch appears only for HTTP services, because the gateway handles only HTTP/WS.
+  - **useradd for shared servers:** `useradd -m -s /bin/bash -c "HsuLab <user>" [-G <owner-listed groups>] <name>`.
+- **Portal commit e1a1fe0 on `connect-bridge` (2026-11-30).**
+  - P1 `users[].hasPasskey: boolean`.
+  - P3 `connect.chain_created`:
+    - Payload: `{chainRootKeyId (^sha256:[0-9a-f]{64}$), deviceLabel (1–80, no control characters), method: "passkey"|"first_use"}`.
+    - Exactly one recipient per event: the chain owner.
+    - Deep link `/security/signing`.
+    - Email is on by default but not forced; whether to force it is a Portal question to the user.
+  - `GET /api/v1/me/passkeys` items include `credentialId` and `publicKey` (COSE), both base64url.
+- **Passkey-rooted chain creation (main agent, 2026-11-30; implements the user's rule).**
+  - When a user has a passkey and no chain, the first D6 link at chainSeq 1 is accepted together with an implicit root at chainSeq 0.
+  - The root is the passkey that signed the link: kind `PASSKEY`, with the credential ID and COSE key. The CLI supplies that passkey from `GET /api/v1/me/passkeys`.
+  - Connect verifies the WebAuthn assertion with that key, checking rpId, origin, the UP+UV flags and the challenge.
+  - Connect stores the root and the link atomically and queues `connect.chain_created` with `method:"passkey"`.
+  - The dashboard 簽名裝置 page can create a passkey root with a root-only document, using the same checks.
+  - The passkey public key comes from Portal, so this is the same trust-on-first-use boundary as `first_use`, accepted by the user's rule. Every later addition still needs a signature from a key already in the chain.
+- **`connect.chain_created` email.** On by default and not forced. Each person can turn it off under the HsuLab Connect notification category. User decision, relayed by the Portal session on 2026-11-30.
+- **PK-1 follow-ups (main agent, 2026-11-30).**
+  - **`POST /device-keys` accepts two passkey-root bodies:**
+    - `{passkeyRoot:{credentialId, publicKey}, link}`
+    - `{chainRoot}`, where `hsulab.chain-root/1` is a document signed by the passkey
+  - **Implicit root.** The root's head is empty, and link 1 has an empty `prevHash`.
+  - **`hsulab.chain-root/1` gains `userId`.** A captured root document must not be able to root another account's chain. Connect requires `userId` to equal the JWT subject. Regenerate the vectors.
+  - **Passkey matching.** The CLI matches the passkey by `sha256(COSE)` against the signature `keyId`.
+  - **New: pending device-link requests.** These solve the first sign-in for passkey users, where the CLI cannot know `userId` or the chain head before signing in, and they also cover `hsulab device approve`.
+    1. After signing in, the CLI calls `POST /device-keys/pending {publicKey, noiseKey, label}` and gets back `{code, words, expiresAt (10 min)}`.
+    2. It opens `/security/signing/link/<code>` in the dashboard.
+    3. The dashboard shows the device label and words, then the user signs the device-link with a passkey: one Touch ID, using the correct `userId`, chain head and `chainSeq`. With an empty chain it uses the implicit passkey root.
+    4. Alternatively, an existing CLI device approves the same code with `hsulab device approve <code>`.
+    5. The new CLI polls `GET /device-keys/pending/{code}` until the request is linked.
+
+    D6 (a link at browser sign-in) is still used when the CLI already knows the user and the chain head.
+  - **Device-code text.** For passkey users, the device-code sign-in message changes from "not available yet" to: run `hsulab device link`, which opens the pending-link page, or approve this device from another one.
+
+### 12.1a (continued) Implementation status (PK-1, 2026-11-30)
+
+Implemented in this repository, with tests (`mise run check`; the database tests run with `CONNECT_TEST_DATABASE_URL`). Nothing is committed.
+
+- **Passkey-rooted chains.**
+  - `POST /device-keys` takes `{passkeyRoot:{credentialId, publicKey}, link}` on an empty chain of an account with `hasPasskey`. `link` is an envelope `{payload, signatures:[webauthnSig]}`: the D6 `hsulab_device_link` wrapped as an envelope. It is a canonical link at `chainSeq` 1 with `prevHash` "", signed by that passkey (UP and UV). Connect stores the passkey at `chainSeq` 0 (kind PASSKEY) and the CLI key at `chainSeq` 1 in one transaction, and queues `connect.chain_created` with `method:"passkey"`.
+  - `POST /device-keys` takes `{chainRoot}`: a passkey-signed `hsulab.chain-root/1` document `{type, userId, credentialId, publicKey, issuedAt}`. It is accepted only for an empty chain, with `userId` equal to the JWT subject and `issuedAt` within five minutes.
+  - The implicit root's stored envelope is `{payload: b64url(JCS{type, userId, credentialId, publicKey}), signatures: []}`. Its head is empty, so link 1 has `prevHash` "". The root is trusted only through the link that the same passkey signs. A proof that ends at the implicit root is refused with `passkey_root_unlinked`.
+  - The CLI matches the passkey by `sha256(COSE)` against the signature `keyId`.
+- **`hsulab.chain-root/1` names its user** (`userId`). A proof whose root names another user is refused with `document_invalid`.
+- **Pending device-link requests.**
+  - `POST /device-keys/pending {publicKey, noiseKey, label}` returns `{code, words, expiresAt}` (10 minutes). `words` are the fingerprint of `publicKey`. An account without a passkey, on an empty chain, is refused with `first_use_root`.
+  - `GET` status. Deviation from the decision: the route is `GET /device-link-requests/{code}`, not `GET /device-keys/pending/{code}`. Under Go's mux, a `GET /device-keys/<literal>/{code}` overlaps `GET /device-keys/{id}/grants` and the server panics at start. The POST routes keep their paths. The response carries `status` (PENDING, LINKED, EXPIRED) and, while pending, `draft`: `payload`, `challenge`, `chainSeq`, `prevHash`, `userId`, `emptyChain`.
+  - `POST /device-keys/pending/{code}/link {link, passkeyRoot?}`. `link` must equal the draft payload byte for byte, so the signer signs only what the server computed. An empty chain also needs `passkeyRoot`. A chain that exists needs one signature by an active chain key. A code is single-use (`request_used`, 409), and an expired one answers `request_expired` (410).
+  - The code is 8 characters from a 32-character alphabet without 0, O, 1 or I, shown as XXXX-XXXX. The stored row is `device_link_requests` (migration 00011).
+- **Device-code sign-in** for a passkey account points to `hsulab device link`, or to `hsulab device approve <code>` from another signed device.
+- **Vectors.** `testdata/vectors/passkey-root.json` covers the accepted and rejected passkey-root chains, including the root-with-no-link and cross-user cases.
+- **Open.** `hsulab device link` needs a root command registration by the CLI owner. The status route name above needs the main agent's approval.
+- **PK-1 route path (main agent, 2026-11-30).** The pending-request status route is `GET /api/v1/device-link-requests/{code}`, which avoids a mux conflict with `/device-keys/{id}/grants`; approved. The POST routes stay under `/device-keys/pending`. The three added route lines in `server.go` are accepted.
+- **E2E-2 follow-ups (main agent, 2026-11-30).**
+  - **Method A delivers the MACHINE link.** The approver signs the MACHINE link, and Connect returns it to the enrolling machine in the `GET /enrollments/{id}` poll response, next to the genesis. The daemon pins both. No harness injection.
+  - **Who may sign the genesis.** Any active key in a pinned chain may sign any document, so a method A genesis may be signed by a CLI device key as well as a passkey. Q3 described the usual case, not a restriction, and this widens nothing.
+  - **A machine does not mount its own services.** The owner reaches them on 127.0.0.1. AccessView entries for the machine's own ID are skipped by the forward manager.
+  - **`/etc/hosts` as a Docker bind mount** is a harness-only concern. Real machines rename atomically.
+- **Known limitation: wildcard listeners on Linux (main agent, 2026-11-30).**
+  - **Cause.** A local service bound to `0.0.0.0:<port>` makes Linux refuse a mount on `127.77.x.y:<port>`, the same port. macOS allows it.
+  - **What the mount reports.** `port_in_use_by_local_wildcard`, which shows in `hsulab connect status` and in the dashboard.
+  - **Fallback.** The mount uses a per-mount alternate port (`hsulab connect on <svc> --port <p>`) and keeps the same name.
+  - **Not done:** silently remapping to another port.
+
+### 12.1a (continued) Implementation status (E2E-3, 2026-11-30)
+
+Harness: `mise run e2e-local` (`deploy/local/scripts/e2e.sh`). The product fixes below are small and stay within the approved design. Nothing is committed.
+
+- **`GET /machines/by-name` returns MachineDetail.** It was the short Machine view, so `hsulab ssh` got no `machineKey`, `machineKeyId` or `grantId` and failed with `machine_key_unknown`. The response is now the same body as `GET /machines/{id}` plus `redirectedFrom`, and the OpenAPI schema says so. The test `enroll_rename_test.go` asserts the keys.
+- **The daemon sends a `pathId` in Hello.** It was empty, so every daemon run shared one path. A restarted daemon on a new carrier was treated as an additional carrier, was not activated, and got no catch-up (AccessView). The daemon now draws a random 128-bit `pathId` once per run (`internal/daemon/core/daemon.go`).
+- **Mounts can listen on an alternate port.** `hsulab connect on <svc> --port <p>` stores `localPorts[<machine>/<service>]` in `forwards.json`. The service's own port stays the forward target. A listen failure with EADDRINUSE while a local wildcard listener holds the port reports `port_in_use_by_local_wildcard`. Linux only, from `/proc/net/tcp{,6}`.
+- **Access view log.** A failed mount no longer reads as "access view refused", because the view is stored. It logs "access view applied with mount problems".
+- **Open: `disable_ssh` cut latency.** The target cuts the open session about 1 s after Connect accepts the reduction. The laptop's `ssh` exits about 2.4 s later, so the total is about 3.3 s against the 2 s target. The cut itself is immediate. The gap is between the target's cut and the laptop side (relay pipe close or proxy exit). Not yet traced.
+- **Open: `hsulab ssh cert --ensure` prints a Connect 429 on every `ssh` call** when Portal certificates are off. `Ensure` treats only refusals as "not offered", so a rate limit reaches the terminal. Each `ssh` should stay quiet in that case.
+- **Not run:** share to a second user with request/approve (owner-a has a passkey and the dev portal can sign in only accounts without one), revocation of an open session (needs a grant to a second person), the HTTP route through the relay Traefik with `X-HsuLab-Route` (needs a published route), and the account removal round trip (needs shared-server mode).
+- **E2E-3 decision (main agent, 2026-11-30).** `GET /machines/by-name` returns the full `MachineDetail`, with the same authorization as `GET /machines/{id}`. Approved.
+
+### 12.1a (continued) Implementation status (E2E-3 stage 2, 2026-11-30)
+
+Harness: `mise run e2e-local`. Run-39 (full stack, Docker, real binaries): 79 PASS, 0 FAIL, 0 BLOCKED. Nothing is committed.
+
+- **Personal machines need a share before a request.** A PERSONAL machine is not visible to a caller without a grant, so `POST /requests` answers 404 (`loadAccess`). This is the designed behaviour. The harness first shares machine-b with owner-c as VIEW only (signed policy), then owner-c requests SSH root and owner-b approves.
+- **Grant named for SSH.** `GET /machines/{id}` (and by-name) returned the first active grant as `grantId`. For owner-c that was the VIEW-only share, so the SSH tunnel was refused with `tunnel_refused`. `callerGrantID` (`internal/api/contract.go`) now prefers an active grant that carries SSH, and falls back to any active grant.
+- **Approval binds the device key.** `matchRequestGrant` requires the grant's `deviceKey` to be `KeyIDFor` of the requester's device public key. The DEV ONLY approval helper (`e2e_request_test.go`) sets it from `E2E_REQUESTER_KEY_ID`, which the harness reads from owner-c's device on laptop-c (`TestE2EDeviceKeyID`).
+- **Not done: LAB request path (option 2).** A machine-c enrolled as LAB with a join secret, where owner-c sees it with only the request action (D3), was not built in this stage. It needs a new container, an enrollment with a join secret and a second harness run. It is the next item if the coordinator wants it.
+- **Open: how an approver learns the requester's device key.** No API lets another user read a device public key. The approving CLI therefore cannot compute the `deviceKey` binding itself. The harness reads it from the requester's machine. This needs a product decision (expose the public key on the request, or on a device-key lookup) before a real approval command exists.
+- **Open: daemon mount conflict.** After every view apply, machine-b logs `access view applied with mount problems: listen 127.77.0.2:8888: address already in use`. The web mount on 8888 is not released before the new view binds it. Not root-caused in this stage.
+- **Open: relay Hello after restart.** The daemon logs `relay did not answer Hello with Welcome` for a few retries after the relay restart. The harness recovers; the cause is not investigated.
+- **Flaky: wildcard check.** The `local 0.0.0.0:8888` wildcard check failed once (run-38) and passed in run-39. Not root-caused.

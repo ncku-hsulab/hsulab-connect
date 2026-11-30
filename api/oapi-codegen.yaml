@@ -1,0 +1,7 @@
+package: gen
+generate:
+  models: true
+  strict-server: true
+output: internal/api/gen/connect.gen.go
+output-options:
+  skip-prune: true

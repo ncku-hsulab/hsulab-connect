@@ -1,0 +1,95 @@
+package api_test
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"net/http"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+)
+
+// TestSSHCertificates checks the principals from the signed accountMap, the 8 h lifetime, the key ID
+// format, and that administrators without a grant get nothing.
+func TestSSHCertificates(t *testing.T) {
+	st := storetest.Open(t)
+	authority, err := sshca.Open(t.Context(), st, bytes.Repeat([]byte{9}, 32), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixtureWith(t, authority)
+	gpu := f.enrollMachine("owner", "gpu1", "PERSONAL")
+
+	// Enable Portal-certificate SSH for the owner with account "alice".
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) {
+		p.SSH.Enabled = true
+		p.SSH.PortalCert = true
+		p.SSH.AccountMap = []policy.AccountMap{{
+			Grantee:  policy.Grantee{Type: "user", ID: f.users["owner"].id.String(), ChainRootKeyID: policy.KeyIDFor(f.users["owner"].pub)},
+			Accounts: []string{"alice"},
+		}}
+	}), http.StatusCreated, "enable portal cert")
+
+	pub, _, err := ed25519Key(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
+		"machineId": gpu.String(), "publicKey": pub,
+	})
+	f.expect(r, http.StatusOK, "owner certificate")
+	var cert struct {
+		Certificate string   `json:"certificate"`
+		Principals  []string `json:"principals"`
+		KeyID       string   `json:"keyId"`
+	}
+	mustJSON(t, r.body, &cert)
+	if len(cert.Principals) != 1 || cert.Principals[0] != "alice" {
+		t.Fatalf("principals %v", cert.Principals)
+	}
+	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(cert.Certificate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := parsed.(*ssh.Certificate)
+	if !ok || c.CertType != ssh.UserCert {
+		t.Fatalf("not a user certificate")
+	}
+	if lifetime := c.ValidBefore - c.ValidAfter; lifetime < 8*3600-120 || lifetime > 8*3600+120 {
+		t.Fatalf("lifetime %d s, want about 8 h", lifetime)
+	}
+	if !strings.HasPrefix(cert.KeyID, f.users["owner"].id.String()+":owner:") {
+		t.Fatalf("key id %q", cert.KeyID)
+	}
+
+	// Administrators hold no implicit SSH.
+	r = f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": gpu.String(), "publicKey": pub})
+	expectProblem(t, r, http.StatusForbidden, "ssh_not_granted")
+
+	// The CA public key is served without a token.
+	r = f.call("GET", "/api/v1/ssh/ca.pub", "", nil)
+	f.expect(r, http.StatusOK, "ca.pub")
+	if !strings.HasPrefix(string(r.body), "ssh-ed25519 ") {
+		t.Fatalf("ca.pub %q", r.body)
+	}
+}
+
+func ed25519Key(t *testing.T) (string, []byte, error) {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, err
+	}
+	_ = base64.StdEncoding
+	signer, err := ssh.NewSignerFromKey(newEd25519(raw))
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), raw, nil
+}

@@ -1,0 +1,895 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/wordlist"
+)
+
+// EnrollmentTTL is how long a pending enrollment waits for approval (10 minutes, design 4.1).
+const EnrollmentTTL = 10 * time.Minute
+
+// Method A (device code on the machine) is rate limited without a token: 10 per minute per IP and
+// 100 per hour in total.
+const (
+	methodAPerIPPerMinute = 10
+	methodAGlobalPerHour  = 100
+)
+
+// userCodeAlphabet has no look-alike characters (no 0, O, 1, I, L).
+const userCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+func validLabel(s string) bool {
+	if len(s) < 1 || len(s) > 40 {
+		return false
+	}
+	for i, c := range s {
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '-' && i != 0 && i != len(s)-1)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func hexSHA256(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// normalizeUserCode removes separators and case so that the typed code matches the stored hash.
+func normalizeUserCode(code string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
+}
+
+// newUserCode returns XXXX-XXXX from the unambiguous alphabet.
+func newUserCode() (string, error) {
+	raw, err := newToken(8)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]byte, 8)
+	for i := range buf {
+		buf[i] = userCodeAlphabet[int(raw[i%len(raw)])%len(userCodeAlphabet)]
+	}
+	return string(buf[:4]) + "-" + string(buf[4:]), nil
+}
+
+func enrollmentStatus(e db.MachineEnrollment, now time.Time) string {
+	switch {
+	case e.ConsumedAt.Valid:
+		return "APPROVED"
+	case !e.ExpiresAt.Time.After(now):
+		return "EXPIRED"
+	default:
+		return "PENDING"
+	}
+}
+
+// enrollmentJSON is the public shape. The machine ID is reserved at creation (the enrollment ID).
+func (s *Server) enrollmentJSON(e db.MachineEnrollment) map[string]any {
+	return map[string]any{
+		"id":        e.ID.String(),
+		"name":      e.Name,
+		"kind":      e.Kind,
+		"status":    enrollmentStatus(e, s.now()),
+		"expiresAt": e.ExpiresAt.Time,
+		"machineId": e.ID.String(),
+	}
+}
+
+// createEnrollment handles POST /enrollments. With a bearer token it is method B (CLI, returns a
+// device code and the reserved machine ID). Without one it is method A (the machine shows a user
+// code; the owner approves in the dashboard, and the machine polls with a poll secret).
+func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		p, err := s.authenticate(r)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		s.createEnrollmentB(w, r, p)
+		return
+	}
+	s.createEnrollmentA(w, r)
+}
+
+func (s *Server) createEnrollmentB(w http.ResponseWriter, r *http.Request, p principal) {
+	var body struct {
+		Name       string `json:"name"`
+		Kind       string `json:"kind"`
+		PublicKey  string `json:"publicKey"`
+		JoinSecret string `json:"joinSecret"`
+		// NoiseKey is the machine's X25519 static key (base64url, 32 bytes). Required: the MACHINE link that
+		// approval stores names it (PROTOCOL.md 12.1a, "MACHINE link").
+		NoiseKey string `json:"noiseKey"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := s.rateLimited("enroll:"+p.UserID.String(), 5, time.Minute); err != nil {
+		s.fail(w, err)
+		return
+	}
+	pub, ok := s.validateEnrollmentFields(w, body.Name, body.Kind, body.PublicKey)
+	if !ok {
+		return
+	}
+	noise, err := policy.DecodeBase64URL(body.NoiseKey)
+	if err != nil || len(noise) != 32 {
+		s.fail(w, unprocessable("noise_key", "noiseKey must be a 32-byte X25519 key"))
+		return
+	}
+	// A join token replaces the administrator requirement: its signer set is checked at redemption.
+	if body.Kind == "LAB" && !p.Admin && body.JoinSecret == "" {
+		s.fail(w, forbidden("admin_required"))
+		return
+	}
+	code, err := newToken(16)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	ctx := r.Context()
+	enr, err := s.insertEnrollment(ctx, body.Name, body.Kind, pub, db.InsertMachineEnrollmentParams{
+		UserID: uuid.NullUUID{UUID: p.UserID, Valid: true}, CodeHash: hexSHA256([]byte(code)),
+	}, nil, body.JoinSecret)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := s.st.Queries().SetEnrollmentNoiseKey(ctx, db.SetEnrollmentNoiseKeyParams{ID: enr.ID, NoiseKey: noise}); err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	enr.NoiseKey = noise
+	out := s.enrollmentJSON(enr)
+	out["deviceCode"] = code
+	out["verificationUrl"] = s.cfg.PortalOrigin + "/connect/enroll?id=" + enr.ID.String()
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name       string `json:"name"`
+		Kind       string `json:"kind"`
+		PublicKey  string `json:"publicKey"`
+		NoiseKey   string `json:"noiseKey"`
+		JoinSecret string `json:"joinSecret"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	ip := s.clientIP(r)
+	if err := s.rateLimited("enrollA-ip:"+ip, methodAPerIPPerMinute, time.Minute); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := s.rateLimited("enrollA-global", methodAGlobalPerHour, time.Hour); err != nil {
+		s.fail(w, err)
+		return
+	}
+	pub, ok := s.validateEnrollmentFields(w, body.Name, body.Kind, body.PublicKey)
+	if !ok {
+		return
+	}
+	noise, err := policy.DecodeBase64URL(body.NoiseKey)
+	if err != nil || len(noise) != 32 {
+		s.fail(w, unprocessable("noise_key", "noiseKey must be a 32-byte X25519 key"))
+		return
+	}
+	userCode, err := newUserCode()
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	pollSecret, err := newToken(24)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	enr, err := s.insertEnrollment(r.Context(), body.Name, body.Kind, pub, db.InsertMachineEnrollmentParams{
+		CodeHash: hexSHA256([]byte(normalizeUserCode(userCode))),
+	}, &methodAExtra{pollHash: hexSHA256([]byte(pollSecret)), noise: noise}, body.JoinSecret)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := s.enrollmentJSON(enr)
+	out["userCode"] = userCode
+	out["verificationUri"] = s.cfg.PortalOrigin + "/connect/enroll"
+	out["pollSecret"] = pollSecret
+	writeJSON(w, http.StatusCreated, out)
+}
+
+type methodAExtra struct {
+	pollHash string
+	noise    []byte
+}
+
+// validateEnrollmentFields checks the name, kind and machine key. It writes the problem and returns false.
+func (s *Server) validateEnrollmentFields(w http.ResponseWriter, name, kind, publicKey string) ([]byte, bool) {
+	if !validLabel(name) {
+		s.fail(w, unprocessable("machine_name", "name must be a DNS label"))
+		return nil, false
+	}
+	if kind != "PERSONAL" && kind != "LAB" {
+		s.fail(w, unprocessable("machine_kind", "kind must be PERSONAL or LAB"))
+		return nil, false
+	}
+	pub, err := policy.DecodeBase64URL(publicKey)
+	if err != nil || len(pub) != 32 {
+		s.fail(w, unprocessable("machine_key", "publicKey must be a 32-byte Ed25519 key"))
+		return nil, false
+	}
+	return pub, true
+}
+
+// insertEnrollment checks name and key uniqueness (a name renamed away from within 30 days is
+// still reserved) and stores the pending row with a 10 minute window. A non-empty joinSecret
+// redeems a LAB join token in the same transaction and pins its signer set at approval.
+func (s *Server) insertEnrollment(ctx context.Context, name, kind string, pub []byte, base db.InsertMachineEnrollmentParams, a *methodAExtra, joinSecret string) (db.MachineEnrollment, error) {
+	var enr db.MachineEnrollment
+	err := s.st.InTx(ctx, func(q *db.Queries) error {
+		var err error
+		enr, err = s.insertEnrollmentTx(ctx, q, name, kind, pub, base, a, joinSecret)
+		return err
+	})
+	return enr, err
+}
+
+func (s *Server) insertEnrollmentTx(ctx context.Context, q *db.Queries, name, kind string, pub []byte, base db.InsertMachineEnrollmentParams, a *methodAExtra, joinSecret string) (db.MachineEnrollment, error) {
+	if _, err := q.GetMachineByName(ctx, name); err == nil {
+		return db.MachineEnrollment{}, conflict("machine_name_taken", "a machine with this name exists")
+	} else if !noRows(err) {
+		return db.MachineEnrollment{}, internalErr(err)
+	}
+	if _, err := q.GetMachineAliasTarget(ctx, name); err == nil {
+		return db.MachineEnrollment{}, conflict("machine_name_recent", "this name was used by a machine renamed within 30 days")
+	} else if !noRows(err) {
+		return db.MachineEnrollment{}, internalErr(err)
+	}
+	if _, err := q.GetMachineByKeyFingerprint(ctx, hexSHA256(pub)); err == nil {
+		return db.MachineEnrollment{}, conflict("machine_key_taken", "this machine key is already enrolled")
+	} else if !noRows(err) {
+		return db.MachineEnrollment{}, internalErr(err)
+	}
+	var tokenID uuid.NullUUID
+	if joinSecret != "" {
+		if kind != kindLab {
+			return db.MachineEnrollment{}, unprocessable("join_kind", "a join token enrolls LAB machines only")
+		}
+		id, err := s.redeemJoinToken(ctx, q, joinSecret)
+		if err != nil {
+			return db.MachineEnrollment{}, err
+		}
+		tokenID = uuid.NullUUID{UUID: id, Valid: true}
+	}
+	id := uuid.New()
+	expires := pgtype.Timestamptz{Time: s.now().Add(EnrollmentTTL), Valid: true}
+	var enr db.MachineEnrollment
+	var err error
+	if a == nil {
+		base.ID, base.Name, base.Kind, base.PublicKey, base.ExpiresAt = id, name, kind, pub, expires
+		enr, err = q.InsertMachineEnrollment(ctx, base)
+	} else {
+		enr, err = q.InsertMachineEnrollmentMethodA(ctx, db.InsertMachineEnrollmentMethodAParams{
+			ID: id, CodeHash: base.CodeHash, PublicKey: pub, Name: name, Kind: kind, ExpiresAt: expires,
+			PollHash: pgtype.Text{String: a.pollHash, Valid: true}, NoiseKey: a.noise,
+		})
+	}
+	if err != nil {
+		if isUniqueViolation(err) {
+			return db.MachineEnrollment{}, conflict("enrollment_conflict", "retry the enrollment")
+		}
+		return db.MachineEnrollment{}, internalErr(err)
+	}
+	if tokenID.Valid {
+		if err := q.SetEnrollmentJoinToken(ctx, db.SetEnrollmentJoinTokenParams{ID: enr.ID, JoinTokenID: tokenID}); err != nil {
+			return db.MachineEnrollment{}, internalErr(err)
+		}
+		enr.JoinTokenID = tokenID
+	}
+	if err := s.audit(ctx, q, uuid.Nil, nil, "enrollment.created", name, map[string]any{"kind": kind}); err != nil {
+		return db.MachineEnrollment{}, err
+	}
+	return enr, nil
+}
+
+// clientIP returns the caller's address for rate limits. X-Forwarded-For is read only when the
+// immediate peer is one of TrustedProxies (CONNECT_TRUSTED_PROXY_CIDRS). The rightmost entry that is
+// not a trusted proxy is the client; anything else falls back to the peer address.
+func (s *Server) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil || !s.trustedProxy(peer) {
+		return host
+	}
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+		if err != nil {
+			break
+		}
+		if !s.trustedProxy(addr) {
+			return addr.String()
+		}
+	}
+	return host
+}
+
+func (s *Server) trustedProxy(a netip.Addr) bool {
+	for _, p := range s.cfg.TrustedProxies {
+		if p.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+// getEnrollmentAny handles GET /enrollments/{id}. A poll secret header selects method A (the machine
+// polls without a token); otherwise the bearer token of the enrolling or approving user is needed.
+func (s *Server) getEnrollmentAny(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	enr, err := s.st.Queries().GetMachineEnrollment(r.Context(), id)
+	if err != nil {
+		if noRows(err) {
+			s.fail(w, notFound())
+			return
+		}
+		s.fail(w, internalErr(err))
+		return
+	}
+	if secret := r.Header.Get("X-Enrollment-Secret"); secret != "" {
+		if enr.Method != "A" || !enr.PollHash.Valid || subtle.ConstantTimeCompare([]byte(hexSHA256([]byte(secret))), []byte(enr.PollHash.String)) != 1 {
+			s.fail(w, notFound())
+			return
+		}
+		out := s.enrollmentJSON(enr)
+		if enr.ConsumedAt.Valid {
+			out["signerChainFingerprint"] = enr.SignerChainFingerprint.String
+			out["genesisPolicy"] = rawOrNil(enr.GenesisPolicy)
+			// The MACHINE link and the chain proof, so that the daemon can originate forwards (E2E-2 follow-ups).
+			if link, proof, ok, err := s.machineProofFor(r.Context(), enr); err != nil {
+				s.fail(w, err)
+				return
+			} else if ok {
+				out["machineLink"] = link
+				out["machineProof"] = proof
+			}
+			// The same words the approval returned (I3): the machine key and the pinned signer chains.
+			out["machineWords"] = joinWords(wordlist.Fingerprint(enr.PublicKey))
+			if doc, ok := decodePolicy(enr.GenesisPolicy); ok {
+				pins := make([]policy.SignerChain, 0, len(doc.Signers))
+				pins = append(pins, doc.Signers...)
+				out["signerChainWords"] = joinWords(wordlist.Fingerprint([]byte(signerLines(pins))))
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	p, err := s.authenticate(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	owner := (enr.UserID.Valid && enr.UserID.UUID == p.UserID) || (enr.ApprovedByUserID.Valid && enr.ApprovedByUserID.UUID == p.UserID)
+	if !owner {
+		s.fail(w, notFound())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.enrollmentJSON(enr))
+}
+
+func rawOrNil(raw []byte) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.RawMessage(raw)
+}
+
+// approveEnrollment handles POST /enrollments/{id}/approve (bearer token). Method B supplies the
+// deviceCode and the genesis document as `policy`; method A supplies the userCode and
+// `genesisPolicy`. The genesis document (version 1) is signed by the signer set it pins.
+//
+// The kind is the genesis document's kind; the optional body `kind` must agree with it. A LAB genesis
+// needs an administrator approver and pins the current administrator chains (PROTOCOL.md 12.1a,
+// "Machine kind"). A signed join token fixes the kind to LAB and pins its own signers. The optional
+// `machineLink` is a MACHINE device link from the owner's chain, stored with the owner's chain
+// (PROTOCOL.md 12.1a, "Daemon-originated forwards").
+func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p principal) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	raw, err := readRaw(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var body struct {
+		DeviceCode    string          `json:"deviceCode"`
+		UserCode      string          `json:"userCode"`
+		Kind          string          `json:"kind"`
+		Policy        json.RawMessage `json:"policy"`
+		GenesisPolicy json.RawMessage `json:"genesisPolicy"`
+		MachineLink   json.RawMessage `json:"machineLink"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		s.fail(w, badRequest("body_json", "invalid JSON"))
+		return
+	}
+	docRaw := body.Policy
+	if len(docRaw) == 0 {
+		docRaw = body.GenesisPolicy
+	}
+	if len(docRaw) == 0 || (body.DeviceCode == "" && body.UserCode == "") {
+		s.fail(w, badRequest("body_json", "a code and the genesis policy are required"))
+		return
+	}
+	if body.Kind != "" && body.Kind != kindPersonal && body.Kind != kindLab {
+		s.fail(w, unprocessable("kind", "kind must be PERSONAL or LAB"))
+		return
+	}
+	env, err := policy.DecodeEnvelope(docRaw)
+	if err != nil {
+		s.fail(w, unprocessable("document_invalid", err.Error()))
+		return
+	}
+	// The kind only chooses which signer set to pin. AcceptPolicy below verifies the whole document
+	// against that set, so a wrong kind cannot pass.
+	preKind, err := genesisKindOf(env)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	ctx := r.Context()
+	var out map[string]any
+	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		enr, err := q.GetMachineEnrollment(ctx, id)
+		if err != nil {
+			if noRows(err) {
+				return notFound()
+			}
+			return internalErr(err)
+		}
+		var presented string
+		if enr.Method == "A" {
+			presented = normalizeUserCode(body.UserCode)
+		} else {
+			if !enr.UserID.Valid || enr.UserID.UUID != p.UserID {
+				return notFound()
+			}
+			presented = body.DeviceCode
+		}
+		if subtle.ConstantTimeCompare([]byte(hexSHA256([]byte(presented))), []byte(enr.CodeHash)) != 1 {
+			return forbidden("device_code_mismatch")
+		}
+		if enr.ConsumedAt.Valid {
+			return conflict("enrollment_consumed", "already approved")
+		}
+		if !enr.ExpiresAt.Time.After(s.now()) {
+			return conflict("enrollment_expired", "the enrollment expired")
+		}
+		kind := preKind
+		if body.Kind != "" && body.Kind != kind {
+			return unprocessable("kind_mismatch", "kind differs from the signed genesis document")
+		}
+		if enr.JoinTokenID.Valid && kind != kindLab {
+			return unprocessable("kind_fixed", "a join token fixes the kind to LAB")
+		}
+		if kind == kindLab && !p.Admin && !enr.JoinTokenID.Valid {
+			return forbidden("admin_required")
+		}
+		if len(body.MachineLink) == 0 {
+			return unprocessable("machine_link_required", "approval needs the MACHINE link for the machine key")
+		}
+		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
+			return internalErr(err)
+		}
+		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
+		if err != nil {
+			return internalErr(err)
+		}
+		pins, exact, err := s.genesisSigners(ctx, q, enr, kind, p.UserID, rows)
+		if err != nil {
+			return err
+		}
+		revoked, err := revokedSignerKeys(ctx, q, pins)
+		if err != nil {
+			return err
+		}
+		state := policy.NewMachineState(enr.ID.String(), policy.KeyIDFor(enr.PublicKey), pins)
+		state.RevokedKeys = revoked
+		doc, next, err := state.AcceptPolicy(env, s.policyVerifier(), s.now())
+		if err != nil {
+			return rejectPolicy(err)
+		}
+		if exact && !sameSigners(doc.Signers, pins) {
+			return unprocessable("genesis_signers", "the genesis signers must be exactly the pinned signer chains")
+		}
+		if doc.Kind != kind {
+			return unprocessable("document_invalid", "genesis kind changed while approving")
+		}
+		// The genesis owner is the approving user: the enrolling person for personal machines, the
+		// enrolling administrator for lab machines (PROTOCOL.md 12.1, "Genesis owner").
+		if doc.OwnerUserID != p.UserID.String() {
+			return unprocessable("owner_mismatch", "ownerUserId must be the approving user")
+		}
+		canonical, err := env.Canonical()
+		if err != nil {
+			return internalErr(err)
+		}
+		m, err := q.InsertMachine(ctx, db.InsertMachineParams{
+			ID: enr.ID, Name: enr.Name, Kind: kind, OwnerUserID: p.UserID, PublicKey: enr.PublicKey,
+			KeyFingerprint: hexSHA256(enr.PublicKey), PolicyVersion: int64(next.Version), //nolint:gosec // versions are small counters
+			PolicyHeadHash: pgtype.Text{String: next.HeadHash, Valid: true}, PolicyEnvelope: canonical,
+			NoiseKey: enr.NoiseKey,
+		})
+		if err != nil {
+			if isUniqueViolation(err) {
+				return conflict("machine_name_taken", "a machine with this name or key exists")
+			}
+			return internalErr(err)
+		}
+		if err := s.storeMachineLink(ctx, q, p.UserID, rows, enr.PublicKey, enr.NoiseKey, body.MachineLink); err != nil {
+			return err
+		}
+		lines := signerLines(pins)
+		fingerprint := signerChainFingerprint(pins)
+		if _, err := q.StoreEnrollmentApproval(ctx, db.StoreEnrollmentApprovalParams{
+			ID: enr.ID, ApprovedByUserID: uuid.NullUUID{UUID: p.UserID, Valid: true}, GenesisPolicy: canonical,
+			SignerChainFingerprint: pgtype.Text{String: fingerprint, Valid: true},
+		}); err != nil {
+			return internalErr(err)
+		}
+		n, err := q.ConsumeMachineEnrollment(ctx, db.ConsumeMachineEnrollmentParams{ID: enr.ID, MachineID: uuid.NullUUID{UUID: m.ID, Valid: true}})
+		if err != nil || n == 0 {
+			return conflict("enrollment_consumed", "already approved")
+		}
+		if err := s.mirrorPolicy(ctx, q, p.UserID, m.ID, doc, nil, nil, next.Version, env.Signatures[0].KeyID, nil); err != nil {
+			return err
+		}
+		if err := s.recordPolicyVersion(ctx, q, p.UserID, m.ID, next.Version, next.HeadHash, env.Signatures[0].KeyID, canonical, doc.IssuedAt.Time); err != nil {
+			return err
+		}
+		if _, err := store.AppendFeed(ctx, q, "machine_key", &m.ID, map[string]any{
+			"machineId": m.ID.String(), "keyId": "sha256:" + hexSHA256(enr.PublicKey), "publicKey": policy.EncodeBase64URL(enr.PublicKey),
+			"noiseKey": policy.EncodeBase64URL(enr.NoiseKey), "autoUpdate": m.AutoUpdate,
+			// The relay keys the machine's owner (access views, owner pushes) on this field (feed.go applyMachineKey).
+			"ownerUserId": m.OwnerUserID.String(),
+		}); err != nil {
+			return internalErr(err)
+		}
+		if _, err := store.AppendFeed(ctx, q, "policy", &m.ID, map[string]any{
+			"version": next.Version, "headHash": next.HeadHash, "envelope": string(canonical),
+		}); err != nil {
+			return internalErr(err)
+		}
+		if err := s.audit(ctx, q, p.UserID, &m.ID, "machine.enrolled", m.Name, map[string]any{"kind": m.Kind, "method": enr.Method}); err != nil {
+			return err
+		}
+		out, err = s.machineDetail(ctx, decideAccess(p, m, nil, s.now()))
+		if err != nil {
+			return err
+		}
+		out["signers"] = s.signerList(ctx, q, pins)
+		out["signerChainFingerprint"] = fingerprint
+		out["signerChainWords"] = joinWords(wordlist.Fingerprint([]byte(lines)))
+		// EnrollmentApproval (I3): the words the daemon shows, for the machine key and the signer chains.
+		out["machineId"] = m.ID.String()
+		out["machineWords"] = joinWords(wordlist.Fingerprint(m.PublicKey))
+		return nil
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+// genesisKindOf reads the kind of a genesis document before its signers are chosen. It does not
+// establish anything about the document; AcceptPolicy does that.
+func genesisKindOf(env policy.Envelope) (string, error) {
+	payload, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return "", unprocessable("document_invalid", "payload is not base64url")
+	}
+	var pre struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(payload, &pre); err != nil {
+		return "", unprocessable("document_invalid", "payload is not a JSON object")
+	}
+	if pre.Kind != kindPersonal && pre.Kind != kindLab {
+		return "", unprocessable("document_invalid", "genesis kind must be PERSONAL or LAB")
+	}
+	return pre.Kind, nil
+}
+
+// genesisSigners returns the signer chains a genesis of this kind pins, and whether the document must
+// list exactly those chains. A join token pins its own signers. A LAB genesis pins the current
+// administrator chains. A personal genesis pins the approver's own chain.
+func (s *Server) genesisSigners(ctx context.Context, q *db.Queries, enr db.MachineEnrollment, kind string, approver uuid.UUID, rows []db.UserDeviceKey) ([]policy.SignerChain, bool, error) {
+	switch {
+	case enr.JoinTokenID.Valid:
+		pins, err := s.joinTokenSigners(ctx, q, enr.JoinTokenID.UUID)
+		return pins, true, err
+	case kind == kindLab:
+		pins, _, err := s.adminSignerChains(ctx, q)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(pins) == 0 {
+			return nil, false, unprocessable("no_admin_signers", "no administrator with a device chain can sign a lab machine")
+		}
+		return pins, true, nil
+	default:
+		root, ok := chainRootKeyID(rows)
+		if !ok {
+			return nil, false, unprocessable("no_signer_chain", "the approver has no chain root")
+		}
+		return []policy.SignerChain{{UserID: approver.String(), RootKeyID: root}}, false, nil
+	}
+}
+
+// adminSignerChains lists the current administrator chains (admin and ACTIVE in the directory
+// mirror) with the display name of each. An administrator without a chain root cannot sign and is
+// left out.
+func (s *Server) adminSignerChains(ctx context.Context, q *db.Queries) ([]policy.SignerChain, []signerInfo, error) {
+	admins, err := q.ListActiveAdminUsers(ctx)
+	if err != nil {
+		return nil, nil, internalErr(err)
+	}
+	var pins []policy.SignerChain
+	var infos []signerInfo
+	for _, u := range admins {
+		rows, err := q.ListDeviceKeysForUser(ctx, u.ID)
+		if err != nil {
+			return nil, nil, internalErr(err)
+		}
+		root, ok := chainRootKeyID(rows)
+		if !ok {
+			continue
+		}
+		pins = append(pins, policy.SignerChain{UserID: u.ID.String(), RootKeyID: root})
+		infos = append(infos, signerInfo{UserID: u.ID.String(), Name: displayName(u), RootKeyID: root})
+	}
+	return pins, infos, nil
+}
+
+// signerInfo is one signer shown to the approver: who, and which chain root.
+type signerInfo struct {
+	UserID    string `json:"userId"`
+	Name      string `json:"name"`
+	RootKeyID string `json:"chainRootKeyId"`
+}
+
+// signerList names the pinned signers for the approver.
+func (s *Server) signerList(ctx context.Context, q *db.Queries, pins []policy.SignerChain) []signerInfo {
+	out := make([]signerInfo, 0, len(pins))
+	for _, sg := range pins {
+		info := signerInfo{UserID: sg.UserID, RootKeyID: sg.RootKeyID}
+		if uid, err := uuid.Parse(sg.UserID); err == nil {
+			if du, err := q.GetDirectoryUser(ctx, uid); err == nil {
+				info.Name = displayName(du)
+			}
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// displayName is the name shown for a directory user: the display name, or the username.
+func displayName(u db.DirectoryUser) string {
+	if u.Name.Valid && u.Name.String != "" {
+		return u.Name.String
+	}
+	return u.Username
+}
+
+// signerLines is the canonical text of a signer set: sorted "userId rootKeyId" lines.
+func signerLines(signers []policy.SignerChain) string {
+	lines := make([]string, 0, len(signers))
+	for _, sg := range signers {
+		lines = append(lines, sg.UserID+" "+sg.RootKeyID)
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+// storeMachineLink verifies a MACHINE device link from the approver's chain and stores it as a
+// chain entry. The link must name this machine's Ed25519 key and its Noise key, and it must replay
+// on the approver's chain at the position the chain's link list gives (PROTOCOL.md 12.1a).
+func (s *Server) storeMachineLink(ctx context.Context, q *db.Queries, owner uuid.UUID, rows []db.UserDeviceKey, machinePub, noisePub []byte, raw json.RawMessage) error {
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return unprocessable("machine_link_invalid", err.Error())
+	}
+	chain, err := s.chainOf(ctx, rows, owner.String())
+	if err != nil {
+		return err
+	}
+	link, _, err := chain.AcceptLink(env, s.policyVerifier())
+	if err != nil {
+		return rejectPolicy(err)
+	}
+	if link.Kind != policy.KindMachine {
+		return unprocessable("machine_link_invalid", "the link is not a MACHINE link")
+	}
+	if link.NewKey.KeyID != policy.KeyIDFor(machinePub) || link.NoiseKey != policy.EncodeBase64URL(noisePub) {
+		return unprocessable("machine_link_mismatch", "the link names another machine key or Noise key")
+	}
+	signerKeyID := env.Signatures[0].KeyID
+	var signedBy uuid.NullUUID
+	for _, k := range rows {
+		if !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signerKeyID {
+			signedBy = uuid.NullUUID{UUID: k.ID, Valid: true}
+			break
+		}
+	}
+	if !signedBy.Valid {
+		return unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
+	}
+	signature, err := policy.DecodeBase64URL(env.Signatures[0].Signature)
+	if err != nil {
+		return unprocessable("signature_encoding", "signature is not base64url")
+	}
+	linkRaw, err := env.Canonical()
+	if err != nil {
+		return internalErr(err)
+	}
+	if _, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
+		UserID:       owner,
+		Kind:         "MACHINE",
+		PublicKey:    machinePub,
+		Label:        link.Label,
+		SignedByID:   signedBy,
+		Signature:    signature,
+		ChainSeq:     int32(link.ChainSeq), //nolint:gosec // chain positions are small counters
+		LinkEnvelope: linkRaw,
+	}); err != nil {
+		if isUniqueViolation(err) {
+			return conflict("device_key_duplicate", "this machine key is already in the chain")
+		}
+		return internalErr(err)
+	}
+	return nil
+}
+
+// signerChainFingerprint identifies the pinned signer set: SHA-256 over the sorted "userId rootKeyId"
+// lines. The enrolling user compares it with the value the daemon shows (method A).
+func signerChainFingerprint(signers []policy.SignerChain) string {
+	return "sha256:" + hexSHA256([]byte(signerLines(signers)))
+}
+
+// sameSigners reports whether two signer sets name the same users and chain roots.
+func sameSigners(a, b []policy.SignerChain) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	key := func(s policy.SignerChain) string { return s.UserID + " " + s.RootKeyID }
+	as := make([]string, 0, len(a))
+	bs := make([]string, 0, len(b))
+	for _, x := range a {
+		as = append(as, key(x))
+	}
+	for _, x := range b {
+		bs = append(bs, key(x))
+	}
+	slices.Sort(as)
+	slices.Sort(bs)
+	return slices.Equal(as, bs)
+}
+
+// previewEnrollment handles GET /enrollments/by-code/{userCode} (bearer token). The approver sees
+// the pending method A enrollment before signing: the kind (`?kind=PERSONAL|LAB`, default the
+// requested kind, LAB for a join token), the signer chains the genesis pins with their names and
+// roots, the chain fingerprint as words, and an unsigned genesis draft (payload and challenge).
+// The draft is a convenience; the approver checks it and signs it, and approval re-verifies it.
+func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p principal) {
+	code := normalizeUserCode(r.PathValue("userCode"))
+	ctx := r.Context()
+	q := s.st.Queries()
+	enr, err := q.GetMachineEnrollmentByCodeHash(ctx, hexSHA256([]byte(code)))
+	if err != nil {
+		if noRows(err) {
+			s.fail(w, notFound())
+			return
+		}
+		s.fail(w, internalErr(err))
+		return
+	}
+	if enr.Method != "A" || enr.ConsumedAt.Valid || !enr.ExpiresAt.Time.After(s.now()) {
+		s.fail(w, notFound())
+		return
+	}
+	kind := enr.Kind
+	if q := r.URL.Query().Get("kind"); q != "" {
+		kind = q
+	}
+	if kind != kindPersonal && kind != kindLab {
+		s.fail(w, unprocessable("kind", "kind must be PERSONAL or LAB"))
+		return
+	}
+	if enr.JoinTokenID.Valid {
+		kind = kindLab
+	}
+	if kind == kindLab && !p.Admin && !enr.JoinTokenID.Valid {
+		s.fail(w, forbidden("admin_required"))
+		return
+	}
+	rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	pins, _, err := s.genesisSigners(ctx, q, enr, kind, p.UserID, rows)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	draft := policy.MachinePolicy{
+		Type:          policy.TypeMachinePolicy,
+		MachineID:     enr.ID.String(),
+		MachineKeyID:  policy.KeyIDFor(enr.PublicKey),
+		NoiseKeyID:    policy.KeyIDFor(enr.NoiseKey),
+		OwnerUserID:   p.UserID.String(),
+		Version:       1,
+		PrevHash:      "",
+		Kind:          kind,
+		Signers:       pins,
+		AdminsAllowed: policy.AdminsAllowed{SSHAccounts: []string{}},
+		SSH:           policy.SSHPolicy{AccountMap: []policy.AccountMap{}, SharedServer: policy.SharedServer{Groups: []string{}}},
+		Services:      []policy.Service{},
+		Grants:        []policy.Grant{},
+		IssuedAt:      policy.NewTimestamp(s.now()),
+	}
+	raw, err := jcs.Marshal(draft)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	signers := s.signerList(ctx, q, pins)
+	fingerprint := signerChainFingerprint(pins)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"machineId":              enr.ID.String(),
+		"name":                   enr.Name,
+		"kind":                   kind,
+		"joinTokenFixesKind":     enr.JoinTokenID.Valid,
+		"signers":                signers,
+		"signerChainFingerprint": fingerprint,
+		"signerChainWords":       joinWords(wordlist.Fingerprint([]byte(signerLines(pins)))),
+		"genesisDraft": map[string]any{
+			"payload":   policy.EncodeBase64URL(raw),
+			"challenge": policy.HashBase64URL(raw),
+		},
+	})
+}

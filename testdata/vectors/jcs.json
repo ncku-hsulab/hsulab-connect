@@ -1,0 +1,53 @@
+{
+  "format": "hsulab-vectors/1",
+  "suite": "jcs",
+  "cases": [
+    {
+      "name": "sorts keys and strips whitespace",
+      "input": "{ \"b\": 1, \"a\": [true, null] }",
+      "canonical": "{\"a\":[true,null],\"b\":1}"
+    },
+    {
+      "name": "negative zero normalizes to zero",
+      "input": "[-0, 0]",
+      "canonical": "[0,0]"
+    },
+    {
+      "name": "solidus is not escaped",
+      "input": "\"a\\/b\"",
+      "canonical": "\"a/b\""
+    },
+    {
+      "name": "control characters use lowercase \\u escapes",
+      "input": "\"\\u0001\\u001f\"",
+      "canonical": "\"\\u0001\\u001f\""
+    },
+    {
+      "name": "utf16 key order (RFC 8785 section 3.2.3)",
+      "input": "{\"\\u20ac\":1,\"\\r\":2,\"\\ud83d\\ude00\":3,\"1\":4}",
+      "canonical": "{\"\\r\":2,\"1\":4,\"€\":1,\"😀\":3}"
+    }
+  ],
+  "rejects": [
+    {
+      "name": "fraction",
+      "input": "{\"a\":1.5}"
+    },
+    {
+      "name": "exponent",
+      "input": "{\"a\":1e3}"
+    },
+    {
+      "name": "above 2^53-1",
+      "input": "[9007199254740992]"
+    },
+    {
+      "name": "duplicate key",
+      "input": "{\"a\":1,\"a\":2}"
+    },
+    {
+      "name": "trailing data",
+      "input": "{} {}"
+    }
+  ]
+}

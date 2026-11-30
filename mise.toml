@@ -1,0 +1,52 @@
+[tools]
+go = "1.27.4"
+golangci-lint = "2.15.0"
+buf = "1.75.0"
+
+[tasks.fmt]
+description = "Format Go code (gofumpt, goimports)"
+run = "golangci-lint fmt ./..."
+
+[tasks.lint]
+description = "Lint Go code"
+run = "golangci-lint run ./..."
+
+[tasks.vet]
+description = "Run go vet"
+run = "go vet ./..."
+
+[tasks.test]
+description = "Run the tests"
+run = "go test -race ./..."
+
+[tasks.generate]
+description = "Regenerate API types, store code and protobuf code"
+run = [
+  "go tool oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml",
+  "go tool sqlc generate",
+  "buf generate proto",
+]
+
+[tasks.check-generated]
+description = "Fail when generated code differs from its sources"
+run = """
+set -eu
+gen_dirs="internal/api/gen internal/store/db proto/gen"
+snapshot() { find $gen_dirs -type f -print0 | sort -z | xargs -0 shasum -a 256; }
+before=$(snapshot)
+mise run generate
+after=$(snapshot)
+if [ "$before" != "$after" ]; then
+  echo "generated code is stale; run mise run generate and commit the result" >&2
+  exit 1
+fi
+"""
+
+[tasks.check]
+description = "Everything CI checks"
+depends = ["lint", "vet", "test"]
+run = "mise run check-generated"
+
+[tasks.e2e-local]
+description = "DEV ONLY: run the local end-to-end stack (Docker, real binaries) and tear it down"
+run = "bash deploy/local/scripts/e2e.sh"

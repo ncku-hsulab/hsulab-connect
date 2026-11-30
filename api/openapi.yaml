@@ -1,0 +1,2502 @@
+openapi: 3.1.0
+info:
+  title: HsuLab Connect API
+  version: 1.0.0
+  summary: Machine control plane, policies, grants, access requests and SSH brokering for HsuLab Connect.
+  description: |
+    Base URL `https://connect.hsulab.net/api/v1`. Every request carries a Portal-issued access
+    token (JWT, audience `https://connect.hsulab.net`, 5 minutes) in the `Authorization` header
+    unless an operation says otherwise. Cookies are never used. Server code, not this document,
+    enforces authorization: the server decides which machines, grants and actions a caller may see
+    or perform.
+
+    Signed documents use the envelope defined in `docs/PROTOCOL.md` section 3 (schema `Envelope`).
+    The server stores and forwards signed documents; it never produces a policy, grant, device-link
+    or removal signature.
+
+    Errors use `application/problem+json` (RFC 9457) with a stable `code`. Any operation that
+    authenticates may also answer 401 (`token_missing`, `token_invalid`, `user_unknown`,
+    `session_revoked`, `token_used`) or 403 (`user_disabled`). Any operation with a request body may
+    answer 400 `body_json`, `body_read` or `body_too_large` (413). Rate-limited operations answer 429
+    with `Retry-After`.
+servers:
+  - url: https://connect.hsulab.net/api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: enrollment
+    description: Enrolling a new machine (method A device code, method B CLI approval).
+  - name: machines
+    description: Machine records, renames, settings, commands and deletion.
+  - name: policy
+    description: Signed machine policy versions and drafts.
+  - name: grants
+    description: Grants on machines.
+  - name: requests
+    description: Access requests and their decisions.
+  - name: device-keys
+    description: The caller's device and passkey chain.
+  - name: ssh
+    description: Short-lived SSH certificates and the CA public key.
+  - name: join-tokens
+    description: Bulk lab join tokens.
+  - name: reports
+    description: Live samples, metrics, activity and host keys reported by machines.
+  - name: accounts
+    description: Local accounts on machines, account removals and shared-server account confirmations.
+  - name: portal-keys
+    description: Portal stream key pins delivered to machines.
+  - name: people
+    description: Directory search for granting access.
+  - name: mounts
+    description: The caller's own service mount preferences.
+
+paths:
+  /enrollments:
+    post:
+      tags: [enrollment]
+      operationId: createEnrollment
+      summary: "Start an enrollment. Method B (with a bearer token) or method A (without, on the machine)."
+      description: |
+        Two methods, chosen by the presence of a bearer token:
+        - With a token (method B, CLI): returns `deviceCode`, `verificationUrl` and the reserved
+          `machineId`. The CLI builds the genesis document for that ID before approval. LAB kind needs
+          an administrator, or a `joinSecret` of a LAB join token.
+        - Without a token (method A, the device code on the machine): needs `noiseKey`. Returns
+          `userCode`, `verificationUri` and `pollSecret`. Limits: 10 per minute per IP and 100 per hour
+          in total. The enrollment lives 10 minutes.
+      security:
+        - bearerAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateEnrollmentRequest"}
+      responses:
+        "201":
+          description: Enrollment pending. The device code, or the user code and poll secret, are shown once.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Enrollment"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /enrollments/by-code/{userCode}:
+    get:
+      tags: [enrollment]
+      operationId: previewEnrollment
+      summary: "The approver's view of a pending method A enrollment, before signing."
+      description: |
+        Returns the signer chains the genesis of the chosen kind pins (LAB: the current administrator
+        chains, a join token: its own signers), each with its name and chain root, the chain
+        fingerprint and its six words, and an unsigned genesis draft (`payload`, `challenge`). A LAB
+        kind needs an administrator approver. The approval re-verifies everything.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userCode
+          in: path
+          required: true
+          schema: {type: string}
+        - name: kind
+          in: query
+          required: false
+          schema: {type: string, enum: [PERSONAL, LAB]}
+      responses:
+        "200":
+          description: Preview.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [machineId, name, kind, signers, signerChainFingerprint, signerChainWords, genesisDraft]
+                properties:
+                  machineId: {type: string, format: uuid}
+                  name: {type: string}
+                  kind: {type: string, enum: [PERSONAL, LAB]}
+                  joinTokenFixesKind: {type: boolean}
+                  signers: {type: array, items: {$ref: "#/components/schemas/SignerInfo"}}
+                  signerChainFingerprint: {type: string}
+                  signerChainWords: {type: string}
+                  genesisDraft:
+                    type: object
+                    required: [payload, challenge]
+                    properties:
+                      payload: {type: string, description: "base64url of the JCS bytes to sign."}
+                      challenge: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /enrollments/{id}:
+    get:
+      tags: [enrollment]
+      operationId: getEnrollment
+      summary: "Poll an enrollment. Method A polls with the poll secret, without a token."
+      description: |
+        With header `X-Enrollment-Secret` (method A, no token) the response carries `genesisPolicy`,
+        `signerChainFingerprint`, `machineWords` and `signerChainWords` once approved. Without it, the
+        bearer token of the enrolling or approving user is required (method B). Any other caller gets 404.
+      security:
+        - {}
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: X-Enrollment-Secret
+          in: header
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: Current enrollment status.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Enrollment"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /enrollments/{id}/approve:
+    post:
+      tags: [enrollment]
+      operationId: approveEnrollment
+      summary: "Approve an enrollment with the initial signed policy (version 1)."
+      description: |
+        Method B sends `deviceCode`, method A sends `userCode`. The signed policy (`policy`, or
+        `genesisPolicy` for method A) must be version 1 with an empty `prevHash`, signed by the signer
+        keys it pins. Optional `kind` must equal the signed genesis kind. Optional `machineLink` is the
+        MACHINE device link to store in the owner's chain. The server verifies the envelope and creates
+        the machine. The response is the machine detail plus the approval fields `signers`,
+        `signerChainFingerprint`, `signerChainWords`, `machineId` and `machineWords`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ApproveEnrollmentRequest"}
+      responses:
+        "201":
+          description: Machine created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EnrollmentApproval"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines:
+    get:
+      tags: [machines]
+      operationId: listMachines
+      summary: "List machines the caller owns or that are shared with them. Administrators may use scope=all."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, enum: [mine, all], default: mine}
+          description: "`all` is accepted for administrators only and is read-only."
+      responses:
+        "200":
+          description: Machines visible to the caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/Machine"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/by-name:
+    get:
+      tags: [machines]
+      operationId: getMachineByName
+      summary: "Resolve a machine by its current name, or by a name it had within the last 30 days."
+      description: Same visibility rules and body as `GET /machines/{id}`, including machineKey, machineKeyId, noiseKey and grantId, which SSH and tunnels need (PROTOCOL.md 12.1a). `redirectedFrom` is set when the name is an alias.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: Machine (limited view for lab machines the caller does not own).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MachineByName"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}:
+    get:
+      tags: [machines]
+      operationId: getMachine
+      summary: "Machine detail, with inventory, services and the grants the caller may see."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Machine detail.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MachineDetail"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/rename:
+    post:
+      tags: [machines]
+      operationId: renameMachine
+      summary: "Rename a machine. Owner, signer, or administrator of a lab machine. Audited."
+      description: |
+        The old name resolves through `GET /machines/by-name` for 30 days. A feed item (`machine_renamed`)
+        lets every daemon update its hosts block and SSH config within about one second (D9).
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, pattern: "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"}
+      responses:
+        "200":
+          description: Renamed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, previousName]
+                properties:
+                  id: {type: string, format: uuid}
+                  name: {type: string}
+                  previousName: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/reductions:
+    post:
+      tags: [machines]
+      operationId: createReduction
+      summary: "Reduce access on a machine. No signature needed. Owner, signer, or administrator of a lab machine. Audited."
+      description: |
+        A reduction only takes access away. It is kept as an overlay on the daemon until a policy
+        version issued after `serverTime` is accepted. The next draft folds active reductions in.
+        Kinds and their targets:
+        - `disable_ssh`, `disable_portal_cert`, `disable_admins`, `disable_shared_server`: no target.
+        - `remove_service`, `unpublish_route`: target is the service name.
+        - `remove_grantee_account`: target is `<grantee UUID>:<account>`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              additionalProperties: false
+              properties:
+                kind:
+                  type: string
+                  enum: [disable_ssh, disable_portal_cert, remove_service, unpublish_route, disable_admins, disable_shared_server, remove_grantee_account]
+                target: {type: string, maxLength: 256, default: ""}
+      responses:
+        "201":
+          description: Reduction recorded and announced on the feed.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Reduction"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/live:
+    get:
+      tags: [reports]
+      operationId: streamMachineLive
+      summary: "Server-sent events with live usage samples (requested every 2 s while open)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Event stream of `MetricsSample` events.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/metrics:
+    get:
+      tags: [reports]
+      operationId: getMachineMetrics
+      summary: "Usage samples kept in relay memory (24 h ring buffer, one sample per 60 s)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: range
+          in: query
+          required: false
+          schema: {type: string, enum: [1h, 24h], default: 24h}
+      responses:
+        "200":
+          description: Samples for the requested range.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [range, samples]
+                properties:
+                  range: {type: string, enum: [1h, 24h]}
+                  samples:
+                    type: array
+                    items: {$ref: "#/components/schemas/MetricsSample"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/policy:
+    post:
+      tags: [policy]
+      operationId: uploadMachinePolicy
+      summary: "Upload the next signed policy version (signed by any current signer)."
+      description: |
+        The server checks the envelope against the chain rules (`version == current+1`,
+        `prevHash`, signer in the previous signer set, no resurrection of revoked grant IDs) and
+        stores it. A version conflict returns 409 with the current head.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "201":
+          description: Policy accepted.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PolicyHead"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Version or head conflict. Re-read the draft and sign again.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/VersionConflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/policy/draft:
+    get:
+      tags: [policy]
+      operationId: getMachinePolicyDraft
+      summary: "Server-computed next policy document for the client to check and sign."
+      description: |
+        The draft is a convenience. The client re-validates every field before signing and never
+        signs what it has not displayed.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Draft for the next version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PolicyDraft"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/policy/history:
+    get:
+      tags: [policy]
+      operationId: getMachinePolicyHistory
+      summary: "Past policy versions of a machine, newest first. Owner or administrator only."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: before
+          in: query
+          required: false
+          description: "Return versions older than this version number."
+          schema: {type: integer, minimum: 0}
+      responses:
+        "200":
+          description: Policy history page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/PolicyHistoryItem"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/grants/{grantId}/revoke:
+    post:
+      tags: [grants]
+      operationId: revokeGrant
+      summary: "Revoke a grant. Owner, signer, grantee or administrator. No signature needed."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: grantId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Grant revoked. Open streams for the grant are cut.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Grant"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/commands:
+    post:
+      tags: [machines]
+      operationId: createMachineCommand
+      summary: "Ask hsulabd to restart, update or remove itself. Owner or administrator, audited."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MachineCommand"}
+      responses:
+        "202":
+          description: Command queued and delivered over the control stream when the machine is online.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MachineCommandAccepted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/commands/{cid}/cancel:
+    post:
+      tags: [machines]
+      operationId: cancelMachineCommand
+      summary: "Cancel a command that is still queued. Owner or administrator, audited."
+      description: A command already sent over the control stream cannot be cancelled (`command_in_flight`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: cid
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Command cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, canceled]
+                properties:
+                  id: {type: string, format: uuid}
+                  canceled: {type: boolean, const: true}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/deletion:
+    get:
+      tags: [machines]
+      operationId: getMachineDeletionPreview
+      summary: "Cascade preview for deleting a machine (routes, grants, local accounts with home sizes)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: What deletion will remove. Deletion is never blocked.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeletionPreview"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/delete:
+    post:
+      tags: [machines]
+      operationId: deleteMachine
+      summary: "Delete the machine record and revoke everything it granted. Owner or administrator."
+      description: |
+        Local accounts and home directories created by hsulabd are not removed by this call; they
+        are listed in the preview and removed by the daemon through a signed ledger operation.
+        `confirmName` must equal the current machine name (`confirm_mismatch`, 422).
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DeleteMachineRequest"}
+      responses:
+        "200":
+          description: Machine removed. A `machine_removed` revocation is queued for the daemon.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeletionResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/settings:
+    patch:
+      tags: [machines]
+      operationId: patchMachineSettings
+      summary: "Change machine settings. Owner or administrator, audited."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MachineSettingsRequest"}
+      responses:
+        "200":
+          description: Settings stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MachineSettings"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/accounts:
+    get:
+      tags: [accounts]
+      operationId: listMachineAccounts
+      summary: "Local accounts created on the machine for people, with home sizes. Owner or administrator."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Accounts known to the server.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/MachineAccount"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/activity:
+    get:
+      tags: [reports]
+      operationId: listMachineActivity
+      summary: "Session activity on the machine, 50 per page, newest first. Owner or administrator."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: before
+          in: query
+          required: false
+          description: "Opaque cursor: the `next` value of the previous page."
+          schema: {type: string}
+      responses:
+        "200":
+          description: One page of sessions. `next` is null on the last page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/ActivitySession"}
+                  next: {type: [string, "null"]}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/ssh-host-keys:
+    get:
+      tags: [reports]
+      operationId: getMachineSshHostKeys
+      summary: "SSH host keys reported by hsulabd, verified against the machine key."
+      description: |
+        The server stores the host keys only after they verify against the machine key. The response is
+        the stored, verified document. Returns 404 until the machine has reported its host keys.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Verified host keys.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HostKeysDocument"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/account-removals:
+    post:
+      tags: [accounts]
+      operationId: postAccountRemoval
+      summary: "Queue the removal of local accounts on a machine with a signed account-removal document."
+      description: |
+        The body is a signed `hsulab.account-removal/1` envelope, verified against the machine's current
+        signers. The removal is queued for up to 24 h from `issuedAt` (`expiresAt`). It is forwarded when the
+        machine is online and again on every Welcome until the daemon reports a result. The daemon verifies it
+        again before it removes anything, and keeps `removalId` single use. Poll
+        `GET /machines/{id}/account-removals/{removalId}` for the result.
+
+        Validation codes (422): `document_invalid`, `account_removal_invalid`, `account_removal_stale`,
+        `issued_in_future`, `signer_not_in_previous_set`, `signature_invalid`. Other envelope rules
+        (`no_signature`, `signature_type_mismatch`, `payload_not_canonical`, `document_machine_mismatch`, and
+        similar) also answer 422 with their own code.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "202":
+          description: Removal stored and queued.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountRemovalAccepted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/account-removals/{removalId}:
+    get:
+      tags: [accounts]
+      operationId: getAccountRemoval
+      summary: "Status of one account removal. Owner or administrator."
+      description: A removal still queued past its `expiresAt` reads as `expired`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: removalId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Removal status.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountRemovalStatus"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/account-confirmations:
+    post:
+      tags: [accounts]
+      operationId: postAccountConfirmation
+      summary: "Ask the machine to create one shared-server account for the caller."
+      description: |
+        Accepted only when the caller's grant (or the owner's account map) maps the account, shared-server
+        mode is on in the signed policy, and no reduction turns it off. The daemon creates the account only
+        inside the two-minute window of the confirmation. Poll
+        `GET /machines/{id}/account-confirmations/{cid}` for the result.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AccountConfirmationRequest"}
+      responses:
+        "202":
+          description: Confirmation pending.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountConfirmationAccepted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/account-confirmations/{cid}/approve:
+    post:
+      tags: [accounts]
+      operationId: approveAccountConfirmation
+      summary: "Approve a pending account confirmation. Only the person who asked may approve, within two minutes."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: cid
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "202":
+          description: Approved and relayed to the machine.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountConfirmationApproved"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/machine-links:
+    post:
+      tags: [machines]
+      operationId: postMachineLink
+      summary: "Upload a MACHINE link for the machine under the owner's live chain (after a chain reset-lock)."
+      description: |
+        The body is a signed `hsulab.device-link/1` envelope of kind MACHINE, signed by a key of the owner's
+        current chain. It must name the machine's Ed25519 key and Noise key. Owner only.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "201":
+          description: Link stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MachineLinkAccepted"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/account-confirmations/{cid}:
+    get:
+      tags: [accounts]
+      operationId: getAccountConfirmation
+      summary: "Status of one account confirmation. Visible to the person who asked, and to owners and administrators."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - name: cid
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Confirmation status.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountConfirmationStatus"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/portal-key-pins:
+    post:
+      tags: [portal-keys]
+      operationId: postPortalKeyPin
+      summary: "Pin the Portal stream keys a machine accepts. Owner or administrator."
+      description: |
+        The body is a signed `hsulab.portal-key-pin/1` envelope whose payload is
+        `{type, kids: ["sha256:<hex>", ...] (1 to 16 unique), issuedAt}`. It is verified against the machine's
+        current signers and stored as the newest pin. An `issuedAt` older than the stored pin is a rollback
+        (409 `portal_key_pin_rollback`). Connect never produces the signature.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "202":
+          description: Pin stored and delivered to the machine.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PortalKeyPinAccepted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /people:
+    get:
+      tags: [people]
+      operationId: searchPeople
+      summary: "Search active directory users by username or name (at most 20 results)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: "1 to 64 characters."
+          schema: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        "200":
+          description: Matching users.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/Person"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /me/mounts/{machineId}/{service}:
+    put:
+      tags: [mounts]
+      operationId: putMount
+      summary: "Turn one service mount of the caller on or off on all of the caller's devices."
+      description: The change is the caller's own preference. It changes the access view of that person on all their devices.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: machineId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: service
+          in: path
+          required: true
+          schema: {type: string, pattern: "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        "200":
+          description: Mount preference stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [machineId, service, enabled]
+                properties:
+                  machineId: {type: string, format: uuid}
+                  service: {type: string}
+                  enabled: {type: boolean}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys:
+    get:
+      tags: [device-keys]
+      operationId: listDeviceKeys
+      summary: "The caller's device and passkey chain."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Chain entries in order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userId, chainRootKeyId, items]
+                properties:
+                  userId: {type: string, format: uuid}
+                  chainRootKeyId: {type: string, description: "sha256:... key ID of the chain root (empty when the chain is empty)"}
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceKey"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      tags: [device-keys]
+      operationId: createDeviceKey
+      summary: "Add a device or passkey to the caller's chain. Requires a link signed by an existing chain key, or a passkey root on an empty chain."
+      description: |
+        Three bodies share this route (PROTOCOL.md 12.1a, "Passkey-rooted chain creation"):
+        - `{kind, label, publicKey, link}` (CreateDeviceKeyRequest): a link signed by an existing chain key. On an empty chain it is the first-use root, which needs a recent sign-in and an account without a passkey.
+        - `{passkeyRoot, link}` (PasskeyRootLinkRequest): on an empty chain of an account with a passkey, the first CLI key. `link` is the D6 device link at chainSeq 1 with an empty prevHash, signed by the passkey itself (WebAuthn, UV). Connect stores the passkey as the implicit root at chainSeq 0 and the link in one transaction.
+        - `{chainRoot}` (ChainRootRequest): the dashboard's 簽名裝置 page creates a passkey root alone, from a signed `hsulab.chain-root/1` document.
+        The passkey root bodies are refused with 422 `passkey_not_registered` when the account has no passkey. Any body on a non-empty chain other than a normal link is refused with 409 `chain_exists`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: "#/components/schemas/CreateDeviceKeyRequest"}
+                - {$ref: "#/components/schemas/PasskeyRootLinkRequest"}
+                - {$ref: "#/components/schemas/ChainRootRequest"}
+      responses:
+        "201":
+          description: Key added. For `{passkeyRoot, link}` this is the CLI key the link adds; for `{chainRoot}` it is the passkey root.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeviceKey"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/pending:
+    post:
+      tags: [device-keys]
+      operationId: createPendingDeviceLink
+      summary: "Ask for a code to link this computer's key (PK-1). The code is single-use and lives 10 minutes."
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publicKey, noiseKey, label]
+              properties:
+                publicKey: {type: string, description: "base64url Ed25519 public key (32 bytes)."}
+                noiseKey: {type: string, description: "base64url X25519 Noise key (32 bytes)."}
+                label: {type: string, minLength: 1, maxLength: 80}
+      responses:
+        "201":
+          description: Code created. `words` are the fingerprint of publicKey, for the person to compare on both screens.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, words, expiresAt]
+                properties:
+                  code: {type: string, description: "XXXX-XXXX."}
+                  words: {type: array, items: {type: string}}
+                  expiresAt: {type: string, format: date-time}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-link-requests/{code}:
+    get:
+      tags: [device-keys]
+      operationId: getPendingDeviceLink
+      summary: "Status of a pending device link. For a pending request, the draft that the signer must sign."
+      description: |
+        Only the owner sees a request; other people get 404. The CLI polls `status`
+        (PENDING, LINKED or EXPIRED). For PENDING, `draft` carries the server-computed link:
+        `payload` (base64url canonical hsulab.device-link/1), `challenge` (base64url SHA-256 of the payload, for
+        a passkey), `chainSeq`, `prevHash`, and `emptyChain` (true when the passkey root must be sent).
+        This route is not under /device-keys/pending/{code}: the mux would reject that pattern against
+        GET /device-keys/{id}/grants.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: code, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Request status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, label, words, publicKey, status, expiresAt]
+                properties:
+                  code: {type: string}
+                  label: {type: string}
+                  words: {type: array, items: {type: string}}
+                  publicKey: {type: string}
+                  status: {type: string, enum: [PENDING, LINKED, EXPIRED]}
+                  expiresAt: {type: string, format: date-time}
+                  linkedAt: {type: string, format: date-time}
+                  draft: {type: object}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/pending/{code}/link:
+    post:
+      tags: [device-keys]
+      operationId: linkPendingDeviceKey
+      summary: "Link the key of a pending request. The link must be the draft the server returned, byte for byte."
+      description: |
+        `link` is an envelope with one signature over the draft payload: a passkey assertion (WebAuthn, UP and UV),
+        or an Ed25519 signature by an active CLI key of the chain. An empty chain also needs `passkeyRoot`
+        (the passkey that signed the link, from GET /api/v1/me/passkeys). The request is single-use:
+        a second link answers 409 `request_used`; an expired code answers 410 `request_expired`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: code, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [link]
+              properties:
+                link: {$ref: "#/components/schemas/Envelope"}
+                passkeyRoot:
+                  type: object
+                  required: [credentialId, publicKey]
+                  properties:
+                    credentialId: {type: string}
+                    publicKey: {type: string, description: "base64url COSE_Key."}
+      responses:
+        "201":
+          description: Key linked.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeviceKey"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "410":
+          description: The code expired (`request_expired`).
+          content:
+            application/problem+json:
+              schema: {type: object}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/link-draft:
+    post:
+      tags: [device-keys]
+      operationId: passkeyLinkDraft
+      summary: "Draft the device link that adds a passkey to the caller's chain, for the passkey to sign."
+      description: The server computes the payload and challenge. The client re-checks them before signing.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PasskeyLinkDraftRequest"}
+      responses:
+        "200":
+          description: Unsigned device link draft.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PasskeyLinkDraft"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/reset:
+    post:
+      tags: [device-keys]
+      operationId: resetDeviceChain
+      summary: "Start a new device chain after the caller lost the old one. Requires a recent sign-in."
+      description: |
+        The caller must have signed in within the last 5 minutes. A token whose `auth_time` is absent or
+        older is refused with 403 `recent_verification_required`. Every key of the live chain is revoked
+        (with its bound and introduced grants). The new self-signed CLI root in `root` starts a new generation.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ResetChainRequest"}
+      responses:
+        "201":
+          description: New root key of the new generation.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeviceKey"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/{id}/grants:
+    get:
+      tags: [device-keys]
+      operationId: deviceKeyGrants
+      summary: "Active grants bound to, or introduced by, one of the caller's keys."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Grants of the key.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceKeyGrant"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/{id}/revoke:
+    post:
+      tags: [device-keys]
+      operationId: revokeDeviceKey
+      summary: "Revoke a chain entry. Reduces access; grants bound to it are revoked too. The key stops signing and adding links from its revokedAtChainSeq; earlier links and policies stay valid."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RevokeDeviceKeyRequest"}
+      responses:
+        "200":
+          description: Key revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revokedDeviceKeyIds, revokedGrants]
+                properties:
+                  revokedDeviceKeyIds: {type: array, items: {type: string, format: uuid}}
+                  revokedGrants: {type: integer, minimum: 0}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-keys/{id}/revoke-preview:
+    get:
+      tags: [device-keys]
+      operationId: revocationPreview
+      summary: "What revoking this key would also affect: devices it approved (transitively) and the still-valid grants it and they introduced."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Preview.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyId, approvedDevices, grants]
+                properties:
+                  keyId: {type: string}
+                  approvedDevices:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceKey"}
+                  grants:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, machineId, introducedByKeyId]
+                      properties:
+                        id: {type: string, format: uuid}
+                        machineId: {type: string, format: uuid}
+                        expiresAt: {type: [string, "null"], format: date-time}
+                        introducedByKeyId: {type: string}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /requests:
+    post:
+      tags: [requests]
+      operationId: createAccessRequest
+      summary: "Request access to a machine. The request is bound to the requesting device key."
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateAccessRequest"}
+      responses:
+        "201":
+          description: Request pending. Notifications go to the owner and to lab signers.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        default: {$ref: "#/components/responses/Error"}
+
+    get:
+      tags: [requests]
+      operationId: listAccessRequests
+      summary: "Incoming requests (for owners and signers) or outgoing requests (for the requester)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: role
+          in: query
+          required: true
+          schema: {type: string, enum: [incoming, outgoing]}
+      responses:
+        "200":
+          description: Requests for the caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/AccessRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /requests/{id}/approve:
+    post:
+      tags: [requests]
+      operationId: approveAccessRequest
+      summary: "Approve a request. The body carries the signed policy that includes the new grant."
+      description: |
+        Approval is a signed policy change. The policy must add exactly the grant described by the
+        request (or a shorter duration), signed by a current signer. A request expires after 24 h.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ApproveRequestBody"}
+      responses:
+        "200":
+          description: Request approved and grant active.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /requests/{id}/deny:
+    post:
+      tags: [requests]
+      operationId: denyAccessRequest
+      summary: "Deny a pending request (dashboard session, or a one-time push action token)."
+      description: |
+        Accepts either the normal Bearer JWT, or a body `{"actionToken": ...}` issued by Connect in a
+        push notification (D4). An action token is single use, bound to this request and its
+        recipient, and valid until the request expires. It needs no Authorization header.
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DenyRequestBody"}
+      responses:
+        "200":
+          description: Request denied.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRequest"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /requests/{id}/cancel:
+    post:
+      tags: [requests]
+      operationId: cancelAccessRequest
+      summary: "Cancel a pending request (requester only)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Request cancelled.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /ssh/certificates:
+    post:
+      tags: [ssh]
+      operationId: createSshCertificate
+      summary: "Sign the caller's SSH public key for one machine (8 hours)."
+      description: |
+        Principals are the local accounts allowed by the machine's signed policy and the caller's
+        grant. The key ID is `userId:grantId:deviceKeyId`. The server refuses when the machine has
+        Portal-certificate login disabled.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SshCertificateRequest"}
+      responses:
+        "200":
+          description: Short-lived user certificate.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SshCertificate"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /ssh/ca.pub:
+    get:
+      tags: [ssh]
+      operationId: getSshCaPublicKey
+      summary: "Public key of the active Portal-certificate CA (OpenSSH format). No authentication."
+      security: []
+      responses:
+        "200":
+          description: One OpenSSH public key line.
+          content:
+            text/plain:
+              schema: {type: string}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /join-tokens:
+    get:
+      tags: [join-tokens]
+      operationId: listJoinTokens
+      summary: "Join tokens issued by the caller."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Join tokens (hashes are never returned).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/JoinToken"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      tags: [join-tokens]
+      operationId: createJoinToken
+      summary: "Register a bulk lab join token signed by a signer's CLI device key."
+      description: |
+        The CLI generates the secret locally and sends only its hash inside the signed document.
+        Portal cannot mint a join token. New machines enrolled with it start with no grants.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateJoinTokenRequest"}
+      responses:
+        "201":
+          description: Join token registered.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JoinToken"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Portal access token, ES256, audience `https://connect.hsulab.net`, 5 minutes.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+
+  responses:
+    Error:
+      description: Problem response (any other status, including 500 `internal`).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    BadRequest:
+      description: Malformed request, body or parameter. `code` names the field or the body rule.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: Missing, invalid or revoked access token.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: Not found, or not visible to the caller.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: Authenticated but not allowed. Also `user_disabled` for a disabled account.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Conflict:
+      description: State conflict (for example a request already decided, a grant already revoked, or a replayed document).
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unprocessable:
+      description: The request or signed document failed validation. `code` names the rule.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    TooManyRequests:
+      description: Rate limited. Retry after the number of seconds in `Retry-After`.
+      headers:
+        Retry-After:
+          required: true
+          schema: {type: integer, minimum: 1}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    ServiceUnavailable:
+      description: "A dependency is not available (`ssh_unavailable`, `metrics_unavailable`)."
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details with a stable `code`.
+      required: [type, title, status, code]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        code:
+          type: string
+          description: "Stable machine-readable code, for example `policy_rollback`, `signer_not_in_previous_set`, `removal_replayed`. The full list is the code table in pkg/policy/errors.go and the handlers."
+        detail: {type: string}
+        requestId: {type: string}
+
+    VersionConflict:
+      allOf:
+        - {$ref: "#/components/schemas/Problem"}
+        - type: object
+          required: [currentVersion, currentHeadHash]
+          properties:
+            currentVersion: {type: integer, minimum: 0}
+            currentHeadHash:
+              type: [string, "null"]
+
+    ValidationProblem:
+      allOf:
+        - {$ref: "#/components/schemas/Problem"}
+        - type: object
+          properties:
+            errors:
+              type: array
+              items:
+                type: object
+                required: [pointer, code]
+                properties:
+                  pointer: {type: string}
+                  code: {type: string}
+
+    Envelope:
+      type: object
+      description: "Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1)."
+      required: [payload, signatures]
+      properties:
+        payload:
+          type: string
+          description: base64url of the JCS bytes that were signed.
+        chains:
+          type: array
+          description: Device-link chains proving that signing keys are members of pinned chains (PROTOCOL.md section 3.1).
+          items:
+            type: object
+            required: [links]
+            properties:
+              links:
+                type: array
+                items: {$ref: "#/components/schemas/Envelope"}
+        signatures:
+          type: array
+          minItems: 1
+          items:
+            oneOf:
+              - {$ref: "#/components/schemas/Ed25519Signature"}
+              - {$ref: "#/components/schemas/WebAuthnSignature"}
+
+    Ed25519Signature:
+      type: object
+      required: [type, keyId, signature]
+      properties:
+        type: {const: ed25519}
+        keyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        signature: {type: string, description: "base64url Ed25519 signature over the payload bytes."}
+
+    WebAuthnSignature:
+      type: object
+      required: [type, keyId, authenticatorData, clientDataJSON, signature]
+      properties:
+        type: {const: webauthn}
+        keyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        authenticatorData: {type: string}
+        clientDataJSON: {type: string}
+        signature: {type: string}
+
+    Grantee:
+      type: object
+      description: A user grantee pins the user's chain root (chainRootKeyId). A role grantee carries none.
+      required: [type, id]
+      properties:
+        type: {type: string, enum: [user, role]}
+        id: {type: string, format: uuid}
+        chainRootKeyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+
+    Service:
+      type: object
+      required: [name, protocol, port, publicRoute]
+      properties:
+        name: {type: string, pattern: "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"}
+        protocol: {type: string, enum: [TCP, HTTP, UDP]}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        publicRoute:
+          type: boolean
+          description: "D12. Whether a public app route may target this service (signed in machine-policy/1)."
+
+    DenyRequestBody:
+      type: object
+      required: [actionToken]
+      properties:
+        actionToken:
+          type: string
+          description: One-time deny token from a push notification (D4). Bound to the request and recipient.
+
+    Machine:
+      type: object
+      required: [id, name, kind, online, policyVersion, mine, permissions]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        kind: {type: string, enum: [PERSONAL, LAB]}
+        ownerUserId:
+          type: string
+          format: uuid
+          description: Present only when the caller may see the full record.
+        hostname: {type: [string, "null"]}
+        os: {type: [string, "null"]}
+        arch: {type: [string, "null"]}
+        daemonVersion: {type: [string, "null"]}
+        online: {type: boolean}
+        transport:
+          type: [string, "null"]
+          enum: [quic, tcp, ws, null]
+        lastOnlineAt: {type: [string, "null"], format: date-time}
+        policyVersion:
+          type: integer
+          minimum: 0
+          description: "0 in the limited view that a caller without full access gets."
+        disabled: {type: boolean}
+        mine: {type: boolean, description: "True when the caller owns the machine."}
+        permissions:
+          type: array
+          description: Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
+          items: {type: string, enum: [VIEW, FORWARD, SSH]}
+
+    MachineByName:
+      description: The MachineDetail of the matched machine (the same view as GET /machines/{id}), plus redirectedFrom.
+      allOf:
+        - {$ref: "#/components/schemas/MachineDetail"}
+        - type: object
+          required: [redirectedFrom]
+          properties:
+            redirectedFrom:
+              type: [string, "null"]
+              description: The old name the lookup matched, or null when the current name matched.
+
+    MachineDetail:
+      allOf:
+        - {$ref: "#/components/schemas/Machine"}
+        - type: object
+          required: [addresses, services, grants]
+          properties:
+            machineKey: {type: string, description: "base64url Ed25519 machine public key."}
+            machineKeyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+            noiseKey: {type: [string, "null"], description: "base64url X25519 static key of the machine."}
+            autoUpdate: {type: boolean}
+            latestVersion: {type: [string, "null"]}
+            appliedPolicyVersion: {type: [integer, "null"], format: int64}
+            relayHealthy: {type: boolean}
+            networkRxBytesPerSec: {type: [number, "null"]}
+            networkTxBytesPerSec: {type: [number, "null"]}
+            grantId:
+              type: [string, "null"]
+              description: "The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3)."
+            policy:
+              description: Summary of the current signed policy. Null when no policy is stored.
+              allOf:
+                - {$ref: "#/components/schemas/MachinePolicySummary"}
+            inventory:
+              type: [object, "null"]
+              description: Hardware inventory (CPU, RAM, GPU, disks). Written only when it changes.
+              additionalProperties: true
+            addresses:
+              type: array
+              items: {type: string}
+            services:
+              type: array
+              items: {$ref: "#/components/schemas/Service"}
+            grants:
+              type: array
+              description: Grants the caller may see (filtered by visibility rules).
+              items: {$ref: "#/components/schemas/Grant"}
+            pendingCommand:
+              type: [object, "null"]
+            routeHealth:
+              type: array
+              description: Route health as the daemon last reported it (route_state). Empty when no report arrived.
+              items:
+                type: object
+                required: [routeId, health, reportedAt]
+                properties:
+                  routeId: {type: string, format: uuid}
+                  health: {type: string, enum: [UNSPECIFIED, OK, SERVICE_DOWN, PORT_NOT_LISTENING]}
+                  reportedAt: {type: string, format: date-time}
+
+    MachinePolicySummary:
+      type: object
+      properties:
+        ssh:
+          type: object
+          properties:
+            enabled: {type: boolean}
+            portalCert: {type: boolean}
+            accountMap:
+              type: array
+              items: {type: object, additionalProperties: true}
+            sharedServer:
+              type: object
+              properties:
+                enabled: {type: boolean}
+                groups: {type: array, items: {type: string}}
+        adminsAllowed:
+          type: object
+          properties:
+            tunnel: {type: boolean}
+            sshAccounts: {type: array, items: {type: string}}
+        ownerAnyPort: {type: boolean}
+        signers:
+          type: array
+          items: {$ref: "#/components/schemas/SignerInfo"}
+
+    SignerInfo:
+      type: object
+      required: [userId, name, chainRootKeyId]
+      properties:
+        userId: {type: string, format: uuid}
+        name: {type: string}
+        chainRootKeyId: {type: string}
+
+    EnrollmentApproval:
+      allOf:
+        - {$ref: "#/components/schemas/MachineDetail"}
+        - type: object
+          required: [machineId, machineWords, signers, signerChainFingerprint, signerChainWords]
+          properties:
+            machineId: {type: string, format: uuid}
+            machineWords:
+              type: string
+              description: The six words of the machine key, shown on the machine for local confirmation.
+            signers:
+              type: array
+              items: {$ref: "#/components/schemas/SignerInfo"}
+            signerChainFingerprint: {type: string}
+            signerChainWords: {type: string}
+
+    Grant:
+      type: object
+      required: [id, grantee, permissions, sshAccounts, policyVersion, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        grantee: {$ref: "#/components/schemas/Grantee"}
+        permissions:
+          type: array
+          items: {type: string, enum: [VIEW, FORWARD, SSH]}
+        sshAccounts:
+          type: array
+          items: {type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$"}
+        deviceKeyId: {type: [string, "null"], format: uuid}
+        expiresAt: {type: [string, "null"], format: date-time}
+        policyVersion: {type: integer, minimum: 1}
+        requestId: {type: [string, "null"], format: uuid}
+        revokedAt: {type: [string, "null"], format: date-time}
+        createdAt: {type: string, format: date-time}
+
+    Reduction:
+      type: object
+      required: [id, machineId, kind, target, serverTime, seq]
+      properties:
+        id: {type: string, format: uuid}
+        machineId: {type: string, format: uuid}
+        kind:
+          type: string
+          enum: [disable_ssh, disable_portal_cert, remove_service, unpublish_route, disable_admins, disable_shared_server, remove_grantee_account]
+        target: {type: string}
+        serverTime: {type: string, format: date-time}
+        seq: {type: integer, format: int64}
+
+    MetricsSample:
+      type: object
+      required: [t, cpuPercent, memoryUsedBytes]
+      properties:
+        t: {type: string, format: date-time}
+        cpuPercent: {type: number, minimum: 0, maximum: 100}
+        memoryUsedBytes: {type: integer, minimum: 0}
+        networkRxBytesPerSec: {type: number, minimum: 0}
+        networkTxBytesPerSec: {type: number, minimum: 0}
+        gpus:
+          type: array
+          items:
+            type: object
+            properties:
+              utilizationPercent: {type: number, minimum: 0, maximum: 100}
+              memoryUsedBytes: {type: integer, minimum: 0}
+        disks:
+          type: array
+          items:
+            type: object
+            properties:
+              mount: {type: string}
+              usedBytes: {type: integer, minimum: 0}
+              totalBytes: {type: integer, minimum: 0}
+
+    PolicyHead:
+      type: object
+      required: [machineId, version, headHash]
+      properties:
+        machineId: {type: string, format: uuid}
+        version: {type: integer, minimum: 1}
+        headHash: {type: string}
+
+    PolicyDraft:
+      type: object
+      required: [machineId, version, prevHash, payload, challenge, signers]
+      properties:
+        machineId: {type: string, format: uuid}
+        version: {type: integer, minimum: 1}
+        prevHash: {type: string}
+        payload:
+          type: string
+          description: base64url of the JCS bytes the client must check and sign.
+        challenge:
+          type: string
+          description: base64url(SHA-256(payload bytes)), the WebAuthn challenge.
+        signers:
+          type: array
+          items: {$ref: "#/components/schemas/SignerChain"}
+        chains:
+          type: array
+          description: The caller's chain proof, present when the caller signs for a pinned chain.
+          items:
+            type: object
+            required: [links]
+            properties:
+              links:
+                type: array
+                items: {$ref: "#/components/schemas/Envelope"}
+
+    PolicyHistoryItem:
+      type: object
+      required: [version, signedAt, headHash]
+      properties:
+        version: {type: integer, minimum: 1}
+        signedAt: {type: string, format: date-time}
+        signerName: {type: string}
+        signerDevice: {type: string, description: "Label of the signing key."}
+        source:
+          type: string
+          enum: [signed, local_reset]
+          description: "local_reset: the version is signed by the machine's own key (chain reset-lock, I4 follow-ups)."
+        summary: {type: string, description: "Short description, for example `services 2, grants 3, ssh on`."}
+        headHash: {type: string}
+
+    SignerChain:
+      type: object
+      description: A pinned signer, the device-link chain of one user. Any active key that is a member of the chain whose root is `chainRootKeyId` may sign (PROTOCOL.md section 4.1).
+      required: [userId, chainRootKeyId]
+      properties:
+        userId: {type: string, format: uuid}
+        chainRootKeyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+
+    MachineSettingsRequest:
+      type: object
+      required: [autoUpdate]
+      properties:
+        autoUpdate: {type: boolean}
+
+    MachineSettings:
+      type: object
+      required: [autoUpdate]
+      properties:
+        autoUpdate: {type: boolean}
+
+    MachineAccount:
+      type: object
+      required: [username, createdFor, createdForUserId, createdAt, groups]
+      properties:
+        username: {type: string}
+        createdFor: {type: string, description: "Display name of the person the account was created for."}
+        createdForUserId: {type: string, format: uuid}
+        createdAt: {type: string, format: date-time}
+        homeBytes: {type: [integer, "null"], minimum: 0}
+        groups: {type: array, items: {type: string}}
+
+    ActivitySession:
+      type: object
+      required: [id, at, kind, person, service, device, grantId, durationSec, bytesIn, bytesOut]
+      properties:
+        id: {type: string, format: uuid}
+        at: {type: string, format: date-time}
+        kind: {type: string}
+        person: {type: string}
+        service: {type: [string, "null"]}
+        device: {type: [string, "null"]}
+        grantId: {type: [string, "null"], format: uuid}
+        durationSec: {type: [integer, "null"], minimum: 0, description: "Null while the session is open."}
+        bytesIn: {type: integer, minimum: 0}
+        bytesOut: {type: integer, minimum: 0}
+
+    DeletionPreview:
+      type: object
+      required: [machineId, routes, grants, localAccounts]
+      properties:
+        machineId: {type: string, format: uuid}
+        routes:
+          type: array
+          items:
+            type: object
+            required: [routeId, host, service]
+            properties:
+              routeId: {type: string, format: uuid}
+              host: {type: string}
+              service: {type: string}
+        grants:
+          type: array
+          items: {$ref: "#/components/schemas/Grant"}
+        localAccounts:
+          type: array
+          items:
+            type: object
+            required: [username]
+            properties:
+              username: {type: string}
+              homeBytes: {type: [integer, "null"], minimum: 0}
+
+    DeleteMachineRequest:
+      type: object
+      required: [confirmName]
+      properties:
+        confirmName: {type: string, description: "The machine name, typed by the user."}
+
+    DeletionResult:
+      type: object
+      required: [machineId, removedRoutes, revokedGrants]
+      properties:
+        machineId: {type: string, format: uuid}
+        removedRoutes: {type: integer, minimum: 0}
+        revokedGrants: {type: integer, minimum: 0}
+
+    MachineCommand:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [restart, update, remove]}
+        version:
+          type: string
+          pattern: "^v?[0-9]+\\.[0-9]+\\.[0-9]+$"
+          description: Required for `update`; the release must pass cosign verification on the machine.
+
+    MachineCommandAccepted:
+      type: object
+      required: [id, kind, queued]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string}
+        queued: {type: boolean}
+
+    AccountRemovalAccepted:
+      type: object
+      required: [documentHash, removalId, status, queuedAt, expiresAt, online]
+      properties:
+        documentHash: {type: string, description: "Hex SHA-256 of the signed payload bytes."}
+        removalId: {type: string, format: uuid}
+        status: {type: string, const: queued}
+        queuedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        online: {type: boolean, description: "Whether the machine was online when the removal was accepted."}
+
+    AccountRemovalStatus:
+      type: object
+      required: [removalId, documentHash, status, errorCode, queuedAt, expiresAt, resultAt]
+      properties:
+        removalId: {type: string, format: uuid}
+        documentHash: {type: string}
+        status: {type: string, enum: [queued, succeeded, failed, expired]}
+        errorCode: {type: [string, "null"], description: "Set when the daemon reported failed."}
+        queuedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        resultAt: {type: [string, "null"], format: date-time}
+
+    AccountConfirmationRequest:
+      type: object
+      required: [account]
+      properties:
+        account:
+          type: string
+          pattern: "^[a-z_][a-z0-9_-]{0,31}$"
+          description: POSIX account name.
+        pending:
+          type: boolean
+          default: false
+          description: "true: wait for POST .../{cid}/approve from the same person before relaying."
+
+    AccountConfirmationAccepted:
+      type: object
+      required: [id, account, status, expiresAt, online]
+      properties:
+        id: {type: string, format: uuid}
+        account: {type: string}
+        status: {type: string, enum: [pending, approved], description: "pending until approved; approved when relayed."}
+        expiresAt: {type: string, format: date-time}
+        online: {type: boolean}
+
+    AccountConfirmationApproved:
+      type: object
+      required: [id, status, expiresAt, online]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, const: approved}
+        expiresAt: {type: string, format: date-time}
+        online: {type: boolean}
+
+    AccountConfirmationStatus:
+      type: object
+      required: [id, account, status, code, expiresAt, resultAt]
+      properties:
+        id: {type: string, format: uuid}
+        account: {type: string}
+        status: {type: string, enum: [pending, approved, created, failed, expired]}
+        code: {type: [string, "null"], description: "Stable error code from the daemon when failed."}
+        expiresAt: {type: string, format: date-time}
+        resultAt: {type: [string, "null"], format: date-time}
+
+    MachineLinkAccepted:
+      type: object
+      required: [machineId, keyId]
+      properties:
+        machineId: {type: string, format: uuid}
+        keyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+
+    PortalKeyPinAccepted:
+      type: object
+      required: [issuedAt, kids, online]
+      properties:
+        issuedAt: {type: string, format: date-time}
+        kids:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          items: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        online: {type: boolean}
+
+    HostKeysDocument:
+      type: object
+      description: >-
+        The verified `hsulab.host-keys/1` payload, with the machine-signed envelope as stored. Clients verify
+        `envelope` against the machine key and must not trust the payload alone (PROTOCOL.md 12.1, I5).
+      required: [type, machineId, issuedAt, hostKeys, envelope]
+      properties:
+        envelope: {$ref: "#/components/schemas/Envelope"}
+        type: {type: string, const: hsulab.host-keys/1}
+        machineId: {type: string, format: uuid}
+        issuedAt: {type: string, format: date-time}
+        hostKeys:
+          type: array
+          items:
+            type: object
+            required: [algorithm, publicKey]
+            properties:
+              algorithm: {type: string}
+              publicKey: {type: string}
+
+    Person:
+      type: object
+      required: [id, username, name, avatar, chainRootKeyId]
+      properties:
+        id: {type: string, format: uuid}
+        username: {type: string}
+        name: {type: string}
+        avatar: {type: [string, "null"], format: uri}
+        chainRootKeyId: {type: [string, "null"]}
+
+    DeviceKeyGrant:
+      type: object
+      required: [grantId, machineId, machineName, granteeName, permissions, sshAccounts, expiresAt, relation]
+      properties:
+        grantId: {type: string, format: uuid}
+        machineId: {type: string, format: uuid}
+        machineName: {type: string}
+        granteeName: {type: string}
+        permissions:
+          type: array
+          items: {type: string, enum: [VIEW, FORWARD, SSH]}
+        sshAccounts: {type: array, items: {type: string}}
+        expiresAt: {type: [string, "null"], format: date-time}
+        relation:
+          type: string
+          enum: [bound, signed]
+          description: "`bound` when the grant is bound to this key, `signed` when this key (or a key it approved) introduced it."
+
+    PasskeyLinkDraftRequest:
+      type: object
+      required: [kind, label, publicKey, credentialId]
+      properties:
+        kind: {type: string, const: PASSKEY}
+        label: {type: string, minLength: 1, maxLength: 80}
+        publicKey: {type: string, description: "base64url COSE_Key of the passkey."}
+        credentialId: {type: string, description: "base64url WebAuthn credential ID."}
+
+    PasskeyLinkDraft:
+      type: object
+      required: [payload, challenge, chainSeq, prevHash]
+      properties:
+        payload: {type: string, description: "base64url of the JCS bytes the passkey signs."}
+        challenge: {type: string}
+        chainSeq: {type: integer, minimum: 0}
+        prevHash: {type: string}
+
+    ResetChainRequest:
+      type: object
+      required: [root]
+      properties:
+        root:
+          description: Self-signed CLI root link (`hsulab.device-link/1`, chain sequence 0).
+          $ref: "#/components/schemas/Envelope"
+
+    DeviceKey:
+      type: object
+      required: [id, kind, label, chainSeq, publicKey, createdAt]
+      properties:
+        links:
+          type: array
+          description: Link envelopes from the chain root to this key (its chain proof). Present on GET /device-keys.
+          items: {$ref: "#/components/schemas/Envelope"}
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [CLI, PASSKEY, MACHINE]}
+        label: {type: string, maxLength: 80}
+        chainSeq: {type: integer, minimum: 0}
+        publicKey: {type: string, description: "base64url (raw Ed25519 or COSE_Key)"}
+        credentialId:
+          type: [string, "null"]
+          description: base64url WebAuthn credential ID of a passkey.
+        signedById: {type: [string, "null"], format: uuid}
+        revokedAt: {type: [string, "null"], format: date-time}
+        createdAt: {type: string, format: date-time}
+
+    CreateEnrollmentRequest:
+      type: object
+      required: [name, kind, publicKey]
+      properties:
+        joinSecret: {type: string, description: "The secret of a LAB join token. Redeems it and pins its administrator signer set at approval."}
+        name: {type: string, pattern: "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"}
+        kind: {type: string, enum: [PERSONAL, LAB]}
+        publicKey:
+          type: string
+          description: base64url Ed25519 machine public key (32 bytes). The private key never leaves the machine.
+        noiseKey:
+          type: string
+          description: "base64url X25519 static key of the machine (32 bytes). Required for method A (no token)."
+
+    Enrollment:
+      type: object
+      required: [id, name, kind, status, expiresAt, machineId]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        kind: {type: string, enum: [PERSONAL, LAB]}
+        status: {type: string, enum: [PENDING, APPROVED, EXPIRED]}
+        deviceCode:
+          type: string
+          description: Method B. Shown once in response to `createEnrollment`. Omitted when polling.
+        verificationUrl:
+          type: string
+          format: uri
+          description: Method B. Dashboard page for the approval.
+        userCode:
+          type: string
+          description: Method A. Shown once, typed in the dashboard.
+        verificationUri:
+          type: string
+          format: uri
+          description: Method A. Dashboard page for typing the user code.
+        pollSecret:
+          type: string
+          description: Method A. Shown once; the machine polls with it in `X-Enrollment-Secret`.
+        machineId:
+          type: string
+          format: uuid
+          description: The reserved machine ID (equal to the enrollment ID). The genesis document must carry it.
+        genesisPolicy:
+          description: Approved genesis document (method A poll, after approval).
+          $ref: "#/components/schemas/Envelope"
+        signerChainFingerprint:
+          type: string
+          description: Fingerprint of the approver's signer chain, shown on the machine for local confirmation.
+        machineWords:
+          type: string
+          description: Six words of the machine key (method A poll, after approval).
+        signerChainWords:
+          type: string
+          description: Six words of the pinned signer chains (method A poll, after approval).
+        expiresAt: {type: string, format: date-time}
+
+    ApproveEnrollmentRequest:
+      type: object
+      properties:
+        deviceCode: {type: string, description: "Method B: device code, binds the approval to the pending enrollment."}
+        userCode: {type: string, description: "Method A: user code typed in the dashboard."}
+        kind:
+          type: string
+          enum: [PERSONAL, LAB]
+          description: Optional. Must equal the signed genesis kind.
+        policy:
+          description: Method B. The genesis document (version 1).
+          $ref: "#/components/schemas/Envelope"
+        genesisPolicy:
+          description: Method A. The genesis document (version 1), signed by a key of the approver's chain.
+          $ref: "#/components/schemas/Envelope"
+        machineLink:
+          description: Optional MACHINE device link to store in the owner's chain.
+          $ref: "#/components/schemas/Envelope"
+
+    CreateAccessRequest:
+      type: object
+      required: [machineId, permissions, reason, deviceKeyId]
+      properties:
+        machineId: {type: string, format: uuid}
+        permissions:
+          type: array
+          minItems: 1
+          items: {type: string, enum: [VIEW, FORWARD, SSH]}
+        sshAccounts:
+          type: array
+          items: {type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$"}
+        durationSec:
+          type: [integer, "null"]
+          description: "Seconds, 60 to 31622400 (366 days). Absent means 14400 (4 h); null means permanent."
+          minimum: 60
+          maximum: 31622400
+        reason: {type: string, minLength: 1, maxLength: 280}
+        deviceKeyId: {type: string, format: uuid}
+
+    AccessRequest:
+      type: object
+      required: [id, machineId, requesterUserId, permissions, sshAccounts, reason, status, expiresAt, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        machineId: {type: string, format: uuid}
+        requesterUserId: {type: string, format: uuid}
+        deviceKeyId: {type: string, format: uuid}
+        requesterDevice:
+          type: [object, "null"]
+          description: The requesting device, for the approver to compare.
+          properties:
+            keyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+            label: {type: string}
+        permissions:
+          type: array
+          items: {type: string, enum: [VIEW, FORWARD, SSH]}
+        sshAccounts: {type: array, items: {type: string}}
+        durationSec: {type: [integer, "null"]}
+        reason: {type: string}
+        status: {type: string, enum: [PENDING, APPROVED, DENIED, EXPIRED, CANCELLED]}
+        expiresAt: {type: string, format: date-time}
+        decidedAt: {type: [string, "null"], format: date-time}
+        grantId: {type: [string, "null"], format: uuid}
+        createdAt: {type: string, format: date-time}
+
+    ApproveRequestBody:
+      type: object
+      required: [policy]
+      properties:
+        policy: {$ref: "#/components/schemas/Envelope"}
+
+    RevokeDeviceKeyRequest:
+      type: object
+      properties:
+        lost: {type: boolean, description: "Recorded on the audit and feed items. Changes no access by itself."}
+        alsoRemoveApproved: {type: boolean, description: "Also revoke the devices this key approved, transitively."}
+        alsoRevokeGrants: {type: boolean, description: "Also revoke the still-valid grants these keys introduced."}
+
+    CreateDeviceKeyRequest:
+      type: object
+      description: A link signed by an existing chain key (or the first-use root of an account without a passkey).
+      required: [kind, label, link]
+      properties:
+        kind: {type: string, enum: [CLI, PASSKEY]}
+        label: {type: string, minLength: 1, maxLength: 80}
+        publicKey: {type: string}
+        credentialId: {type: string}
+        link:
+          description: Signed device-link/1 document (type `hsulab.device-link/1`).
+          $ref: "#/components/schemas/Envelope"
+
+    PasskeyRootLinkRequest:
+      type: object
+      description: |
+        The first CLI key of a passkey account. `link.payload` is the canonical `hsulab.device-link/1` with
+        `chainSeq` 1, `prevHash` "" and a CLI `newKey`. Its single signature is the passkey's WebAuthn assertion
+        (UP and UV, challenge `base64url(SHA-256(payload))`). `passkeyRoot` is that passkey from
+        `GET /api/v1/me/passkeys`. The passkey is matched to the signature by its key ID.
+      required: [passkeyRoot, link]
+      properties:
+        passkeyRoot:
+          type: object
+          required: [credentialId, publicKey]
+          properties:
+            credentialId: {type: string, description: "base64url WebAuthn credential ID, as Portal lists it."}
+            publicKey: {type: string, description: "base64url COSE_Key bytes, as Portal lists them."}
+        link:
+          description: "Envelope with one WebAuthn signature. The CLI builds it from the D6 `hsulab_device_link` as `{payload, signatures: [signature]}`."
+          $ref: "#/components/schemas/Envelope"
+
+    ChainRootRequest:
+      type: object
+      description: |
+        A passkey signs its own chain root on the dashboard's 簽名裝置 page. The payload is the canonical
+        `hsulab.chain-root/1` document `{type, userId, credentialId, publicKey, issuedAt}`, signed by that passkey
+        with WebAuthn (UP and UV). `userId` must equal the signed-in person, and `issuedAt` must be within five
+        minutes of the server clock. This form makes the chain on its own; the chain then continues with links
+        signed by the passkey.
+      required: [chainRoot]
+      properties:
+        chainRoot:
+          description: Signed `hsulab.chain-root/1` document.
+          $ref: "#/components/schemas/Envelope"
+
+    SshCertificateRequest:
+      type: object
+      required: [machineId, publicKey]
+      properties:
+        machineId: {type: string, format: uuid}
+        publicKey:
+          type: string
+          description: OpenSSH public key line (ed25519 or ecdsa-sha2-nistp256).
+        deviceKeyId: {type: string, format: uuid}
+
+    SshCertificate:
+      type: object
+      required: [certificate, principals, validBefore, keyId]
+      properties:
+        certificate: {type: string, description: OpenSSH certificate line.}
+        principals: {type: array, items: {type: string}}
+        validBefore: {type: string, format: date-time}
+        keyId: {type: string}
+
+    JoinToken:
+      type: object
+      required: [id, kind, maxUses, uses, expiresAt, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [LAB]}
+        maxUses: {type: integer, minimum: 1, maximum: 1000}
+        uses: {type: integer, minimum: 0}
+        expiresAt: {type: string, format: date-time}
+        revokedAt: {type: [string, "null"], format: date-time}
+        createdAt: {type: string, format: date-time}
+
+    CreateJoinTokenRequest:
+      type: object
+      required: [document]
+      properties:
+        document:
+          description: Signed join-token/1 document (type `hsulab.join-token/1`), carrying `tokenHash`.
+          $ref: "#/components/schemas/Envelope"

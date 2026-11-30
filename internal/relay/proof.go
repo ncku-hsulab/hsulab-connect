@@ -1,0 +1,82 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+)
+
+// Directory proof (PROTOCOL.md 12.1a, I2 follow-ups). A daemon asks for the signed Portal directory
+// snapshot and its key set. The relay reads the last envelope connect-api verified and forwards the
+// bytes unchanged. The daemon verifies the Portal signature itself; the relay is not trusted for it.
+const (
+	proofTimeout  = 5 * time.Second
+	proofMaxBytes = 1 << 20
+	// proofSigLen is the length of an Ed25519 signature.
+	proofSigLen = 64
+)
+
+// directoryProofDoc is the connect-api answer of GET /internal/directory-proof.
+type directoryProofDoc struct {
+	Body      string          `json:"body"`
+	Signature string          `json:"signature"`
+	KID       string          `json:"kid"`
+	JWKS      json.RawMessage `json:"jwks"`
+}
+
+// serveDirectoryProof answers one DirectoryProofRequest. The fetch runs off the control loop so a
+// slow connect-api never delays other messages on the carrier.
+func (r *Relay) serveDirectoryProof(c *carrier) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), proofTimeout)
+		defer cancel()
+		doc, err := r.fetchDirectoryProof(ctx)
+		if err != nil {
+			r.log.Warn("directory proof not served", "code", "directory_proof_unavailable", "machine", c.machineID)
+			return
+		}
+		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_DirectoryProof{DirectoryProof: &controlv1.DirectoryProof{
+			Body: doc.body, Signature: doc.signature, Kid: doc.kid,
+		}}})
+		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_PortalKeys{PortalKeys: &controlv1.PortalKeys{Jwks: doc.jwks}}})
+	}()
+}
+
+// proofBundle is the decoded answer, ready for the control messages.
+type proofBundle struct {
+	body      []byte
+	signature []byte
+	kid       string
+	jwks      []byte
+}
+
+// fetchDirectoryProof reads GET /internal/directory-proof from connect-api. Errors carry no body.
+func (r *Relay) fetchDirectoryProof(ctx context.Context) (proofBundle, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.FeedURL+"/internal/directory-proof", nil)
+	if err != nil {
+		return proofBundle{}, err
+	}
+	resp, err := r.feedHTTP.Do(req)
+	if err != nil {
+		return proofBundle{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return proofBundle{}, errors.New("directory proof status")
+	}
+	var doc directoryProofDoc
+	if err := json.NewDecoder(io.LimitReader(resp.Body, proofMaxBytes)).Decode(&doc); err != nil {
+		return proofBundle{}, errors.New("directory proof body")
+	}
+	sig, err := policy.DecodeBase64URL(doc.Signature)
+	if err != nil || len(sig) != proofSigLen || doc.Body == "" || doc.KID == "" || len(doc.JWKS) == 0 {
+		return proofBundle{}, errors.New("directory proof invalid")
+	}
+	return proofBundle{body: []byte(doc.Body), signature: sig, kid: doc.KID, jwks: doc.JWKS}, nil
+}

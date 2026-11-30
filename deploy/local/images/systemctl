@@ -1,0 +1,31 @@
+#!/bin/sh
+# DEV ONLY. A stand-in for systemctl in the e2e containers, which run without an init system.
+# It supports only the calls hsulab daemon install/uninstall and the ssh integration make, and it
+# runs the hsulabd unit's ExecStart as a background process. Anything else fails loudly.
+set -eu
+unit=/etc/systemd/system/hsulabd.service
+pidfile=/run/hsulabd.pid
+log=/var/log/hsulabd.log
+stop_daemon() {
+  if [ -f "$pidfile" ]; then kill "$(cat "$pidfile")" 2>/dev/null || true; rm -f "$pidfile"; fi
+  # Wait for the old daemon to exit so that its socket and lock are released.
+  i=0; while [ -f "$pidfile" ] || pgrep -f 'hsulab daemon run' >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -gt 50 ] && break; sleep 0.1
+  done
+  pkill -f 'hsulab daemon run' 2>/dev/null || true
+}
+start_daemon() {
+  exec_line=$(sed -n 's/^ExecStart=//p' "$unit" | head -n 1)
+  [ -n "$exec_line" ] || { echo "systemctl shim: no ExecStart in $unit" >&2; exit 1; }
+  sh -c "exec $exec_line" >>"$log" 2>&1 &
+  echo $! > "$pidfile"
+}
+case "$*" in
+  daemon-reload) ;;
+  "enable --now hsulabd.service"|"start hsulabd.service"|"restart hsulabd.service")
+    stop_daemon; start_daemon ;;
+  "disable --now hsulabd.service"|"stop hsulabd.service") stop_daemon ;;
+  "restart ssh"|"restart sshd"|"reload ssh"|"reload sshd")
+    kill -HUP "$(cat /run/sshd.pid)" ;;
+  *) echo "systemctl shim: unsupported call: $*" >&2; exit 1 ;;
+esac

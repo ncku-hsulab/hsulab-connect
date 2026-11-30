@@ -1,0 +1,142 @@
+// Package machineevents sends machine events to Portal (P5): machine.addresses_changed,
+// machine.removed and service.removed. Events are durable in the outbox. The sender coalesces to
+// at most one event per machine per 60 s and at most 60 requests per minute in total.
+package machineevents
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+)
+
+// Limits from P5.
+const (
+	PerMachineInterval = 60 * time.Second
+	PortalPerMinute    = 60
+	machinePath        = "/api/v1/connect-bridge/machine-events"
+	credentialRetry    = 10 * time.Minute
+)
+
+// Dispatcher sends due machine events.
+type Dispatcher struct {
+	st     *store.Store
+	bridge *notifybridge.Bridge
+	log    *slog.Logger
+	now    func() time.Time
+
+	lastByMachine map[string]time.Time
+	windowStart   time.Time
+	windowCount   int
+}
+
+// NewDispatcher creates the sender. now may be nil.
+func NewDispatcher(st *store.Store, bridge *notifybridge.Bridge, log *slog.Logger, now func() time.Time) *Dispatcher {
+	if now == nil {
+		now = time.Now
+	}
+	return &Dispatcher{st: st, bridge: bridge, log: log, now: now, lastByMachine: map[string]time.Time{}}
+}
+
+// Run sends events until ctx is done.
+func (d *Dispatcher) Run(ctx context.Context) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := d.Flush(ctx); err != nil && ctx.Err() == nil {
+				d.log.Warn("machine event flush failed", "error", err.Error())
+			}
+		}
+	}
+}
+
+// Flush sends at most one due event per call, respecting the limits.
+func (d *Dispatcher) Flush(ctx context.Context) error {
+	now := d.now()
+	if now.Sub(d.windowStart) >= time.Minute {
+		d.windowStart = now
+		d.windowCount = 0
+	}
+	if d.windowCount >= PortalPerMinute {
+		return nil
+	}
+	rows, err := d.st.Queries().ListDueBridgeOutbox(ctx, db.ListDueBridgeOutboxParams{Channel: "machine_event", MaxRows: 50})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if !row.MachineID.Valid {
+			if _, err := d.st.Queries().MarkBridgeOutboxDone(ctx, row.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		key := row.MachineID.UUID.String()
+		if last, ok := d.lastByMachine[key]; ok && now.Sub(last) < PerMachineInterval {
+			continue
+		}
+		d.lastByMachine[key] = now
+		d.windowCount++
+		return d.send(ctx, row)
+	}
+	return nil
+}
+
+// send posts one event. Portal answers one event per request (P5):
+//
+//	200 applied; 400 malformed, dropped; 422 rejected by the route rules, dropped (nothing changed);
+//	501 route changes not wired in Portal yet, retried later; 429 wait Retry-After;
+//	401/403 credential problem, retried after a long pause; anything else retried with backoff.
+func (d *Dispatcher) send(ctx context.Context, row db.BridgeOutbox) error {
+	resp, err := d.bridge.Post(ctx, machinePath, row.Payload)
+	q := d.st.Queries()
+	if err != nil {
+		return d.retry(ctx, row, "transport error", 0)
+	}
+	switch resp.Status {
+	case http.StatusOK, http.StatusAccepted:
+		_, err := q.MarkBridgeOutboxDone(ctx, row.ID)
+		return err
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		var problem struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		_ = json.Unmarshal(resp.Body, &problem)
+		d.log.Warn("machine event rejected by portal, dropped", "status", resp.Status, "error", problem.Error, "code", problem.Code)
+		_, err := q.MarkBridgeOutboxDone(ctx, row.ID)
+		return err
+	case http.StatusNotImplemented:
+		// Portal has not landed the route mutations yet (G1). Keep the event queued.
+		return d.retry(ctx, row, "portal 501", 60*time.Second)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		d.log.Error("machine event credential rejected by portal", "code", "credential_rejected")
+		return d.retry(ctx, row, "credential rejected", credentialRetry)
+	case http.StatusTooManyRequests:
+		return d.retry(ctx, row, "rate limited", resp.RetryAfter)
+	default:
+		return d.retry(ctx, row, "status "+statusCode(resp.Status), 0)
+	}
+}
+
+func (d *Dispatcher) retry(ctx context.Context, row db.BridgeOutbox, reason string, minDelay time.Duration) error {
+	delay := notifybridge.Backoff(row.Attempts + 1)
+	if minDelay > delay {
+		delay = minDelay
+	}
+	_, err := d.st.Queries().MarkBridgeOutboxRetry(ctx, db.MarkBridgeOutboxRetryParams{
+		ID:            row.ID,
+		NextAttemptAt: pgTimestamp(d.now().Add(delay)),
+		LastError:     pgString(reason),
+	})
+	return err
+}

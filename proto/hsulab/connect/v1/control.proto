@@ -1,0 +1,434 @@
+// Control stream and data stream messages for hsulab-connect/1 (design doc section 4.4).
+//
+// Stream 0 of every relay session carries length-prefixed Envelope messages
+// (uint32 big-endian length, then the protobuf bytes). Data streams carry one
+// length-prefixed StreamHeader, then raw bytes (HTTP_ROUTE) or a Noise IK
+// handshake followed by Noise transport messages (FORWARD, SSH, UDP).
+//
+// Compatibility: fields are only added. Removing or renumbering a field needs
+// a new protocol version (Hello.proto_version) and a new ALPN.
+syntax = "proto3";
+
+package hsulab.connect.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/ncku-hsulab/hsulab-connect/proto/gen;controlv1";
+
+// Envelope is the only message type on the control stream.
+message Envelope {
+  oneof body {
+    // Daemon or CLI to relay.
+    Hello hello = 1;
+    Inventory inventory = 2;
+    Metrics metrics = 3;
+    RouteState route_state = 4;
+    HostKeys host_keys = 5;
+    CommandResult command_result = 6;
+    Ack ack = 7;
+    Ping ping = 8;
+    Pong pong = 9;
+    // Relay to daemon.
+    Welcome welcome = 20;
+    Policy policy = 21;
+    Revocations revocations = 22;
+    Command command = 23;
+    MetricsMode metrics_mode = 24;
+    RouteAttach route_attach = 25;
+    RouteDetach route_detach = 26;
+    Goodbye goodbye = 27;
+    // Relay to daemon: a grant notice from another machine of the same owner (S4, decision Q10).
+    GrantNotice grant_notice = 28;
+    // Relay to daemon: what the machine's owner can reach (S6 follow-ups).
+    AccessView access_view = 29;
+    // Daemon to relay (S4 contract addition, decision Q9 and Q10).
+    PolicyResult policy_result = 10;
+    GrantNoticeOut grant_notice_out = 11;
+    // Daemon to relay: resend the current AccessView of this machine's owner (12.1 U-follow-ups,
+    // "Manual sync"). The relay answers with AccessView.
+    AccessViewRequest access_view_request = 12;
+    // Daemon to relay: ask for the Portal directory snapshot and its key set (12.1 I2 follow-ups,
+    // "Role grants"). The relay answers with DirectoryProof and PortalKeys.
+    DirectoryProofRequest directory_proof_request = 13;
+    // Relay to daemon: the signed Portal directory snapshot as connect-api last verified it.
+    DirectoryProof directory_proof = 30;
+    // Relay to daemon: the Portal stream key set (P2), as connect-api last fetched it.
+    PortalKeys portal_keys = 31;
+    // Relay to daemon: a reduction of this machine (12.1 U1-U4). Replayed on every Welcome.
+    Reduction reduction = 32;
+    // Daemon to relay: the account ledger (shared-server mode), a full report each time it changes.
+    LocalAccounts local_accounts = 14;
+    // Relay to daemon: a signed hsulab.account-removal/1 document, forwarded unchanged and replayed on
+    // every Welcome until the daemon reports AccountRemovalResult (12.1a, T-B2 follow-ups).
+    AccountRemovalOut account_removal = 33;
+    // Relay to daemon: daemon settings held by connect-api (autoUpdate).
+    MachineSettings machine_settings = 34;
+    // Relay to daemon: a shared-server account creation confirmed by the person (12.1a, I3 follow-ups).
+    AccountCreateConfirm account_create_confirm = 35;
+    // Relay to daemon: a signed hsulab.portal-key-pin/1 document, replayed on every Welcome.
+    PortalKeyPin portal_key_pin = 36;
+    // Daemon to relay: the result of an AccountRemovalOut. Terminal for that removalId.
+    AccountRemovalResult account_removal_result = 15;
+    // Daemon to relay: the result of an AccountCreateConfirm. Terminal for that confirmationId.
+    AccountCreateResult account_create_result = 16;
+  }
+}
+
+enum Transport {
+  TRANSPORT_UNSPECIFIED = 0;
+  TRANSPORT_QUIC = 1;
+  TRANSPORT_TCP = 2;
+  TRANSPORT_WS = 3;
+}
+
+enum ClientKind {
+  CLIENT_KIND_UNSPECIFIED = 0;
+  // hsulabd, identified by the machine key.
+  CLIENT_KIND_DAEMON = 1;
+  // hsulab CLI without a daemon (ssh proxy, temporary expose); identified by the device key.
+  CLIENT_KIND_CLI = 2;
+}
+
+// Hello is the first message on stream 0. The relay answers with Welcome.
+message Hello {
+  uint32 proto_version = 1;
+  ClientKind kind = 2;
+  string machine_id = 3;
+  string device_key_fingerprint = 4;
+  string daemon_version = 5;
+  string os = 6;
+  repeated string addrs = 7;
+  Transport transport = 8;
+  repeated string caps = 9;
+  // Highest revocation seq the client has persisted; the relay replays later ones.
+  uint64 revocations_seen = 10;
+  // Highest accepted policy version and its head hash.
+  uint64 policy_version = 11;
+  string policy_head_hash = 12;
+  // Random 128-bit path identity, created per daemon run (16 bytes). Carriers that share it form
+  // one path. A different path_id on the same machine replaces the active session.
+  bytes path_id = 13;
+  // True on a control stream that moves control to this carrier after a transport switch
+  // (S3 follow-up: control-stream migration). The relay answers with Welcome.
+  bool resume = 14;
+}
+
+// Welcome carries the relay clock for skew checks and LAN candidates for the daemon.
+message Welcome {
+  uint32 proto_version = 1;
+  google.protobuf.Timestamp relay_time = 2;
+  // LAN endpoints preferred when the daemon is inside a lab network, e.g. "10.70.50.102:443".
+  repeated string lan_candidates = 3;
+  // Max concurrent data streams per machine (safety ceiling).
+  uint32 max_streams = 4;
+}
+
+// PolicyResult reports whether the daemon accepted a policy version (decision Q9).
+message PolicyResult {
+  uint64 version = 1;
+  bool ok = 2;
+  // Stable code from pkg/policy/errors.go, e.g. signer_not_in_previous_set. Never free text.
+  string error_code = 3;
+}
+
+// GrantNoticeOut is sent by the target daemon. notice is the canonical envelope of
+// hsulab.grant-notice/1, signed with the machine key (decision Q10).
+message GrantNoticeOut {
+  bytes notice = 1;
+}
+
+// GrantNotice is forwarded by the relay to the owner's other online machines. origin_machine_id
+// is taken from the authenticated session, never from the notice payload.
+message GrantNotice {
+  bytes notice = 1;
+  string origin_machine_id = 2;
+}
+
+// AccessViewRequest asks the relay to resend the current AccessView of the owner of this machine.
+message AccessViewRequest {}
+
+// DirectoryProofRequest asks the relay for the signed Portal directory snapshot and the key set.
+message DirectoryProofRequest {}
+
+// DirectoryProof is the Portal P1 envelope as connect-api verified it. body is the exact snapshot
+// bytes that signature covers (Ed25519), kid names the key in the Portal key set.
+message DirectoryProof {
+  bytes body = 1;
+  bytes signature = 2;
+  string kid = 3;
+}
+
+// PortalKeys is the Portal stream key set (P2) as a JWK set (JSON bytes), used to verify
+// DirectoryProof.
+message PortalKeys {
+  bytes jwks = 1;
+}
+
+// Reduction is one owner-initiated access reduction on this machine (12.1 U1-U4). kind is one of
+// disable_ssh, disable_portal_cert, remove_service, unpublish_route, disable_admins,
+// disable_shared_server, remove_grantee_account. target is the service, route or account the
+// reduction names; empty when the kind needs none. A daemon keeps a reduction overlay until a policy
+// version issued after server_time is accepted.
+message Reduction {
+  uint64 seq = 1;
+  string kind = 2;
+  string target = 3;
+  google.protobuf.Timestamp server_time = 4;
+}
+
+message Ack {
+  // Highest seq the sender has durably applied (revocations) or received (policy).
+  uint64 seq = 1;
+}
+
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+}
+
+message Inventory {
+  // Hash of the canonical inventory; the relay stores the document only when this changes.
+  string hash = 1;
+  string cpu_model = 2;
+  uint32 cpu_cores = 3;
+  uint64 memory_total_bytes = 4;
+  repeated Gpu gpus = 5;
+  repeated Disk disks = 6;
+}
+
+message Gpu {
+  string name = 1;
+  uint64 memory_total_bytes = 2;
+}
+
+message Disk {
+  string mount = 1;
+  uint64 total_bytes = 2;
+}
+
+// Metrics is sampled every 60 s, or every 2 s while a dashboard is watching (MetricsMode).
+message Metrics {
+  google.protobuf.Timestamp sampled_at = 1;
+  double cpu_percent = 2;
+  uint64 memory_used_bytes = 3;
+  repeated GpuUsage gpus = 4;
+  repeated DiskUsage disks = 5;
+  // Network throughput since the previous sample (bytes per second), summed over the interfaces.
+  double network_rx_bytes_per_sec = 6;
+  double network_tx_bytes_per_sec = 7;
+}
+
+message GpuUsage {
+  double utilization_percent = 1;
+  uint64 memory_used_bytes = 2;
+}
+
+message DiskUsage {
+  string mount = 1;
+  uint64 used_bytes = 2;
+}
+
+message MetricsMode {
+  uint32 interval_ms = 1;
+}
+
+// Policy forwards a signed machine-policy envelope unchanged. The daemon verifies it;
+// the relay only forwards it.
+message Policy {
+  // Canonical envelope bytes (see docs/PROTOCOL.md section 3).
+  bytes envelope = 1;
+}
+
+message Revocations {
+  // Sequence number of the last item in this batch.
+  uint64 seq = 1;
+  repeated Revocation items = 2;
+}
+
+message Revocation {
+  uint64 seq = 1;
+  // grant | device_key | user_disabled | machine_removed
+  string kind = 2;
+  string grant_id = 3;
+  string subject_id = 4;
+  // device_key only: links signed by the key at chain_seq >= this value are invalid (S0b follow-ups).
+  uint64 revoked_at_chain_seq = 5;
+}
+
+enum CommandKind {
+  COMMAND_KIND_UNSPECIFIED = 0;
+  COMMAND_KIND_RESTART = 1;
+  COMMAND_KIND_UPDATE = 2;
+  COMMAND_KIND_REMOVE = 3;
+}
+
+message Command {
+  string id = 1;
+  CommandKind kind = 2;
+  // Required for UPDATE; cosign-verified on the machine before install.
+  string version = 3;
+}
+
+message CommandResult {
+  string id = 1;
+  bool ok = 2;
+  // Stable code, e.g. update_signature_invalid. Never free text from the server.
+  string error_code = 3;
+}
+
+message RouteAttach {
+  string route_id = 1;
+  string service = 2;
+  uint32 port = 3;
+}
+
+message RouteDetach {
+  string route_id = 1;
+}
+
+enum RouteHealth {
+  ROUTE_HEALTH_UNSPECIFIED = 0;
+  ROUTE_HEALTH_OK = 1;
+  ROUTE_HEALTH_SERVICE_DOWN = 2;
+  ROUTE_HEALTH_PORT_NOT_LISTENING = 3;
+}
+
+message RouteState {
+  message Entry {
+    string route_id = 1;
+    RouteHealth health = 2;
+  }
+  repeated Entry routes = 1;
+}
+
+message HostKeys {
+  message HostKey {
+    string algorithm = 1;
+    // OpenSSH public key text, e.g. "ssh-ed25519 AAAA...".
+    string public_key = 2;
+  }
+  repeated HostKey keys = 1;
+  // Envelope signed by the machine key, type hsulab.host-keys/1.
+  bytes signed_document = 2;
+}
+
+message Goodbye {
+  // shutdown | replaced | policy_error | removed
+  string reason = 1;
+}
+
+// StreamHeader opens every data stream toward the target machine.
+message StreamHeader {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_HTTP_ROUTE = 1;
+    KIND_FORWARD = 2;
+    KIND_SSH = 3;
+    KIND_UDP = 4;
+  }
+  Kind kind = 1;
+  // HTTP_ROUTE only.
+  string route_id = 2;
+  // FORWARD, SSH, UDP.
+  string service = 3;
+  // FORWARD and UDP: target port on the machine loopback.
+  uint32 port = 4;
+  Requester requester = 5;
+  // Grant that authorizes the stream; empty for the owner's own requests.
+  string grant_id = 6;
+  // Client to relay only: the machine the client asks for. The relay ignores requester from
+  // clients and sets it from the authenticated session. Never sent to a target.
+  string target_machine_id = 7;
+}
+
+message Requester {
+  string user_id = 1;
+  string device_key_id = 2;
+}
+
+// AccessView lists the machines and services the owner of this machine can reach. The relay
+// pushes a complete view whenever it changes (grants, services, renames, keys).
+message AccessView {
+  uint64 version = 1;
+  repeated AccessEntry entries = 2;
+}
+
+message AccessEntry {
+  string machine_id = 1;
+  string machine_name = 2;
+  // Target machine X25519 static key, verified by the client against the target's genesis noiseKeyId.
+  bytes noise_key = 3;
+  bytes genesis_policy = 4;
+  // "owner" | "admin" | a grant ID.
+  string grant_id = 5;
+  repeated AccessService services = 6;
+  // True when the owner may open any port (owner any-port, or admin allowed by policy).
+  bool any_port = 7;
+  repeated string ssh_accounts = 8;
+  bool ssh = 9;
+}
+
+message AccessService {
+  string name = 1;
+  string protocol = 2;
+  uint32 port = 3;
+  // false when this person turned the mount off for this service (D10). Absent means true.
+  optional bool enabled = 4;
+}
+
+// LocalAccounts is the ledger of accounts hsulabd created in shared-server mode. Each report is the
+// complete list; accounts missing from it are retired on the server.
+message LocalAccounts {
+  repeated LocalAccount accounts = 1;
+}
+
+message LocalAccount {
+  string username = 1;
+  // The directory user the account was created for.
+  string for_user_id = 2;
+  google.protobuf.Timestamp created_at = 3;
+  // Unset when the daemon could not measure the home directory.
+  optional uint64 home_bytes = 4;
+  repeated string groups = 5;
+}
+
+// AccountRemovalOut carries a signed hsulab.account-removal/1 envelope (JCS JSON bytes) in document. The
+// daemon verifies it against its pinned signers and its single-use removalId set before it removes anything.
+message AccountRemovalOut {
+  bytes document = 1;
+}
+// AccountRemovalResult reports the outcome of one removal. code is a stable code (pkg/policy/errors.go),
+// empty on success.
+message AccountRemovalResult {
+  string removal_id = 1;
+  bool ok = 2;
+  string code = 3;
+}
+// AccountCreateConfirm asks the daemon to create one shared-server account for a confirmed person. The
+// daemon creates it only while now < expires_at, and re-checks its signed policy and reduction overlay.
+message AccountCreateConfirm {
+  string confirmation_id = 1;
+  string user_id = 2;
+  string grant_id = 3;
+  string account = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+// AccountCreateResult reports the outcome of one AccountCreateConfirm. code is stable, empty on success.
+message AccountCreateResult {
+  string confirmation_id = 1;
+  bool ok = 2;
+  string code = 3;
+}
+// PortalKeyPin carries a signed hsulab.portal-key-pin/1 envelope in document. The daemon verifies it
+// against its pinned signers and then trusts the listed Portal stream keys.
+message PortalKeyPin {
+  bytes document = 1;
+}
+
+// MachineSettings carries the settings connect-api holds for a machine.
+message MachineSettings {
+  bool auto_update = 1;
+}

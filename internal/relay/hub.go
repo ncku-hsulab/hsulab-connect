@@ -1,0 +1,422 @@
+package relay
+
+import (
+	"encoding/hex"
+	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/pkg/transport"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+)
+
+// Goodbye reasons. They are stable codes sent to clients and counted in metrics.
+const (
+	goodbyeUnknownKey   = "unknown_key"
+	goodbyeRevoked      = "revoked"
+	goodbyeRemoved      = "removed"
+	goodbyeUserDisabled = "user_disabled"
+	goodbyeReplaced     = "replaced"
+	goodbyeShutdown     = "shutdown"
+	goodbyeProtoVersion = "proto_version"
+	goodbyeHelloInvalid = "hello_invalid"
+	goodbyeMachineMatch = "machine_mismatch"
+)
+
+// writeTimeout bounds one control frame write. A peer that stops reading is closed.
+const writeTimeout = 10 * time.Second
+
+// errStreamLimit is returned when a target machine already has MaxStreamsPerMachine streams.
+var errStreamLimit = errors.New("relay: stream limit reached for machine")
+
+// clientKind separates daemons (machine key) from CLIs (device key).
+type clientKind int
+
+const (
+	clientDaemon clientKind = iota + 1
+	clientCLI
+)
+
+// carrier is one transport session from a client, with its control stream.
+type carrier struct {
+	sess   transport.Session
+	kind   transport.Kind
+	keyID  string
+	client clientKind
+	// remote is the peer address the listener recorded (zero when unknown).
+	remote netip.AddrPort
+
+	// Set after a successful Hello.
+	hello     *controlv1.Hello
+	machineID string
+	userID    string
+
+	ctrl    transport.Stream
+	writeMu sync.Mutex
+	// lastRecv is the UnixNano time of the last inbound frame, read by the watchdog.
+	lastRecv atomic.Int64
+
+	// draining is set on the control carrier that was replaced by a migration. Guarded by hub.mu.
+	draining bool
+	// bye is set once Goodbye was sent. The session then closes after goodbyeLinger, so that the
+	// peer can read the reason before the transport is torn down.
+	bye atomic.Bool
+
+	closeOnce sync.Once
+}
+
+// newCarrier wraps an accepted session.
+func newCarrier(sess transport.Session) *carrier {
+	c := &carrier{sess: sess, kind: sess.Kind(), keyID: sess.PeerKeyID(), remote: sess.RemoteAddr()}
+	c.lastRecv.Store(time.Now().UnixNano())
+	return c
+}
+
+// send writes one control frame. A write that blocks longer than writeTimeout closes the carrier.
+func (c *carrier) send(env *controlv1.Envelope) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.ctrl == nil {
+		return errors.New("relay: carrier has no control stream")
+	}
+	t := time.AfterFunc(writeTimeout, func() { c.close() })
+	defer t.Stop()
+	return writeFrame(c.ctrl, env)
+}
+
+// touch records that a frame arrived. It never waits for writers.
+func (c *carrier) touch() {
+	c.lastRecv.Store(time.Now().UnixNano())
+}
+
+// idleSince returns the time of the last inbound frame.
+func (c *carrier) idleSince() time.Time {
+	return time.Unix(0, c.lastRecv.Load())
+}
+
+// close ends the session and all its streams. It is safe to call more than once.
+func (c *carrier) close() {
+	c.closeOnce.Do(func() { _ = c.sess.Close() })
+}
+
+// machineSession is the single logical path of one machine (PROTOCOL.md section 8.3). Carriers
+// that share pathID are additional carriers. The active carrier owns the control stream.
+type machineSession struct {
+	id            string
+	pathID        string
+	active        *carrier
+	carriers      map[*carrier]struct{}
+	online        bool
+	transport     transport.Kind
+	ackedRev      uint64
+	inventoryHash string
+	commands      []pendingCommand
+}
+
+// pendingCommand is a command waiting for CommandResult.
+type pendingCommand struct {
+	id      string
+	kind    controlv1.CommandKind
+	version string
+}
+
+// hub holds the live state: machine paths, carriers and data pipes.
+type hub struct {
+	r *Relay
+
+	mu               sync.Mutex
+	machines         map[string]*machineSession
+	carriers         map[*carrier]struct{}
+	pipes            map[*pipe]struct{}
+	streamsByMachine map[string]int
+}
+
+func newHub(r *Relay) *hub {
+	return &hub{
+		r:                r,
+		machines:         make(map[string]*machineSession),
+		carriers:         make(map[*carrier]struct{}),
+		pipes:            make(map[*pipe]struct{}),
+		streamsByMachine: make(map[string]int),
+	}
+}
+
+// attachResult tells the caller which side effects to perform after the hub lock is released.
+type attachResult struct {
+	goodbye    string
+	activated  bool
+	superseded []*carrier
+	prevCtrl   *carrier
+}
+
+// attach admits a carrier after its Hello. It checks the identity of the key, then applies the
+// path rules: a new path activates, the same path with resume migrates control, the same path
+// without resume is an additional carrier, and a different path replaces the old session.
+func (h *hub) attach(c *carrier, hello *controlv1.Hello) attachResult {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c.client == clientCLI {
+		userID, reason, ok := h.r.dir.identifyDevice(c.keyID)
+		if !ok {
+			h.r.penalizeUnknownKey(c)
+			return attachResult{goodbye: goodbyeUnknownKey}
+		}
+		if reason != "" {
+			return attachResult{goodbye: reason}
+		}
+		c.userID = userID
+		h.carriers[c] = struct{}{}
+		return attachResult{}
+	}
+	id, ok := h.r.dir.identifyMachine(c.keyID)
+	if !ok {
+		h.r.penalizeUnknownKey(c)
+		return attachResult{goodbye: goodbyeUnknownKey}
+	}
+	if hello.GetMachineId() != id.id {
+		return attachResult{goodbye: goodbyeMachineMatch}
+	}
+	switch {
+	case id.removed:
+		return attachResult{goodbye: goodbyeRemoved}
+	case id.revoked:
+		return attachResult{goodbye: goodbyeRevoked}
+	}
+	c.machineID = id.id
+	c.userID = id.owner
+	h.carriers[c] = struct{}{}
+	ms := h.machineLocked(id.id)
+	ms.carriers[c] = struct{}{}
+	pathID := hex.EncodeToString(hello.GetPathId())
+
+	var res attachResult
+	switch {
+	case ms.active == nil:
+		ms.pathID = pathID
+		h.activateLocked(ms, c, &res)
+		h.r.audit("session.open", id.id, transportName(c.kind))
+	case ms.pathID == pathID && hello.GetResume():
+		old := ms.active
+		old.draining = true
+		res.prevCtrl = old
+		h.activateLocked(ms, c, &res)
+		h.r.metrics.migrations.Add(1)
+	case ms.pathID == pathID:
+		// Additional carrier of the same path. Its control stream stays idle until it resumes.
+	default:
+		for other := range ms.carriers {
+			if other != c {
+				res.superseded = append(res.superseded, other)
+			}
+		}
+		ms.pathID = pathID
+		for _, other := range res.superseded {
+			delete(ms.carriers, other)
+		}
+		h.activateLocked(ms, c, &res)
+		res.goodbye = ""
+		h.r.metrics.replacements.Add(1)
+		h.r.audit("session.replaced", id.id, transportName(c.kind))
+	}
+	return res
+}
+
+// activateLocked makes c the active carrier and updates the presence state.
+func (h *hub) activateLocked(ms *machineSession, c *carrier, res *attachResult) {
+	ms.active = c
+	res.activated = true
+	h.setPresenceLocked(ms, true, c.kind, c.hello.GetAddrs())
+}
+
+// setPresenceLocked records a presence transition and queues it for connect-api.
+func (h *hub) setPresenceLocked(ms *machineSession, online bool, kind transport.Kind, addrs []string) {
+	if ms.online == online && ms.transport == kind {
+		return
+	}
+	ms.online = online
+	ms.transport = kind
+	h.r.uplink.presence(ms.id, online, string(kind), addrs, time.Now())
+}
+
+// detach removes a carrier after its session ended. If it was active, another carrier of the
+// same path takes over, or the machine goes offline.
+func (h *hub) detach(c *carrier) {
+	h.mu.Lock()
+	delete(h.carriers, c)
+	if c.client == clientDaemon {
+		if ms, ok := h.machines[c.machineID]; ok {
+			delete(ms.carriers, c)
+			if ms.active == c {
+				ms.active = nil
+				for other := range ms.carriers {
+					if !other.draining && (ms.active == nil || other.kind == transport.KindQUIC) {
+						ms.active = other
+					}
+				}
+				if ms.active != nil {
+					h.setPresenceLocked(ms, true, ms.active.kind, ms.active.hello.GetAddrs())
+				} else {
+					h.setPresenceLocked(ms, false, ms.transport, nil)
+					h.r.audit("session.close", ms.id, string(c.kind))
+					ms.pathID = ""
+				}
+			}
+			if len(ms.carriers) == 0 && ms.active == nil {
+				ms.pathID = ""
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.cutPipes(func(p *pipe) bool { return p.clientCarrier == c }, "carrier_closed")
+}
+
+// activeCarrier returns the carrier that owns the control stream of a machine, or nil.
+func (h *hub) activeCarrier(machineID string) *carrier {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ms, ok := h.machines[machineID]; ok {
+		return ms.active
+	}
+	return nil
+}
+
+// streamCarriers returns the carriers that may open a data stream toward a machine, the active
+// one first.
+func (h *hub) streamCarriers(machineID string) []*carrier {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ms, ok := h.machines[machineID]
+	if !ok || ms.active == nil {
+		return nil
+	}
+	out := []*carrier{ms.active}
+	for other := range ms.carriers {
+		if other != ms.active && !other.draining {
+			out = append(out, other)
+		}
+	}
+	return out
+}
+
+// isOnline reports whether a machine has an active control stream.
+func (h *hub) isOnline(machineID string) bool {
+	return h.activeCarrier(machineID) != nil
+}
+
+// machineLocked returns the machine session, creating it on first use.
+func (h *hub) machineLocked(id string) *machineSession {
+	ms, ok := h.machines[id]
+	if !ok {
+		ms = &machineSession{id: id, carriers: make(map[*carrier]struct{})}
+		h.machines[id] = ms
+	}
+	return ms
+}
+
+// reservePipe counts a data stream toward its target machine and enforces the ceiling.
+func (h *hub) reservePipe(p *pipe) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.streamsByMachine[p.machineID] >= h.r.cfg.MaxStreamsPerMachine {
+		return errStreamLimit
+	}
+	h.streamsByMachine[p.machineID]++
+	h.pipes[p] = struct{}{}
+	return nil
+}
+
+// releasePipe removes a finished data stream.
+func (h *hub) releasePipe(p *pipe) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.pipes[p]; !ok {
+		return
+	}
+	delete(h.pipes, p)
+	h.streamsByMachine[p.machineID]--
+	if h.streamsByMachine[p.machineID] <= 0 {
+		delete(h.streamsByMachine, p.machineID)
+	}
+}
+
+// cutPipes closes every pipe that matches. Matches are collected under the lock and cut outside it.
+func (h *hub) cutPipes(match func(*pipe) bool, reason string) {
+	h.mu.Lock()
+	var victims []*pipe
+	for p := range h.pipes {
+		if match(p) {
+			victims = append(victims, p)
+		}
+	}
+	h.mu.Unlock()
+	for _, p := range victims {
+		p.cut(reason)
+	}
+	if len(victims) > 0 {
+		h.r.metrics.cut.Add(uint64(len(victims)))
+	}
+}
+
+// dropCarriers closes every carrier that matches, sending Goodbye first.
+func (h *hub) dropCarriers(match func(*carrier) bool, reason string) {
+	h.mu.Lock()
+	var victims []*carrier
+	for c := range h.carriers {
+		if match(c) {
+			victims = append(victims, c)
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range victims {
+		h.r.goodbye(c, reason)
+	}
+}
+
+// streamCounts returns the open data streams per machine and in total.
+func (h *hub) streamCounts() (map[string]int, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	per := make(map[string]int, len(h.streamsByMachine))
+	total := 0
+	for id, n := range h.streamsByMachine {
+		per[id] = n
+		total += n
+	}
+	return per, total
+}
+
+// carrierCounts returns the number of carriers per client kind.
+func (h *hub) carrierCounts() (daemons, clis, online int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.carriers {
+		if c.client == clientDaemon {
+			daemons++
+		} else {
+			clis++
+		}
+	}
+	for _, ms := range h.machines {
+		if ms.active != nil {
+			online++
+		}
+	}
+	return daemons, clis, online
+}
+
+func transportName(k transport.Kind) string { return string(k) }
+
+// onlineMachines returns the IDs of the machines that have an active control stream.
+func (h *hub) onlineMachines() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for id, ms := range h.machines {
+		if ms.active != nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}

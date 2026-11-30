@@ -1,0 +1,94 @@
+// Package notifybridge queues Portal notification events (P3) in a durable outbox and sends them
+// in batches. Event IDs are idempotent: Portal dedupes them for 24 h, so a retry after a lost
+// response never produces a second notification.
+package notifybridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+)
+
+// Topic names accepted by Portal (PROTOCOL.md section 6, P3).
+const (
+	TopicAccessRequest = "connect.access_request"
+	TopicAccessDecided = "connect.access_decided"
+	TopicAccessExpired = "connect.access_expiring"
+	TopicGrantEnded    = "connect.grant_ended"
+	TopicGrantAdded    = "connect.grant_added"
+	// TopicChainCreated announces a new chain root (PROTOCOL.md 12.1, 2026-11-30). Portal is adding the topic.
+	TopicChainCreated = "connect.chain_created"
+)
+
+// Action is an action button attached to a push notification (D4).
+type Action struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	Token  string `json:"token"`
+}
+
+// Event is one notification for one recipient. Portal re-checks that the recipient is ACTIVE.
+type Event struct {
+	ID        string         `json:"id"`
+	Topic     string         `json:"topic"`
+	Recipient string         `json:"recipient"`
+	Data      map[string]any `json:"data"`
+	Actions   []Action       `json:"actions,omitempty"`
+}
+
+// Enqueue stores an event. Re-enqueueing the same ID is a no-op.
+func Enqueue(ctx context.Context, q *db.Queries, ev Event) error {
+	if ev.ID == "" || len(ev.ID) > 200 {
+		return errors.New("notifybridge: event ID must be 1..200 characters")
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("notifybridge: encode event: %w", err)
+	}
+	return q.InsertBridgeOutbox(ctx, db.InsertBridgeOutboxParams{
+		ID: ev.ID, Channel: "notify", Payload: raw,
+	})
+}
+
+// EnqueueMachineEvent stores a P5 machine event with a fresh ID.
+func EnqueueMachineEvent(ctx context.Context, q *db.Queries, machineID uuid.UUID, payload map[string]any, _ time.Time) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("notifybridge: encode machine event: %w", err)
+	}
+	return q.InsertBridgeOutbox(ctx, db.InsertBridgeOutboxParams{
+		ID:        "machine:" + uuid.NewString(),
+		Channel:   "machine_event",
+		MachineID: uuid.NullUUID{UUID: machineID, Valid: true},
+		Payload:   raw,
+	})
+}
+
+// MachineName returns the machine's current name for a notification, or "" when it cannot be read
+// (for example a removed machine). Portal treats machineName as optional, so the member is omitted.
+func MachineName(ctx context.Context, q *db.Queries, id uuid.UUID) string {
+	m, err := q.GetMachine(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return m.Name
+}
+
+// Backoff returns the delay before retry number attempts (1-based): 5 s doubling, capped at 1 h.
+func Backoff(attempts int32) time.Duration {
+	d := 5 * time.Second
+	for i := int32(1); i < attempts && d < time.Hour; i++ {
+		d *= 2
+	}
+	if d > time.Hour {
+		d = time.Hour
+	}
+	return d
+}

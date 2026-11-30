@@ -1,0 +1,674 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"slices"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+)
+
+// RequestTTL is how long a pending request waits for an answer (24 h).
+const RequestTTL = 24 * time.Hour
+
+// DefaultRequestDuration is used when the requester does not choose (4 h).
+const DefaultRequestDuration = 4 * time.Hour
+
+// statusCancelled matches the stored enum value (the database CHECK).
+const statusCancelled = "CANCELLED" //nolint:misspell // stored enum value
+
+// Bounds of durationSec in seconds: at least a minute, at most 366 days (Portal's notification range).
+const (
+	minDurationSec = 60
+	maxDurationSec = 366 * 24 * 60 * 60
+)
+
+var accountRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+func requestJSON(r db.MachineAccessRequest) map[string]any {
+	out := map[string]any{
+		"id":              r.ID.String(),
+		"machineId":       r.MachineID.String(),
+		"requesterUserId": r.RequesterUserID.String(),
+		"deviceKeyId":     r.DeviceKeyID.String(),
+		"permissions":     stringsOrEmpty(r.Permissions),
+		"sshAccounts":     stringsOrEmpty(r.SshAccounts),
+		"reason":          r.Reason,
+		"status":          r.Status,
+		"expiresAt":       r.ExpiresAt.Time,
+		"createdAt":       r.CreatedAt.Time,
+		"durationSec":     nil,
+		"decidedAt":       timeOrNil(r.DecidedAt),
+		"grantId":         nil,
+	}
+	if r.DurationSec.Valid {
+		out["durationSec"] = r.DurationSec.Int32
+	}
+	if r.GrantID.Valid {
+		out["grantId"] = r.GrantID.UUID.String()
+	}
+	return out
+}
+
+func validPermissions(perms []string) bool {
+	if len(perms) == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range perms {
+		if !slices.Contains(allPerms, p) || seen[p] {
+			return false
+		}
+		seen[p] = true
+	}
+	return true
+}
+
+// createRequest handles POST /requests. The request is bound to one of the caller's device keys.
+func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p principal) {
+	var body struct {
+		MachineID   string          `json:"machineId"`
+		Permissions []string        `json:"permissions"`
+		SSHAccounts []string        `json:"sshAccounts"`
+		DurationSec json.RawMessage `json:"durationSec"`
+		Reason      string          `json:"reason"`
+		DeviceKeyID string          `json:"deviceKeyId"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	machineID, err := uuid.Parse(body.MachineID)
+	if err != nil {
+		s.fail(w, unprocessable("machine_id", "machineId must be a UUID"))
+		return
+	}
+	if err := s.rateLimited("request:"+p.UserID.String(), 10, time.Hour); err != nil {
+		s.fail(w, err)
+		return
+	}
+	a, err := s.loadAccess(r.Context(), p, machineID, false)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if a.owner {
+		s.fail(w, unprocessable("owner_has_access", "the owner does not need to request access"))
+		return
+	}
+	if !validPermissions(body.Permissions) {
+		s.fail(w, unprocessable("permissions", "permissions must be a non-empty set of VIEW, FORWARD, SSH"))
+		return
+	}
+	allHeld := true
+	for _, perm := range body.Permissions {
+		if !a.hasPerm(perm) {
+			allHeld = false
+		}
+	}
+	if allHeld {
+		s.fail(w, conflict("already_granted", "the permissions are already granted"))
+		return
+	}
+	for _, acc := range body.SSHAccounts {
+		if !accountRe.MatchString(acc) {
+			s.fail(w, unprocessable("ssh_account", "invalid account name"))
+			return
+		}
+	}
+	duration, err := parseDuration(body.DurationSec)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	n := utf8.RuneCountInString(body.Reason)
+	if n < 1 || n > 280 {
+		s.fail(w, unprocessable("reason", "reason must be 1..280 characters"))
+		return
+	}
+	deviceKeyID, err := uuid.Parse(body.DeviceKeyID)
+	if err != nil {
+		s.fail(w, unprocessable("device_key_unknown", "deviceKeyId must be a UUID"))
+		return
+	}
+	ctx := r.Context()
+	var out db.MachineAccessRequest
+	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		key, err := q.GetDeviceKey(ctx, deviceKeyID)
+		if err != nil || key.UserID != p.UserID || key.RevokedAt.Valid {
+			if err != nil && !noRows(err) {
+				return internalErr(err)
+			}
+			return unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
+		}
+		pending, err := q.ListOutgoingAccessRequests(ctx, db.ListOutgoingAccessRequestsParams{RequesterUserID: p.UserID, MaxRows: 200})
+		if err != nil {
+			return internalErr(err)
+		}
+		for _, pr := range pending {
+			if pr.MachineID == machineID && pr.Status == "PENDING" {
+				return conflict("request_pending", "a request for this machine is already pending")
+			}
+		}
+		now := s.now()
+		req, err := q.InsertAccessRequest(ctx, db.InsertAccessRequestParams{
+			MachineID:       machineID,
+			RequesterUserID: p.UserID,
+			DeviceKeyID:     deviceKeyID,
+			Permissions:     body.Permissions,
+			SshAccounts:     nilToEmpty(body.SSHAccounts),
+			DurationSec:     duration,
+			Reason:          body.Reason,
+			ExpiresAt:       pgtype.Timestamptz{Time: now.Add(RequestTTL), Valid: true},
+		})
+		if err != nil {
+			return internalErr(err)
+		}
+		out = req
+		if err := s.audit(ctx, q, p.UserID, &machineID, "request.created", req.ID.String(), map[string]any{"permissions": body.Permissions}); err != nil {
+			return err
+		}
+		return s.notifyApprovers(ctx, q, a.machine, req, p.UserID)
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.requestOut(r, out))
+}
+
+func nilToEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// parseDuration reads durationSec: absent means the default, null means permanent.
+func parseDuration(raw json.RawMessage) (pgtype.Int4, error) {
+	if len(raw) == 0 {
+		return pgtype.Int4{Int32: int32(DefaultRequestDuration / time.Second), Valid: true}, nil
+	}
+	if string(raw) == "null" {
+		return pgtype.Int4{}, nil
+	}
+	var v int
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return pgtype.Int4{}, unprocessable("duration", "durationSec must be a number or null")
+	}
+	// Portal shows durations from 60 s to 366 days; longer or shorter values would be dropped there.
+	if v < minDurationSec || v > maxDurationSec {
+		return pgtype.Int4{}, unprocessable("duration", "durationSec must be 60 to 31622400 or null")
+	}
+	return pgtype.Int4{Int32: int32(v), Valid: true}, nil
+}
+
+// approverUserIDs returns who is notified about a request: the owner, and for lab machines the
+// users of the currently pinned signer keys.
+func (s *Server) approverUserIDs(ctx context.Context, q *db.Queries, m db.Machine) ([]uuid.UUID, error) {
+	out := []uuid.UUID{m.OwnerUserID}
+	if m.Kind != kindLab {
+		return out, nil
+	}
+	grants, err := q.ListGrantsForMachine(ctx, m.ID)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	st, _, err := s.currentState(ctx, q, m, grants)
+	if err != nil {
+		return nil, err
+	}
+	// Pinned signers are user chains, so the approvers are the users named by the signer set.
+	for _, sg := range st.Signers {
+		u, err := uuid.Parse(sg.UserID)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		if !slices.Contains(out, u) {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+// notifyApprovers queues one event per approver, each with its own deny action token (D4).
+func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machine, req db.MachineAccessRequest, requester uuid.UUID) error {
+	recipients, err := s.approverUserIDs(ctx, q, m)
+	if err != nil {
+		return err
+	}
+	for _, rc := range recipients {
+		if rc == requester {
+			continue
+		}
+		token, jti, err := s.issueActionToken(req.ID, rc, req.ExpiresAt.Time)
+		if err != nil {
+			return internalErr(err)
+		}
+		if err := q.InsertActionToken(ctx, db.InsertActionTokenParams{
+			Jti: jti, RequestID: req.ID, RecipientUserID: rc, Action: "deny", ExpiresAt: req.ExpiresAt,
+		}); err != nil {
+			return internalErr(err)
+		}
+		if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
+			ID:        notifybridge.TopicAccessRequest + ":" + req.ID.String() + ":" + rc.String(),
+			Topic:     notifybridge.TopicAccessRequest,
+			Recipient: rc.String(),
+			Data: map[string]any{
+				"requestId": req.ID.String(), "machineId": m.ID.String(), "machineName": m.Name,
+				"requesterUserId": requester.String(), "permissions": req.Permissions,
+				"durationSec": durationValue(req), "reason": req.Reason, "expiresAt": req.ExpiresAt.Time,
+			},
+			Actions: []notifybridge.Action{{
+				ID: "deny", Method: "POST", URL: s.cfg.PublicAPIBase + "/requests/" + req.ID.String() + "/deny", Token: token,
+			}},
+		}); err != nil {
+			return internalErr(err)
+		}
+	}
+	return nil
+}
+
+func durationValue(req db.MachineAccessRequest) any {
+	if !req.DurationSec.Valid {
+		return nil
+	}
+	return req.DurationSec.Int32
+}
+
+// listRequests handles GET /requests?role=incoming|outgoing.
+func (s *Server) listRequests(w http.ResponseWriter, r *http.Request, p principal) {
+	q := s.st.Queries()
+	ctx := r.Context()
+	role := r.URL.Query().Get("role")
+	var items []map[string]any
+	switch role {
+	case "outgoing":
+		rows, err := q.ListOutgoingAccessRequests(ctx, db.ListOutgoingAccessRequestsParams{RequesterUserID: p.UserID, MaxRows: 200})
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
+		items = s.requestItems(r, rows)
+	case "incoming":
+		rows, err := q.ListIncomingAccessRequests(ctx, db.ListIncomingAccessRequestsParams{UserID: p.UserID, IsAdmin: p.Admin, MaxRows: 200})
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
+		items = s.requestItems(r, rows)
+	default:
+		s.fail(w, badRequest("role", "role must be incoming or outgoing"))
+		return
+	}
+	if items == nil {
+		items = []map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) requestItems(r *http.Request, rows []db.MachineAccessRequest) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, s.requestOut(r, row))
+	}
+	return out
+}
+
+// requestOut is the wire shape of an AccessRequest: requestJSON plus requesterDevice, the key ID and
+// label of the device the request names. The approver binds the grant to that key.
+func (s *Server) requestOut(r *http.Request, row db.MachineAccessRequest) map[string]any {
+	out := requestJSON(row)
+	out["requesterDevice"] = nil
+	if key, err := s.st.Queries().GetDeviceKey(r.Context(), row.DeviceKeyID); err == nil {
+		out["requesterDevice"] = map[string]any{"keyId": policy.KeyIDFor(key.PublicKey), "label": key.Label}
+	}
+	return out
+}
+
+// loadRequestForDecision reads a request and the machine, and decides whether the caller may approve.
+func (s *Server) loadRequestForDecision(q *db.Queries, r *http.Request, id uuid.UUID) (db.MachineAccessRequest, db.Machine, error) {
+	req, err := q.GetAccessRequest(r.Context(), id)
+	if err != nil {
+		if noRows(err) {
+			return db.MachineAccessRequest{}, db.Machine{}, notFound()
+		}
+		return db.MachineAccessRequest{}, db.Machine{}, internalErr(err)
+	}
+	m, err := q.GetMachine(r.Context(), req.MachineID)
+	if err != nil {
+		return db.MachineAccessRequest{}, db.Machine{}, internalErr(err)
+	}
+	return req, m, nil
+}
+
+// approveRequest handles POST /requests/{id}/approve. The body is a signed policy version that adds
+// exactly the grant the request describes (or a shorter duration). Verification is the same as for
+// a policy upload; the request is then decided in the same transaction.
+func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p principal) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	raw, err := readRaw(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var body struct {
+		Policy json.RawMessage `json:"policy"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || len(body.Policy) == 0 {
+		s.fail(w, badRequest("body_json", "policy is required"))
+		return
+	}
+	env, err := policy.DecodeEnvelope(body.Policy)
+	if err != nil {
+		s.fail(w, unprocessable("document_invalid", err.Error()))
+		return
+	}
+	ctx := r.Context()
+	var out db.MachineAccessRequest
+	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		req, m, err := s.loadRequestForDecision(q, r, id)
+		if err != nil {
+			return err
+		}
+		if m.OwnerUserID != p.UserID && (!p.Admin || m.Kind != kindLab) {
+			return forbidden("not_a_signer")
+		}
+		if req.Status != "PENDING" {
+			return conflict("request_not_pending", "the request was already decided")
+		}
+		now := s.now()
+		if !req.ExpiresAt.Time.After(now) {
+			return conflict("request_expired", "the request expired")
+		}
+		key, err := q.GetDeviceKey(ctx, req.DeviceKeyID)
+		if err != nil {
+			return internalErr(err)
+		}
+		grants, err := q.ListGrantsForMachine(ctx, m.ID)
+		if err != nil {
+			return internalErr(err)
+		}
+		before := map[string]bool{}
+		for _, g := range grants {
+			before[g.ID.String()] = true
+		}
+		var doc policy.MachinePolicy
+		payload, err := policy.DecodeBase64URL(env.Payload)
+		if err != nil {
+			return unprocessable("payload_encoding", "payload is not base64url")
+		}
+		if err := json.Unmarshal(payload, &doc); err != nil {
+			return unprocessable("document_invalid", "payload is not a machine policy")
+		}
+		gid, err := matchRequestGrant(doc, req, policy.KeyIDFor(key.PublicKey), before, now)
+		if err != nil {
+			return err
+		}
+		if _, err := s.acceptPolicy(ctx, q, p.UserID, m.ID, env, map[string]uuid.UUID{gid.String(): req.ID}); err != nil {
+			return err
+		}
+		decided, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
+			ID: req.ID, Status: "APPROVED", DecidedByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
+			GrantID: uuid.NullUUID{UUID: gid, Valid: true},
+		})
+		if err != nil {
+			if noRows(err) {
+				return conflict("request_not_pending", "the request was already decided")
+			}
+			return internalErr(err)
+		}
+		out = decided
+		if err := s.audit(ctx, q, p.UserID, &m.ID, "request.approved", req.ID.String(), map[string]any{"grantId": gid.String()}); err != nil {
+			return err
+		}
+		until, err := grantUntil(ctx, q, gid)
+		if err != nil {
+			return internalErr(err)
+		}
+		return s.notifyDecided(ctx, q, req, "APPROVED", uuid.NullUUID{UUID: p.UserID, Valid: true}, until)
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.requestOut(r, out))
+}
+
+// matchRequestGrant finds the single new grant in doc that answers the request. It must name the
+// requester and the request's device key, carry exactly the requested permissions, use only
+// requested accounts, and expire no later than the requested duration allows.
+func matchRequestGrant(doc policy.MachinePolicy, req db.MachineAccessRequest, keyID string, before map[string]bool, now time.Time) (uuid.UUID, error) {
+	for _, g := range doc.Grants {
+		if before[g.ID] {
+			continue
+		}
+		if g.Grantee.Type != "user" || g.Grantee.ID != req.RequesterUserID.String() || g.DeviceKey != keyID {
+			continue
+		}
+		if !sameSet(g.Permissions, req.Permissions) {
+			return uuid.Nil, unprocessable("grant_mismatch", "permissions differ from the request")
+		}
+		for _, acc := range g.SSHAccounts {
+			if !slices.Contains(req.SshAccounts, acc) {
+				return uuid.Nil, unprocessable("grant_mismatch", "sshAccounts exceed the request")
+			}
+		}
+		if req.DurationSec.Valid {
+			if g.ExpiresAt == nil {
+				return uuid.Nil, unprocessable("grant_mismatch", "a timed request needs an expiry")
+			}
+			limit := now.Add(time.Duration(req.DurationSec.Int32) * time.Second)
+			if !g.ExpiresAt.After(now) || g.ExpiresAt.After(limit) {
+				return uuid.Nil, unprocessable("grant_mismatch", "expiry is outside the requested duration")
+			}
+		}
+		id, err := uuid.Parse(g.ID)
+		if err != nil {
+			return uuid.Nil, unprocessable("document_invalid", "grant id")
+		}
+		return id, nil
+	}
+	return uuid.Nil, unprocessable("grant_missing", "the policy adds no grant for this request")
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			return false
+		}
+	}
+	return true
+}
+
+// notifyDecided tells the requester how the request ended. decider is the approver or denier; until
+// is the end of an approved grant (both are optional members of access_decided).
+func (s *Server) notifyDecided(ctx context.Context, q *db.Queries, req db.MachineAccessRequest, status string, decider uuid.NullUUID, until pgtype.Timestamptz) error {
+	data := map[string]any{"requestId": req.ID.String(), "machineId": req.MachineID.String(), "status": status, "until": nil}
+	if name := notifybridge.MachineName(ctx, q, req.MachineID); name != "" {
+		data["machineName"] = name
+	}
+	if decider.Valid {
+		data["deciderUserId"] = decider.UUID.String()
+	}
+	if until.Valid {
+		data["until"] = until.Time.UTC().Format(time.RFC3339)
+	}
+	return notifybridge.Enqueue(ctx, q, notifybridge.Event{
+		ID:        notifybridge.TopicAccessDecided + ":" + req.ID.String() + ":" + status,
+		Topic:     notifybridge.TopicAccessDecided,
+		Recipient: req.RequesterUserID.String(),
+		Data:      data,
+	})
+}
+
+// grantUntil returns the expiry of an approved grant, or a null timestamp when it never expires.
+func grantUntil(ctx context.Context, q *db.Queries, gid uuid.UUID) (pgtype.Timestamptz, error) {
+	g, err := q.GetGrant(ctx, gid)
+	if err != nil {
+		return pgtype.Timestamptz{}, err
+	}
+	return g.ExpiresAt, nil
+}
+
+// denyRequest handles POST /requests/{id}/deny. It accepts either the bearer token of an approver,
+// or a one-time action token from a push notification in the body (D4).
+func (s *Server) denyRequest(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if r.Header.Get("Authorization") != "" {
+		p, err := s.authenticate(r)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		s.decideDeny(w, r, id, &p, "", uuid.Nil)
+		return
+	}
+	var body struct {
+		ActionToken string `json:"actionToken"`
+	}
+	raw, err := readRaw(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || body.ActionToken == "" {
+		s.fail(w, unauthorized("token_missing", "Bearer token or actionToken required"))
+		return
+	}
+	claims, err := s.parseActionToken(body.ActionToken, s.now())
+	if err != nil {
+		s.fail(w, unauthorized("token_invalid", "action token is invalid or expired"))
+		return
+	}
+	rid, err := uuid.Parse(claims.RequestID)
+	recipient, err2 := uuid.Parse(claims.Recipient)
+	if err != nil || err2 != nil || rid != id {
+		s.fail(w, unauthorized("token_invalid", "action token does not match this request"))
+		return
+	}
+	s.decideDeny(w, r, id, nil, claims.JTI, recipient)
+}
+
+// decideDeny applies a deny. With an action token the token is consumed in the same transaction.
+func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID, p *principal, jti string, recipient uuid.UUID) {
+	ctx := r.Context()
+	var out db.MachineAccessRequest
+	err := s.st.InTx(ctx, func(q *db.Queries) error {
+		var actor uuid.UUID
+		if p != nil {
+			actor = p.UserID
+		} else {
+			du, err := q.GetDirectoryUser(ctx, recipient)
+			if err != nil || du.Status != statusActive {
+				return unauthorized("token_invalid", "recipient is not active")
+			}
+			actor = recipient
+		}
+		req, m, err := s.loadRequestForDecision(q, r, id)
+		if err != nil {
+			return err
+		}
+		if p != nil && m.OwnerUserID != actor && (!p.Admin || m.Kind != kindLab) {
+			return forbidden("not_a_signer")
+		}
+		if req.Status != "PENDING" {
+			return conflict("request_not_pending", "the request was already decided")
+		}
+		if !req.ExpiresAt.Time.After(s.now()) {
+			return conflict("request_expired", "the request expired")
+		}
+		if jti != "" {
+			n, err := q.ConsumeActionToken(ctx, db.ConsumeActionTokenParams{
+				Jti: jti, RequestID: id, RecipientUserID: recipient, Action: "deny",
+			})
+			if err != nil || n == 0 {
+				return unauthorized("token_used", "action token was already used or expired")
+			}
+		}
+		denied, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
+			ID: id, Status: "DENIED", DecidedByID: uuid.NullUUID{UUID: actor, Valid: true},
+		})
+		if err != nil {
+			if noRows(err) {
+				return conflict("request_not_pending", "the request was already decided")
+			}
+			return internalErr(err)
+		}
+		out = denied
+		if err := s.audit(ctx, q, actor, &m.ID, "request.denied", id.String(), nil); err != nil {
+			return err
+		}
+		return s.notifyDecided(ctx, q, req, "DENIED", uuid.NullUUID{UUID: actor, Valid: true}, pgtype.Timestamptz{})
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.requestOut(r, out))
+}
+
+// cancelRequest handles POST /requests/{id}/cancel (requester only).
+func (s *Server) cancelRequest(w http.ResponseWriter, r *http.Request, p principal) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	ctx := r.Context()
+	var out db.MachineAccessRequest
+	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		req, err := q.GetAccessRequest(ctx, id)
+		if err != nil {
+			if noRows(err) {
+				return notFound()
+			}
+			return internalErr(err)
+		}
+		if req.RequesterUserID != p.UserID {
+			return notFound()
+		}
+		if req.Status != "PENDING" {
+			return conflict("request_not_pending", "the request was already decided")
+		}
+		c, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
+			ID: id, Status: statusCancelled, DecidedByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
+		})
+		if err != nil {
+			if noRows(err) {
+				return conflict("request_not_pending", "the request was already decided")
+			}
+			return internalErr(err)
+		}
+		out = c
+		if err := s.audit(ctx, q, p.UserID, &req.MachineID, "request.cancelled", id.String(), nil); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.requestOut(r, out))
+}

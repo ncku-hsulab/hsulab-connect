@@ -1,0 +1,158 @@
+# DEV ONLY local end-to-end stack for HsuLab Connect. Not used for any deployment.
+# Run through `mise run e2e-local` (deploy/local/scripts/e2e.sh), which creates out/ first.
+#
+# Names: portal.hsulab.net is the devportal (the Portal stand-in), connect-api and connect-relay
+# are the real binaries, relay.hsulab.test is the relay's public name. Certificates come from the
+# local CA in out/pki. Machine and laptop containers trust that CA.
+name: hsulab-e2e
+
+x-connect-env: &connect-env
+  env_file: [./out/secrets.env]
+  environment:
+    CONNECT_LOG_LEVEL: info
+    CONNECT_MIGRATIONS_DIR: /migrations
+    CONNECT_DATABASE_URL: postgres://postgres:postgres-dev-only@postgres:5432/connect?sslmode=disable
+    CONNECT_LISTEN_ADDR: ":8080"
+    CONNECT_INTERNAL_LISTEN_ADDR: ":8081"
+    CONNECT_INTERNAL_TLS_CERT: /pki/connect-internal.pem
+    CONNECT_INTERNAL_TLS_KEY: /pki/connect-internal.key
+    CONNECT_INTERNAL_CLIENT_CA: /pki/ca.pem
+    CONNECT_RELAY_INTERNAL_URL: https://connect-relay:8443
+    CONNECT_RELAY_CLIENT_CERT: /pki/connect-client.pem
+    CONNECT_RELAY_CLIENT_KEY: /pki/connect-client.key
+    CONNECT_RELAY_CA: /pki/ca.pem
+    CONNECT_PORTAL_ORIGIN: https://portal.hsulab.net
+    CONNECT_TOKEN_ISSUER: https://portal.hsulab.net
+    CONNECT_AUDIENCE: https://connect.hsulab.net
+    CONNECT_PUBLIC_API_BASE: https://connect.hsulab.net/api/v1
+    CONNECT_WEBAUTHN_RP_ID: portal.hsulab.net
+    CONNECT_WEBAUTHN_ORIGINS: https://portal.hsulab.net
+    CONNECT_SSH_CA_CREATE: "true"
+    HSULAB_PORTAL_BRIDGE_TOKEN: dev-bridge-token
+    SSL_CERT_FILE: /pki/ca.pem
+  volumes: [./out/pki:/pki:ro]
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres-dev-only
+      POSTGRES_DB: connect
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d connect"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [e2e]
+
+  # The Portal stand-in (DEV ONLY). It owns the names the real Portal would have.
+  devportal:
+    build:
+      context: ../..
+      dockerfile: deploy/local/images/devportal.Dockerfile
+    image: hsulab-devportal:e2e-local
+    environment:
+      DEVPORTAL_LISTEN: ":443"
+      DEVPORTAL_STATE_DIR: /state
+      DEVPORTAL_TLS_CERT: /pki/portal.pem
+      DEVPORTAL_TLS_KEY: /pki/portal.key
+      HSULAB_PORTAL_BRIDGE_TOKEN: dev-bridge-token
+    volumes:
+      - ./out/pki:/pki:ro
+      - devportal-state:/state
+    networks:
+      e2e:
+        aliases: [portal.hsulab.net]
+
+  # connect-api runs the real `hsulab-connect api` role. Its migrations run on start.
+  connect-api:
+    <<: *connect-env
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: hsulab-connect:e2e-local
+    command: ["api"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      devportal: {condition: service_started}
+    networks:
+      e2e:
+        aliases: [connect.hsulab.test]
+
+  # connect-relay runs the real `hsulab-connect relay` role.
+  connect-relay:
+    image: hsulab-connect:e2e-local
+    pull_policy: never
+    command: ["relay"]
+    environment:
+      HSULAB_RELAY_QUIC_ADDR: ":443"
+      HSULAB_RELAY_TLS_ADDR: ":443"
+      HSULAB_RELAY_TRAEFIK_ADDR: ":8080"
+      HSULAB_RELAY_INTERNAL_ADDR: ":8443"
+      HSULAB_RELAY_METRICS_ADDR: ":9100"
+      HSULAB_RELAY_CERT_FILE: /pki/relay-public.pem
+      HSULAB_RELAY_KEY_FILE: /pki/relay-public.key
+      HSULAB_RELAY_INTERNAL_CERT_FILE: /pki/relay-internal.pem
+      HSULAB_RELAY_INTERNAL_KEY_FILE: /pki/relay-internal.key
+      HSULAB_RELAY_INTERNAL_CLIENT_CA_FILE: /pki/ca.pem
+      HSULAB_RELAY_FEED_URL: https://connect-api:8081
+      HSULAB_RELAY_FEED_CA_FILE: /pki/ca.pem
+      HSULAB_RELAY_FEED_CERT_FILE: /pki/relay-client.pem
+      HSULAB_RELAY_FEED_KEY_FILE: /pki/relay-client.key
+      HSULAB_RELAY_LOG_LEVEL: info
+    volumes: [./out/pki:/pki:ro]
+    depends_on: [connect-api]
+    cap_add: [NET_ADMIN]
+    networks:
+      e2e:
+        aliases: [relay.hsulab.test, relay.hsulab.net]
+
+  # The node image is built by the e2e script (images/node.Dockerfile), so compose only runs it.
+  machine-a:
+    image: hsulab-e2e-node:local
+    pull_policy: never
+    hostname: machine-a
+    environment: {ROLE: machine}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
+  machine-b:
+    image: hsulab-e2e-node:local
+    pull_policy: never
+    hostname: machine-b
+    environment: {ROLE: machine}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
+  laptop:
+    image: hsulab-e2e-node:local
+    pull_policy: never
+    hostname: laptop
+    environment: {ROLE: laptop}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
+  # A second laptop without a daemon: owner-c's CLI runs here, so its tunnels take the direct path
+  # (the relay by its production name, relay.hsulab.net) and do not reuse alice's daemon.
+  laptop-c:
+    image: hsulab-e2e-node:local
+    pull_policy: never
+    hostname: laptop-c
+    environment: {ROLE: laptop}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
+networks:
+  e2e: {}
+
+volumes:
+  devportal-state: {}

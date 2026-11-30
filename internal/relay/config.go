@@ -1,0 +1,207 @@
+package relay
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/pkg/transport"
+)
+
+// EnvPrefix prefixes every relay environment variable.
+const EnvPrefix = "HSULAB_RELAY_"
+
+// Config is the relay configuration. LoadConfig reads it from the environment; tests build it
+// directly. Validate must pass before New is called.
+type Config struct {
+	// QUICAddr is the UDP listen address for hsulab-connect/1 over QUIC (UDP 443 or the VIP).
+	QUICAddr string
+	// TLSAddr is the TCP listen address. It serves hsulab-connect/1 (yamux) and the WebSocket
+	// path /v1/ws, split by ALPN on the same port.
+	TLSAddr string
+	// TraefikAddr is the plain-HTTP listener for HTTP_ROUTE requests from Traefik (ClusterIP).
+	TraefikAddr string
+	// InternalAddr serves the metrics query and live endpoints to connect-api (mTLS).
+	InternalAddr string
+	// MetricsAddr serves Prometheus text metrics on an internal port.
+	MetricsAddr string
+
+	// CertFile and KeyFile are the public relay certificate (cert-manager). Read at start.
+	CertFile string
+	KeyFile  string
+
+	// InternalCertFile and InternalKeyFile are the server certificate of the internal API.
+	InternalCertFile string
+	InternalKeyFile  string
+	// InternalClientCAFile verifies the client certificate of connect-api.
+	InternalClientCAFile string
+
+	// FeedURL is the base URL of connect-api's internal API (feed, presence, audit, reports).
+	FeedURL string
+	// FeedCAFile, FeedCertFile and FeedKeyFile are the relay's client identity toward connect-api.
+	FeedCAFile   string
+	FeedCertFile string
+	FeedKeyFile  string
+
+	// LANCandidates are "host:port" endpoints sent in Welcome for daemons inside a lab network.
+	LANCandidates []string
+
+	// MaxStreamsPerMachine is the concurrent data stream ceiling per target machine (at most 4096).
+	MaxStreamsPerMachine int
+	// ShutdownGrace bounds how long streams may finish after a shutdown starts.
+	ShutdownGrace time.Duration
+	// InsecureInternal disables mTLS on the internal API and the feed client. It is for tests and
+	// local development only and requires every internal address to be loopback.
+	InsecureInternal bool
+
+	// LogLevel is debug, info, warn or error.
+	LogLevel string
+
+	// admissionClock replaces the clock of the handshake guard. Tests use it so that loopback
+	// clients are not throttled; production leaves it nil.
+	admissionClock func() time.Time
+}
+
+// DefaultConfig returns the production defaults for the ports and limits. Certificates and the
+// feed URL have no defaults and must be set.
+func DefaultConfig() Config {
+	return Config{
+		QUICAddr:             ":443",
+		TLSAddr:              ":443",
+		TraefikAddr:          ":8080",
+		InternalAddr:         ":8443",
+		MetricsAddr:          ":9100",
+		MaxStreamsPerMachine: transport.MaxConcurrentStreamsPerMachine,
+		ShutdownGrace:        10 * time.Second,
+		LogLevel:             "info",
+	}
+}
+
+// LoadConfig reads the relay configuration from getenv, starting from DefaultConfig.
+func LoadConfig(getenv func(string) string) (Config, error) {
+	cfg := DefaultConfig()
+	get := func(name string) string { return strings.TrimSpace(getenv(EnvPrefix + name)) }
+	strFields := map[string]*string{
+		"QUIC_ADDR":               &cfg.QUICAddr,
+		"TLS_ADDR":                &cfg.TLSAddr,
+		"TRAEFIK_ADDR":            &cfg.TraefikAddr,
+		"INTERNAL_ADDR":           &cfg.InternalAddr,
+		"METRICS_ADDR":            &cfg.MetricsAddr,
+		"CERT_FILE":               &cfg.CertFile,
+		"KEY_FILE":                &cfg.KeyFile,
+		"INTERNAL_CERT_FILE":      &cfg.InternalCertFile,
+		"INTERNAL_KEY_FILE":       &cfg.InternalKeyFile,
+		"INTERNAL_CLIENT_CA_FILE": &cfg.InternalClientCAFile,
+		"FEED_URL":                &cfg.FeedURL,
+		"FEED_CA_FILE":            &cfg.FeedCAFile,
+		"FEED_CERT_FILE":          &cfg.FeedCertFile,
+		"FEED_KEY_FILE":           &cfg.FeedKeyFile,
+		"LOG_LEVEL":               &cfg.LogLevel,
+	}
+	for name, dst := range strFields {
+		if v := get(name); v != "" {
+			*dst = v
+		}
+	}
+	if v := get("LAN_CANDIDATES"); v != "" {
+		cfg.LANCandidates = splitList(v)
+	}
+	if v := get("MAX_STREAMS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%sMAX_STREAMS: %w", EnvPrefix, err)
+		}
+		cfg.MaxStreamsPerMachine = n
+	}
+	if v := get("SHUTDOWN_GRACE"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%sSHUTDOWN_GRACE: %w", EnvPrefix, err)
+		}
+		cfg.ShutdownGrace = d
+	}
+	if v := get("INSECURE_INTERNAL"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%sINSECURE_INTERNAL: %w", EnvPrefix, err)
+		}
+		cfg.InsecureInternal = b
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// Validate checks the configuration. Errors name the setting and never include secrets.
+func (c Config) Validate() error {
+	for name, addr := range map[string]string{
+		"QUIC_ADDR": c.QUICAddr, "TLS_ADDR": c.TLSAddr, "TRAEFIK_ADDR": c.TraefikAddr,
+		"INTERNAL_ADDR": c.InternalAddr, "METRICS_ADDR": c.MetricsAddr,
+	} {
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return fmt.Errorf("%s%s: must be host:port: %w", EnvPrefix, name, err)
+		}
+	}
+	for _, lan := range c.LANCandidates {
+		if _, port, err := net.SplitHostPort(lan); err != nil || port == "" {
+			return fmt.Errorf("%sLAN_CANDIDATES: %q must be host:port", EnvPrefix, lan)
+		}
+	}
+	if c.MaxStreamsPerMachine < 1 || c.MaxStreamsPerMachine > transport.MaxConcurrentStreamsPerMachine {
+		return fmt.Errorf("%sMAX_STREAMS: must be between 1 and %d", EnvPrefix, transport.MaxConcurrentStreamsPerMachine)
+	}
+	if c.ShutdownGrace <= 0 || c.ShutdownGrace > time.Minute {
+		return fmt.Errorf("%sSHUTDOWN_GRACE: must be in (0, 1m]", EnvPrefix)
+	}
+	if c.CertFile == "" || c.KeyFile == "" {
+		return errors.New(EnvPrefix + "CERT_FILE and " + EnvPrefix + "KEY_FILE are required")
+	}
+	if c.FeedURL == "" {
+		return errors.New(EnvPrefix + "FEED_URL is required")
+	}
+	if c.InsecureInternal {
+		for _, addr := range []string{c.InternalAddr, c.MetricsAddr, c.TraefikAddr} {
+			if !loopbackAddr(addr) {
+				return fmt.Errorf("%sINSECURE_INTERNAL needs loopback listeners, got %q", EnvPrefix, addr)
+			}
+		}
+		return nil
+	}
+	if c.InternalCertFile == "" || c.InternalKeyFile == "" || c.InternalClientCAFile == "" {
+		return fmt.Errorf("%sINTERNAL_CERT_FILE, %sINTERNAL_KEY_FILE and %sINTERNAL_CLIENT_CA_FILE are required", EnvPrefix, EnvPrefix, EnvPrefix)
+	}
+	if c.FeedCAFile == "" || c.FeedCertFile == "" || c.FeedKeyFile == "" {
+		return fmt.Errorf("%sFEED_CA_FILE, %sFEED_CERT_FILE and %sFEED_KEY_FILE are required", EnvPrefix, EnvPrefix, EnvPrefix)
+	}
+	if !strings.HasPrefix(c.FeedURL, "https://") {
+		return fmt.Errorf("%sFEED_URL must use https", EnvPrefix)
+	}
+	return nil
+}
+
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// loopbackAddr reports whether a listen address binds only to the loopback interface.
+func loopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}

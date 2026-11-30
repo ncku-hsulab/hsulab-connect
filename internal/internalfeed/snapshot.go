@@ -1,0 +1,190 @@
+package internalfeed
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+)
+
+// snapshot answers GET /internal/snapshot: the current state as feed-shaped items, read in one
+// repeatable-read transaction at feed position seq. The relay applies the items, then follows
+// /internal/feed?after=seq. State items carry seq (the snapshot position); revocations keep their own
+// feed seq. Retention may delete old feed items because current state always comes from here.
+func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	tx, err := h.st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+
+	seq, err := q.MaxFeedSeq(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	items := []map[string]any{}
+	add := func(item map[string]any) {
+		item["seq"] = seq
+		items = append(items, item)
+	}
+
+	machines, err := q.ListAllMachines(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, m := range machines {
+		if m.DisabledAt.Valid {
+			continue
+		}
+		add(map[string]any{
+			"kind": "machine_key", "machineId": m.ID.String(), "keyId": policy.KeyIDFor(m.PublicKey),
+			"publicKey": policy.EncodeBase64URL(m.PublicKey), "ownerUserId": m.OwnerUserID.String(),
+			"noiseKey": noiseOrEmpty(m.NoiseKey), "noiseKeyId": noiseKeyID(m.NoiseKey),
+			"autoUpdate": m.AutoUpdate,
+		})
+		if m.PolicyVersion > 0 && m.PolicyEnvelope != nil {
+			add(map[string]any{
+				"kind": "policy", "machineId": m.ID.String(), "version": m.PolicyVersion,
+				"headHash": m.PolicyHeadHash.String, "envelope": string(m.PolicyEnvelope),
+			})
+		}
+		if len(m.PendingCommand) > 0 {
+			var pending struct {
+				ID      string           `json:"id"`
+				Kind    string           `json:"kind"`
+				Version *json.RawMessage `json:"version"`
+			}
+			if err := json.Unmarshal(m.PendingCommand, &pending); err != nil {
+				h.snapshotError(w, err)
+				return
+			}
+			item := map[string]any{"kind": "command", "machineId": m.ID.String(), "commandId": pending.ID, "commandKind": pending.Kind}
+			if pending.Version != nil {
+				item["version"] = string(*pending.Version)
+			}
+			add(item)
+		}
+	}
+
+	keys, err := q.ListActiveCLIDeviceKeys(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, k := range keys {
+		if len(k.PublicKey) != 32 {
+			continue
+		}
+		add(map[string]any{
+			"kind": "user_chain", "userId": k.UserID.String(), "keyId": policy.KeyIDFor(k.PublicKey),
+			"publicKey": policy.EncodeBase64URL(k.PublicKey), "revoked": false,
+		})
+	}
+
+	revs, err := q.ListFeedRevocations(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, rv := range revs {
+		line, err := feedLine(rv)
+		if err != nil {
+			h.snapshotError(w, err)
+			return
+		}
+		items = append(items, line)
+	}
+
+	reds, err := q.ListActiveReductions(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, rd := range reds {
+		// Each reduction keeps the feed seq it was announced at, like revocations.
+		items = append(items, map[string]any{
+			"seq": rd.FeedSeq, "kind": "reduction", "machineId": rd.MachineID.String(),
+			"reductionId": rd.ID.String(), "reductionKind": rd.Kind, "target": rd.Target,
+			"serverTime": rd.ServerTime.Time.UTC().Format(time.RFC3339),
+		})
+	}
+
+	routes, err := q.ListAllRouteAttachments(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, rt := range routes {
+		add(map[string]any{
+			"kind": "route_attach", "machineId": rt.MachineID.String(), "routeId": rt.RouteID.String(),
+			"service": rt.Service, "port": rt.Port,
+		})
+	}
+
+	queued, err := q.ListQueuedAccountRemovalFeedItems(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, qr := range queued {
+		// A queued removal is current state: the relay keeps it until the daemon answers or it expires.
+		var p struct {
+			RemovalID string          `json:"removalId"`
+			Envelope  json.RawMessage `json:"envelope"`
+			ExpiresAt string          `json:"expiresAt"`
+		}
+		if err := json.Unmarshal(qr.Payload, &p); err != nil || !qr.MachineID.Valid {
+			h.snapshotError(w, errors.New("queued account removal payload"))
+			return
+		}
+		add(map[string]any{
+			"kind": "account_removal", "machineId": qr.MachineID.UUID.String(),
+			"removalId": p.RemovalID, "envelope": p.Envelope, "expiresAt": p.ExpiresAt,
+		})
+	}
+
+	views, err := q.ListAccessViewStates(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, v := range views {
+		add(map[string]any{
+			"kind": "access_view", "ownerUserId": v.OwnerUserID.String(), "version": v.Version,
+			"entries": json.RawMessage(v.Entries),
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"seq": seq, "items": items})
+}
+
+func (h *handler) snapshotError(w http.ResponseWriter, err error) {
+	h.log.Error("snapshot read failed", "error", err.Error())
+	http.Error(w, "snapshot unavailable", http.StatusInternalServerError)
+}
+
+func noiseOrEmpty(b []byte) string {
+	if len(b) != 32 {
+		return ""
+	}
+	return policy.EncodeBase64URL(b)
+}
+
+func noiseKeyID(b []byte) string {
+	if len(b) != 32 {
+		return ""
+	}
+	return policy.KeyIDFor(b)
+}
