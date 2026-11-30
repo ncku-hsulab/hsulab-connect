@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/wordlist"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
 )
 
 // newPendingCLI makes a CLI key with a Noise key for a pending request.

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 )
 
 // TestGrantAddedNotifications: a newly accepted grant queues connect.grant_added for the owner and

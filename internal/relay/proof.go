@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
-	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // Directory proof (PROTOCOL.md 12.1a, I2 follow-ups). A daemon asks for the signed Portal directory

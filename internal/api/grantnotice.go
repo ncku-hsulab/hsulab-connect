@@ -9,11 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/wordlist"
 )
 
 // notifyGrantAdded queues a connect.grant_added event for each newly accepted grant, one per

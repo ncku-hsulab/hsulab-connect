@@ -28,8 +28,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 )
 
 // devUser is one seeded Portal user. Admin users may sign join tokens and reduce access anywhere.

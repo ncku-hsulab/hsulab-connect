@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // snapshot answers GET /internal/snapshot: the current state as feed-shaped items, read in one

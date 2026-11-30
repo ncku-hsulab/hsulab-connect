@@ -4,9 +4,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/transport"
-	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // errNoMachineKey is returned when a document arrives from a machine whose key is not in the feed.

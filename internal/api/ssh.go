@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // principalsFor computes the local accounts a caller may log in as: the accountMap of the signed

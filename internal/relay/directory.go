@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // directory is the relay's view of the connect-api feed (PROTOCOL.md section 7). It holds public

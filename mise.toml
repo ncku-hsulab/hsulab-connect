@@ -1,7 +1,6 @@
 [tools]
 go = "1.27.4"
 golangci-lint = "2.15.0"
-buf = "1.75.0"
 
 [tasks.fmt]
 description = "Format Go code (gofumpt, goimports)"
@@ -20,18 +19,17 @@ description = "Run the tests"
 run = "go test -race ./..."
 
 [tasks.generate]
-description = "Regenerate API types, store code and protobuf code"
+description = "Regenerate API types and store code (protobuf code lives in hsulab-connect-protocol)"
 run = [
   "go tool oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml",
   "go tool sqlc generate",
-  "buf generate proto",
 ]
 
 [tasks.check-generated]
 description = "Fail when generated code differs from its sources"
 run = """
 set -eu
-gen_dirs="internal/api/gen internal/store/db proto/gen"
+gen_dirs="internal/api/gen internal/store/db"
 snapshot() { find $gen_dirs -type f -print0 | sort -z | xargs -0 shasum -a 256; }
 before=$(snapshot)
 mise run generate

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"sort"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // machineProofFor returns the chain proof that the machine presents when it originates forwards (PROTOCOL.md 12.1a,

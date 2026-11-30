@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Pinned mise installs Go, golangci-lint, buf and the go tools declared in mise.toml.
+      # Pinned mise installs Go, golangci-lint and the go tools declared in mise.toml.
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # same pin as hsulab-portal
         with:
           version: 2026.8.16

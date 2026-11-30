@@ -17,13 +17,13 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/api"
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // These tests cover POST /device-keys for passkey-rooted chains (PROTOCOL.md 12.1a). They build their own

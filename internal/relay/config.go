@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/transport"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 )
 
 // EnvPrefix prefixes every relay environment variable.

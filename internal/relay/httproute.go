@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // Traefik HTTP_ROUTE handling (design section 4.4). Traefik sends the visitor's request to the

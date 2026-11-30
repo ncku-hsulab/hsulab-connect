@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // Metrics retention and sampling (design section 1, telemetry): one sample per machine every 60 s,

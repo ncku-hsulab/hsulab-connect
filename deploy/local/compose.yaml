@@ -52,6 +52,9 @@ services:
   devportal:
     build:
       context: ../..
+      # Interim sibling protocol module (go.mod replace); see the root Dockerfile.
+      additional_contexts:
+        protocol: ../../../hsulab-connect-protocol
       dockerfile: deploy/local/images/devportal.Dockerfile
     image: hsulab-devportal:e2e-local
     environment:
@@ -72,6 +75,9 @@ services:
     <<: *connect-env
     build:
       context: ../..
+      # Interim sibling protocol module (go.mod replace); see the root Dockerfile.
+      additional_contexts:
+        protocol: ../../../hsulab-connect-protocol
       dockerfile: Dockerfile
     image: hsulab-connect:e2e-local
     command: ["api"]

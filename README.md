@@ -14,12 +14,13 @@ Status: phase C0 (contracts). The API and relay commands are stubs. The protocol
 | `api/openapi.yaml` | Connect HTTP contract (OpenAPI 3.1) → `internal/api/gen` |
 | `db/migrations` | goose migrations for the `connect` database |
 | `db/queries` | sqlc queries → `internal/store/db` |
-| `proto/hsulab/connect/v1` | `control.proto`, wire messages → `proto/gen` |
-| `pkg/jcs` | RFC 8785 canonical JSON (integer subset) |
-| `pkg/policy` | envelopes, Ed25519 and WebAuthn verification, policy and device chain rules |
-| `pkg/transport` | transport interfaces and timing constants (no implementation yet) |
-| `testdata/vectors` | shared deterministic vectors (see its README) |
-| `tools/genvectors` | regenerates the vectors |
+| `internal/transportserver` | relay side of the transports: QUIC, TCP and WebSocket listeners, source admission, mTLS identity check, certificate reloader |
+| `internal/relay`, `internal/api` | relay and API roles (use the protocol module below) |
+
+The wire protocol packages are in the public module `github.com/ncku-hsulab/hsulab-connect-protocol`
+(`pkg/jcs`, `pkg/policy`, `pkg/noise`, `pkg/transport` client side, `pkg/wordlist`, `proto/hsulab/connect/v1`,
+the test vectors in `testdata/vectors` and `tools/genvectors`). This repository requires it at a pinned
+version; `go.mod` has a temporary `replace` to a sibling checkout until the version is published.
 | `docs/PROTOCOL.md` | wire protocol, signed documents, Portal and internal APIs, open questions |
 
 ## Commands
@@ -28,7 +29,7 @@ Tools are pinned in `mise.toml`. Install them project-locally with `mise install
 
 | Command | What it does |
 |---|---|
-| `mise run generate` | regenerate API types, store code and protobuf code |
+| `mise run generate` | regenerate API types and store code |
 | `mise run check` | lint, vet, test, and verify that generated code is current (what CI runs) |
 | `mise run test` | `go test -race ./...` |
 | `mise run lint` | `golangci-lint run` |
@@ -43,9 +44,9 @@ Tools are pinned in `mise.toml`. Install them project-locally with `mise install
 - `github.com/oapi-codegen/runtime`: runtime for the generated API types.
 - `google.golang.org/protobuf`: protobuf runtime for generated code.
 - Tools (go.mod `tool` directives): oapi-codegen v2.9.0 (same version as `hsulab-cli`), sqlc, protoc-gen-go.
-- buf is pinned in `mise.toml`, not in go.mod, to keep the module graph small.
+- Protobuf code and buf moved to the protocol module.
 
-JCS is implemented in `pkg/jcs` rather than taken from a library. The available RFC 8785 Go
+JCS is implemented in the protocol module (`pkg/jcs`) rather than taken from a library. The available RFC 8785 Go
 packages have no tagged releases, and the signed documents only need the integer subset described there.
 
 ## Security notes

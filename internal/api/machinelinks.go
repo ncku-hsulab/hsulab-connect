@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // postMachineLink handles POST /machines/{id}/machine-links. After a chain reset the owner's new chain has no

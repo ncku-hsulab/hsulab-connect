@@ -21,7 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/transport"
+	"github.com/ncku-hsulab/hsulab-connect/internal/transportserver"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 )
 
 // shutdownPoll is how often shutdown checks whether streams have finished.
@@ -31,13 +33,13 @@ const shutdownPoll = 100 * time.Millisecond
 type Relay struct {
 	cfg     Config
 	log     *slog.Logger
-	certs   *transport.CertReloader
+	certs   *transportserver.CertReloader
 	dir     *directory
 	hub     *hub
 	metrics *relayMetrics
 	meta    *metricsStore
 	uplink  *uplink
-	adm     *transport.Admission
+	adm     *transportserver.Admission
 	// uplinkMu guards the uplink queues. It is taken while hub.mu is held, never the other way.
 	uplinkMu sync.Mutex
 
@@ -46,11 +48,11 @@ type Relay struct {
 	closeOnce sync.Once
 
 	pc       net.PacketConn
-	quicLn   *transport.QUICListener
+	quicLn   *transportserver.QUICListener
 	rawLn    net.Listener
-	tcpLn    *transport.TCPListener
+	tcpLn    *transportserver.TCPListener
 	tcpInner *chanListener
-	wsLn     *transport.WSListener
+	wsLn     *transportserver.WSListener
 	wsInner  *chanListener
 	wsSrv    *http.Server
 	routeLn  net.Listener
@@ -68,7 +70,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	certs, err := transport.NewCertReloader(cfg.CertFile, cfg.KeyFile)
+	certs, err := transportserver.NewCertReloader(cfg.CertFile, cfg.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("relay: load certificate: %w", err)
 	}
@@ -82,7 +84,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 		certs:    certs,
 		dir:      newDirectory(),
 		metrics:  newRelayMetrics(),
-		adm:      transport.NewAdmission(cfg.admissionClock),
+		adm:      transportserver.NewAdmission(cfg.admissionClock),
 		feedHTTP: feedHTTP,
 		closing:  make(chan struct{}),
 	}
@@ -112,7 +114,7 @@ func (r *Relay) bindListeners() error {
 		return fmt.Errorf("relay: listen quic: %w", err)
 	}
 	r.pc = pc
-	r.quicLn, err = transport.ListenQUICWithCert(pc, r.certs.GetCertificate, verify, r.adm)
+	r.quicLn, err = transportserver.ListenQUICWithCert(pc, r.certs.GetCertificate, verify, r.adm)
 	if err != nil {
 		return fmt.Errorf("relay: quic listener: %w", err)
 	}
@@ -121,12 +123,12 @@ func (r *Relay) bindListeners() error {
 		return fmt.Errorf("relay: listen tls: %w", err)
 	}
 	r.tcpInner = newChanListener(r.rawLn.Addr())
-	r.tcpLn, err = transport.ListenTCPWithCert(r.tcpInner, r.certs.GetCertificate, verify, r.adm)
+	r.tcpLn, err = transportserver.ListenTCPWithCert(r.tcpInner, r.certs.GetCertificate, verify, r.adm)
 	if err != nil {
 		return fmt.Errorf("relay: tcp listener: %w", err)
 	}
 	r.wsInner = newChanListener(r.rawLn.Addr())
-	r.wsLn, err = transport.NewWSListener(r.rawLn.Addr(), r.adm, verify, nil)
+	r.wsLn, err = transportserver.NewWSListener(r.rawLn.Addr(), r.adm, verify, nil)
 	if err != nil {
 		return fmt.Errorf("relay: websocket listener: %w", err)
 	}
@@ -254,7 +256,7 @@ func (r *Relay) Serve(ctx context.Context) error {
 	go func() { defer r.wg.Done(); r.uplink.run(ctx) }()
 	go func() {
 		defer r.wg.Done()
-		r.certs.Watch(ctx, transport.DefaultCertPollInterval, func(err error) {
+		r.certs.Watch(ctx, transportserver.DefaultCertPollInterval, func(err error) {
 			r.log.Warn("certificate reload failed", "error", err.Error())
 		})
 	}()

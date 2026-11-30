@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // TestJWKSRefetchIsRateLimited: an unknown kid causes at most one refetch per minute.

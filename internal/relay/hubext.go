@@ -3,7 +3,7 @@ package relay
 import (
 	"errors"
 
-	controlv1 "github.com/ncku-hsulab/hsulab-connect/proto/gen/hsulab/connect/v1"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // errMachineOffline is returned when a message cannot be delivered because the machine has no

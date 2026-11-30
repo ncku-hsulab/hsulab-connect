@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 )
 
 // TestLabKindPreviewAndApproval covers the kind decision of PROTOCOL.md 12.1a: the preview lists the

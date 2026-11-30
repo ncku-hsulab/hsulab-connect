@@ -10,9 +10,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
 // TestSSHCertificates checks the principals from the signed accountMap, the 8 h lifetime, the key ID
