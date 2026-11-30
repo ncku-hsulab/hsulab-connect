@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"sync"
 
 	"github.com/google/uuid"
@@ -108,6 +109,17 @@ func (s *Store) InTx(ctx context.Context, fn func(q *db.Queries) error) error {
 
 // Migrate applies all pending goose migrations from dir (db/migrations in this repository).
 func Migrate(ctx context.Context, dsn string, dir fs.FS) error {
+	return MigrateWithSession(ctx, dsn, dir, nil)
+}
+
+// MigrateWithSession is Migrate with session parameters set on every connection of the migration pool
+// (for example statement_timeout and lock_timeout, see the migrate subcommand). They travel in the
+// connection string, so they apply from the first statement, and goose's own tables are unaffected.
+func MigrateWithSession(ctx context.Context, dsn string, dir fs.FS, params map[string]string) error {
+	dsn, err := withRuntimeParams(dsn, params)
+	if err != nil {
+		return fmt.Errorf("store: migration connection string: %w", err)
+	}
 	sqlDB, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return fmt.Errorf("store: open migration connection: %w", err)
@@ -139,3 +151,24 @@ func AppendFeed(ctx context.Context, q *db.Queries, kind string, machineID *uuid
 
 // IsNoRows reports whether err is pgx's no-rows error.
 func IsNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+// withRuntimeParams adds session parameters to a postgres:// URL. The keys are sorted by the URL encoder, so
+// the same input always yields the same string. An empty map returns dsn unchanged.
+func withRuntimeParams(dsn string, params map[string]string) (string, error) {
+	if len(params) == 0 {
+		return dsn, nil
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
+		return "", errors.New("only postgres:// URLs take session parameters")
+	}
+	q := u.Query()
+	for k, v := range params {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}

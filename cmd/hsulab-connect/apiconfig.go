@@ -25,8 +25,12 @@ type apiConfig struct {
 	Audience           string
 	Issuer             string
 	PortalOrigin       string
-	CORSOrigin         string
-	PublicAPIBase      string
+	// PortalBridgeURL is the base URL of the Portal bridge calls (P1 to P5). It defaults to PortalOrigin.
+	// Set it to the in-cluster Portal service in production (HSULAB_PORTAL_BRIDGE_URL). JWT issuer and JWKS
+	// validation stay on PortalOrigin.
+	PortalBridgeURL string
+	CORSOrigin      string
+	PublicAPIBase   string
 	// LatestDaemonVersion is the newest hsulabd release shown as latestVersion (CONNECT_LATEST_DAEMON_VERSION).
 	LatestDaemonVersion string
 	WebAuthnRPID        string
@@ -84,6 +88,10 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 		LogLevel:            get("CONNECT_LOG_LEVEL", "info"),
 	}
 	cfg.CORSOrigin = get("CONNECT_CORS_ORIGIN", cfg.PortalOrigin)
+	cfg.PortalBridgeURL = strings.TrimRight(get("HSULAB_PORTAL_BRIDGE_URL", cfg.PortalOrigin), "/")
+	if err := validBridgeURL(cfg.PortalBridgeURL); err != nil {
+		errs = append(errs, err)
+	}
 	cfg.RelayInternalURL = getenv("CONNECT_RELAY_INTERNAL_URL")
 	cfg.RelayClientCert = getenv("CONNECT_RELAY_CLIENT_CERT")
 	cfg.RelayClientKey = getenv("CONNECT_RELAY_CLIENT_KEY")
@@ -97,7 +105,8 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 		errs = append(errs, errors.New("CONNECT_DATABASE_URL is required"))
 	}
 	var err error
-	if cfg.MigrateEnabled, err = boolEnv(getenv, "CONNECT_MIGRATE", true); err != nil {
+	// Off by default: production runs `hsulab-connect migrate` as its own step, before the API is updated.
+	if cfg.MigrateEnabled, err = boolEnv(getenv, "CONNECT_MIGRATE", false); err != nil {
 		errs = append(errs, err)
 	}
 	if cfg.SSHCACreate, err = boolEnv(getenv, "CONNECT_SSH_CA_CREATE", false); err != nil {
@@ -174,6 +183,23 @@ func boolEnv(getenv func(string) string, name string, def bool) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false", name)
 	}
 	return b, nil
+}
+
+// validBridgeURL accepts an https origin. Plain http is allowed only for in-cluster service names (.svc and
+// .svc.cluster.local), where the bridge token never leaves the cluster network. A query or fragment is refused.
+func validBridgeURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("HSULAB_PORTAL_BRIDGE_URL must be a base URL without query or fragment")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	host := u.Hostname()
+	if u.Scheme == "http" && (strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")) {
+		return nil
+	}
+	return errors.New("HSULAB_PORTAL_BRIDGE_URL must be https (http only for in-cluster .svc names)")
 }
 
 func validHTTPS(raw, name string) error {

@@ -26,7 +26,7 @@ func TestConfigValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.CORSOrigin != "https://portal.hsulab.net" || cfg.DBMaxConns != 10 || !cfg.MigrateEnabled {
+	if cfg.CORSOrigin != "https://portal.hsulab.net" || cfg.DBMaxConns != 10 || cfg.MigrateEnabled {
 		t.Fatalf("defaults %+v", cfg)
 	}
 }

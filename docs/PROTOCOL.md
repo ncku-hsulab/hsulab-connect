@@ -291,6 +291,35 @@ Internal to the `hsulab-connect` namespace. Connect runs as `connect-api` and th
 The relay can read public material and report presence. It cannot create grants or change policy.
 A feed item that is not a signed document is still checked by the target machine.
 
+### 7.1 Deployment and configuration (decided 2026-11-30)
+
+- **Namespace.** Production runs in the Kubernetes namespace `hsulab-production` (decided 2026-11-30). The Flux and
+  manifest layout is in `deploy/k8s/README.md` (not part of this section).
+- **Order of a release.** Backup, then `hsulab-connect migrate`, then the API and relay update. The migration is a
+  separate step, so a failed migration stops the release before the new code starts.
+- **`hsulab-connect migrate`** applies the goose migrations once and exits. It is idempotent: a second run changes
+  nothing and exits 0. A failure exits 1 and names the stage. Its own connections set `statement_timeout = 0`, so long
+  migration statements are not cut, and `lock_timeout = 30s`, so a blocked migration fails instead of waiting forever.
+  It reads `CONNECT_DATABASE_URL` (required), `CONNECT_MIGRATIONS_DIR` (default `db/migrations`) and `CONNECT_LOG_LEVEL`.
+- **`CONNECT_MIGRATE`** (API). Migrations at API startup. **Default `false` in production**, so the API never migrates
+  on its own during an update. The local e2e stack sets it to `true` (`deploy/local/compose.yaml`). Startup without
+  migrations logs that `hsulab-connect migrate` must run first.
+- **PROXY protocol on the relay's public TCP port.**
+  - `HSULAB_RELAY_PROXY_TRUSTED_CIDRS`: comma-separated CIDRs or single addresses of the load balancers that send a
+    PROXY header (v1 or v2). Empty (the default) disables the feature: every PROXY header is refused.
+  - A header is read only from a trusted peer. From any other peer it is refused (`handshake fail: proxy_header`), so a
+    client cannot choose its own address. A trusted peer that sends no header is served with its own address.
+  - The client address the header names is used for the per-source-IP admission (60 s penalty after a failed mTLS
+    handshake) and for the logs. A `/0` is refused as too broad.
+- **`HSULAB_PORTAL_BRIDGE_URL`** (API). Base URL for the Portal bridge calls P1 to P5 (directory, notifications, machine
+  events, leases). It defaults to `CONNECT_PORTAL_ORIGIN`. In production it is the in-cluster Portal service. Plain
+  `http` is accepted only for `.svc` and `.svc.cluster.local` names, so the bridge token never travels in clear over the
+  public network. **JWT issuer and JWKS validation stay on the public origin** (`CONNECT_TOKEN_ISSUER`,
+  `CONNECT_PORTAL_ORIGIN`). Verification links and CORS also keep the public origin.
+- **Other relevant environment.** `HSULAB_PORTAL_BRIDGE_TOKEN` (bridge credential, PROTOCOL.md 12.1), `CONNECT_RELAY_*`
+  (the API's mTLS to the relay's internal API), `CONNECT_INTERNAL_*` (the feed's mTLS), `CONNECT_TRUSTED_PROXY_CIDRS`
+  (X-Forwarded-For, PROTOCOL.md 12.1), `HSULAB_RELAY_FEED_URL` and the `HSULAB_RELAY_*` certificate files.
+
 ## 8. Wire protocol `hsulab-connect/1`
 
 ### 8.1 Transports
@@ -1416,3 +1445,17 @@ not in this repository.
   `grantEndsAt`), `TestByCodeShowsRequesterAndCertNotOfferedIsFree` (by-code requester; 25 calls answer 409, none 429).
 - `internal/relay/welcome_gate_test.go`: Welcome is the first frame; goodbye before Welcome is written with the hint.
 - `go mod tidy` is clean: `gopkg.in/yaml.v3` is a direct requirement (used by `openapi_test.go`); nothing to change.
+
+### 12.1a (continued) Implementation status (BE-2, 2026-11-30)
+
+Deployment-required server items. Details and the environment list are in section 7.1. Migration: none.
+
+- **`hsulab-connect migrate`** (`cmd/hsulab-connect/migrate.go`). Applies the migrations once and exits; idempotent
+  (tested twice against the test database); nonzero exit on failure. Session `statement_timeout=0`, `lock_timeout=30s`.
+- **`CONNECT_MIGRATE`** defaults to **false**. The local e2e stack sets it to true in `deploy/local/compose.yaml`.
+- **PROXY protocol v1 and v2** on the relay's public TCP port (`internal/relay/proxyproto.go`). Read only from
+  `HSULAB_RELAY_PROXY_TRUSTED_CIDRS`; refused from any other peer; empty disables. The parsed client address is used for
+  admission and logs. Tests in `proxyproto_test.go`.
+- **`HSULAB_PORTAL_BRIDGE_URL`** for the bridge calls P1 to P5 (directory, notify, machine events, leases). JWT issuer and
+  JWKS stay on `CONNECT_PORTAL_ORIGIN`. Plain http only for `.svc` names.
+- **Namespace** for production is `hsulab-production` (decided 2026-11-30).

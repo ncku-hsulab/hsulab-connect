@@ -11,6 +11,8 @@ x-connect-env: &connect-env
   environment:
     CONNECT_LOG_LEVEL: info
     CONNECT_MIGRATIONS_DIR: /migrations
+    # Local only: production runs `hsulab-connect migrate` as its own step (CONNECT_MIGRATE defaults to false).
+    CONNECT_MIGRATE: "true"
     CONNECT_DATABASE_URL: postgres://postgres:postgres-dev-only@postgres:5432/connect?sslmode=disable
     CONNECT_LISTEN_ADDR: ":8080"
     CONNECT_INTERNAL_LISTEN_ADDR: ":8081"

@@ -38,12 +38,12 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 	defer stop()
 
 	if cfg.MigrateEnabled {
-		if err := store.Migrate(ctx, cfg.DatabaseURL, os.DirFS(cfg.MigrationsDir)); err != nil {
+		if err := store.MigrateWithSession(ctx, cfg.DatabaseURL, os.DirFS(cfg.MigrationsDir), migrateSession); err != nil {
 			return err
 		}
-		log.Info("migrations applied")
+		log.Info("migrations applied at startup (CONNECT_MIGRATE=true)")
 	} else {
-		log.Info("migrations disabled by CONNECT_MIGRATE=false")
+		log.Info("startup migrations off (CONNECT_MIGRATE is not true); run `hsulab-connect migrate` first")
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
 	if err != nil {
@@ -167,8 +167,8 @@ func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Ser
 
 // startWorkers runs the Portal bridge consumers and senders.
 func startWorkers(ctx context.Context, cfg apiConfig, st *store.Store, log *slog.Logger) {
-	bridge := notifybridge.NewBridge(cfg.PortalOrigin, cfg.BridgeToken)
-	go directory.NewClient(st, cfg.PortalOrigin, cfg.BridgeToken, log, nil).Run(ctx)
+	bridge := notifybridge.NewBridge(cfg.PortalBridgeURL, cfg.BridgeToken)
+	go directory.NewClient(st, cfg.PortalBridgeURL, cfg.BridgeToken, log, nil).Run(ctx)
 	go notifybridge.NewDispatcher(st, bridge, log, nil).Run(ctx)
 	go machineevents.NewDispatcher(st, bridge, log, nil).Run(ctx)
 	go leases.NewRenewer(st, bridge, nil, log, nil).Run(ctx)

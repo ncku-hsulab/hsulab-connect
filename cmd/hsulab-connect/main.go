@@ -14,8 +14,9 @@ import (
 const usage = `usage: hsulab-connect <command>
 
 commands:
-  api     Connect control API (connect.hsulab.net)
-  relay   Tunnel relay (relay.hsulab.net)
+  api      Connect control API (connect.hsulab.net)
+  relay    Tunnel relay (relay.hsulab.net)
+  migrate  Apply database migrations once and exit (idempotent)
 `
 
 func main() {
@@ -37,6 +38,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "relay":
 		if err := runRelay(context.Background(), os.Getenv, stderr); err != nil {
 			_, _ = fmt.Fprintf(stderr, "hsulab-connect relay: %v\n", err)
+			return 1
+		}
+		return 0
+	case "migrate":
+		if err := runMigrate(context.Background(), os.Getenv, stderr); err != nil {
+			_, _ = fmt.Fprintf(stderr, "hsulab-connect migrate: %v\n", err)
 			return 1
 		}
 		return 0

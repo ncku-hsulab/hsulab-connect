@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,10 @@ type Config struct {
 	// InsecureInternal disables mTLS on the internal API and the feed client. It is for tests and
 	// local development only and requires every internal address to be loopback.
 	InsecureInternal bool
+
+	// ProxyTrusted lists the peers whose PROXY protocol header (v1 or v2) is read on the public TCP port
+	// (HSULAB_RELAY_PROXY_TRUSTED_CIDRS). Empty disables the feature: every PROXY header is refused.
+	ProxyTrusted []netip.Prefix
 
 	// LogLevel is debug, info, warn or error.
 	LogLevel string
@@ -130,10 +135,42 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		}
 		cfg.InsecureInternal = b
 	}
+	if v := get("PROXY_TRUSTED_CIDRS"); v != "" {
+		prefixes, err := parseTrustedCIDRs(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%sPROXY_TRUSTED_CIDRS: %w", EnvPrefix, err)
+		}
+		cfg.ProxyTrusted = prefixes
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// parseTrustedCIDRs reads a comma-separated list of CIDRs or single addresses. A prefix of /0 is refused:
+// it would trust every peer to name its own client address.
+func parseTrustedCIDRs(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(part)
+		if err != nil {
+			a, aerr := netip.ParseAddr(part)
+			if aerr != nil {
+				return nil, fmt.Errorf("%q is not a CIDR or address", part)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("%q is too broad; list the load balancer's addresses", part)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 // Validate checks the configuration. Errors name the setting and never include secrets.

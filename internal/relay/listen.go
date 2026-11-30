@@ -93,10 +93,17 @@ func (r *Relay) frontLoop() {
 	}
 }
 
-// routeByALPN peeks the ClientHello and gives the connection to the transport or WebSocket server.
+// routeByALPN reads an optional PROXY header, peeks the ClientHello and gives the connection to the
+// transport or WebSocket server. The client address the header names is what admission and logs use.
 func (r *Relay) routeByALPN(raw net.Conn) {
 	_ = raw.SetReadDeadline(time.Now().Add(clientHelloTimeout))
-	alpn, replay, err := peekClientHello(raw)
+	conn, err := resolveProxy(raw, r.cfg.ProxyTrusted)
+	if err != nil {
+		r.metrics.handshakeFail.Inc("proxy_header")
+		_ = raw.Close()
+		return
+	}
+	alpn, replay, err := peekClientHello(conn)
 	if err != nil {
 		r.metrics.handshakeFail.Inc("client_hello")
 		_ = raw.Close()
