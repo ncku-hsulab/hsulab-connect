@@ -462,7 +462,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   route_header_stripped() { X laptop curl -s -H "X-HsuLab-Route: $ROUTE_OK_ID" http://connect-relay:8080/ | jq -e '[.headers | keys[] | ascii_downcase] | index("x-hsulab-route") == null' >/dev/null; }
   route_refused() { X laptop curl -s -w '\n%{http_code}\n' -H "X-HsuLab-Route: $ROUTE_REFUSED_ID" http://connect-relay:8080/ >"$logs/route-refused.out" 2>&1; [ "$(tail -n 1 "$logs/route-refused.out")" = 403 ]; }
   check "the relay strips X-HsuLab-Route before the upstream sees the request" route_header_stripped
-  check "an unflagged service is refused (403 route_not_public)" route_refused
+  check "an unflagged service is refused (403 route_not_public)" wait_for route_refused 60 route_refused
 
   # machine remove: the laptop drops the removed machine's names, loopback alias and mount state.
   mb_addr=""

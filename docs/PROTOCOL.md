@@ -1158,3 +1158,30 @@ Harness: `mise run e2e-local`. Run-39 (full stack, Docker, real binaries): 79 PA
 - **Open: daemon mount conflict.** After every view apply, machine-b logs `access view applied with mount problems: listen 127.77.0.2:8888: address already in use`. The web mount on 8888 is not released before the new view binds it. Not root-caused in this stage.
 - **Open: relay Hello after restart.** The daemon logs `relay did not answer Hello with Welcome` for a few retries after the relay restart. The harness recovers; the cause is not investigated.
 - **Flaky: wildcard check.** The `local 0.0.0.0:8888` wildcard check failed once (run-38) and passed in run-39. Not root-caused.
+
+### 12.1a (continued) Implementation status (T-B4, 2026-11-30, partial)
+
+Scope of this pass: the three bugs and the e2e flake. Nothing else from T-B4 is implemented yet (see Open).
+
+- **Mount rebind (machine-b).** `forward.Manager.Reconcile` now releases listeners that are no longer wanted before it
+  opens new ones. A bind that fails with a local wildcard holding the port is recorded as the mount's `problem`
+  (`port_in_use_by_local_wildcard`) and no longer fails the whole view, so each view apply stops returning
+  `listen ...: address already in use` as an error. Cause of the repeated bind: a wildcard (0.0.0.0) listener on the
+  same port blocks a loopback alias on Linux. Not verified on machine-b's own services in this pass.
+- **Relay readiness.** The daemon names a Goodbye received before Welcome (`relay not ready: goodbye <reason>`) instead
+  of the generic "did not answer Hello" text, and its reconnect backoff is jittered (50 to 100 percent of the step).
+  The relay already admits clients only after the snapshot is loaded (`Serve` → `bootFromSnapshot`); unchanged.
+- **Wildcard check flake.** Root cause found in the harness: the refused-route check (`route_refused`) read the status
+  once, right after the allowed route answered. The refused route's feed item can arrive later, so the answer was 404
+  (route unknown) instead of 403. The check now waits up to 60 s (`wait_for route_refused`). The wildcard check itself
+  (`wild_mount_on`) fails when `connect on` returns an error for a wildcard conflict; that is the mount-state change above.
+
+**Open (T-B4, not done in this pass):**
+1. Approval bundle `hsulab.enrollment-approval/1` (pkg/policy, vectors, Connect approval, daemon pin, method B decision).
+2. Contract gaps for the dashboard (`/enrollments/by-code` fields, AccessRequest names, MachineDetail reductions, Machine list
+   fields, Grant and Service labels, `/people` role search, Activity device label).
+3. Machine removal with accounts (tombstone, `只移除機器` and `等上線後一併刪除帳號` options).
+4. `hsulab machine requests list|approve|deny` in the CLI.
+5. LAB check (machine-c, join secret, owner-c sees request-only access).
+6. Relay: no change beyond the existing startup order; the relay-side Goodbye reason behind the restart retries was not
+   reproduced.
