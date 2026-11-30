@@ -1466,6 +1466,8 @@ paths:
       operationId: denyAccessRequest
       summary: "Deny a pending request (dashboard session, or a one-time push action token)."
       description: |
+        The response carries `undoUntil`: the requester is told only after that time, and the decider can
+        undo the denial until then (see `undo-deny`).
         Accepts either the normal Bearer JWT, or a body `{"actionToken": ...}` issued by Connect in a
         push notification (D4). An action token is single use, bound to this request and its
         recipient, and valid until the request expires. It needs no Authorization header.
@@ -1486,6 +1488,33 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/AccessRequest"}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /requests/{id}/undo-deny:
+    post:
+      tags: [requests]
+      operationId: undoDenyAccessRequest
+      summary: "Take back a denial, inside its undo window (the user who denied it only)."
+      description: |
+        A denial carries `undoUntil` (10 s after the deny). Inside that window the decider can undo it: the
+        request is PENDING again with its original `expiresAt`, and the requester's denial notification is
+        removed before it is sent. The notification is sent only after the window ends. A repeat undo by the
+        same decider returns the same PENDING state. After the window: 409 `undo_expired`. Not denied, or
+        undone by someone else: 409 `request_not_denied`. Denied by another user: 403 `not_the_decider`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: The request, PENDING again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccessRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
@@ -2532,6 +2561,10 @@ components:
           type: [string, "null"]
           format: date-time
           description: "End of the grant an approved request created. Null while pending or denied, and for a grant that never expires."
+        undoUntil:
+          type: [string, "null"]
+          format: date-time
+          description: "End of the window in which the decider can undo a denial (deny time + 10 s). Present only while it is in the future; null otherwise."
         permissions:
           type: array
           items: {type: string, enum: [VIEW, FORWARD, SSH]}

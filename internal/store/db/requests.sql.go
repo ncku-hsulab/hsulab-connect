@@ -31,7 +31,7 @@ SET status = $1,
     decided_at = now(),
     grant_id = $3
 WHERE id = $4 AND status = 'PENDING'
-RETURNING id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at
+RETURNING id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at, undo_until, undo_previous_status, undo_previous_expires_at, undone_at, undone_by_id, decision_final_at
 `
 
 type DecideAccessRequestParams struct {
@@ -65,6 +65,12 @@ func (q *Queries) DecideAccessRequest(ctx context.Context, arg DecideAccessReque
 		&i.DecidedAt,
 		&i.GrantID,
 		&i.CreatedAt,
+		&i.UndoUntil,
+		&i.UndoPreviousStatus,
+		&i.UndoPreviousExpiresAt,
+		&i.UndoneAt,
+		&i.UndoneByID,
+		&i.DecisionFinalAt,
 	)
 	return i, err
 }
@@ -130,8 +136,42 @@ func (q *Queries) ExpirePendingAccessRequestsReturning(ctx context.Context) ([]E
 	return items, nil
 }
 
+const finalizeDeniedRequests = `-- name: FinalizeDeniedRequests :many
+UPDATE machine_access_requests
+SET decision_final_at = now()
+WHERE status = 'DENIED' AND decision_final_at IS NULL AND undone_at IS NULL AND undo_until <= now()
+RETURNING id, machine_id, decided_by_id
+`
+
+type FinalizeDeniedRequestsRow struct {
+	ID          uuid.UUID
+	MachineID   uuid.UUID
+	DecidedByID uuid.NullUUID
+}
+
+// Final decision: denials whose window has ended without an undo. Returns them for the audit trail.
+func (q *Queries) FinalizeDeniedRequests(ctx context.Context) ([]FinalizeDeniedRequestsRow, error) {
+	rows, err := q.db.Query(ctx, finalizeDeniedRequests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FinalizeDeniedRequestsRow{}
+	for rows.Next() {
+		var i FinalizeDeniedRequestsRow
+		if err := rows.Scan(&i.ID, &i.MachineID, &i.DecidedByID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAccessRequest = `-- name: GetAccessRequest :one
-SELECT id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at FROM machine_access_requests WHERE id = $1
+SELECT id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at, undo_until, undo_previous_status, undo_previous_expires_at, undone_at, undone_by_id, decision_final_at FROM machine_access_requests WHERE id = $1
 `
 
 func (q *Queries) GetAccessRequest(ctx context.Context, id uuid.UUID) (MachineAccessRequest, error) {
@@ -152,6 +192,12 @@ func (q *Queries) GetAccessRequest(ctx context.Context, id uuid.UUID) (MachineAc
 		&i.DecidedAt,
 		&i.GrantID,
 		&i.CreatedAt,
+		&i.UndoUntil,
+		&i.UndoPreviousStatus,
+		&i.UndoPreviousExpiresAt,
+		&i.UndoneAt,
+		&i.UndoneByID,
+		&i.DecisionFinalAt,
 	)
 	return i, err
 }
@@ -164,7 +210,7 @@ INSERT INTO machine_access_requests (
     $1, $2, $3, $4, $5,
     $6, $7, $8
 )
-RETURNING id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at
+RETURNING id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at, undo_until, undo_previous_status, undo_previous_expires_at, undone_at, undone_by_id, decision_final_at
 `
 
 type InsertAccessRequestParams struct {
@@ -205,12 +251,18 @@ func (q *Queries) InsertAccessRequest(ctx context.Context, arg InsertAccessReque
 		&i.DecidedAt,
 		&i.GrantID,
 		&i.CreatedAt,
+		&i.UndoUntil,
+		&i.UndoPreviousStatus,
+		&i.UndoPreviousExpiresAt,
+		&i.UndoneAt,
+		&i.UndoneByID,
+		&i.DecisionFinalAt,
 	)
 	return i, err
 }
 
 const listIncomingAccessRequests = `-- name: ListIncomingAccessRequests :many
-SELECT r.id, r.machine_id, r.requester_user_id, r.device_key_id, r.permissions, r.ssh_accounts, r.duration_sec, r.reason, r.status, r.expires_at, r.decided_by_id, r.decided_at, r.grant_id, r.created_at FROM machine_access_requests r
+SELECT r.id, r.machine_id, r.requester_user_id, r.device_key_id, r.permissions, r.ssh_accounts, r.duration_sec, r.reason, r.status, r.expires_at, r.decided_by_id, r.decided_at, r.grant_id, r.created_at, r.undo_until, r.undo_previous_status, r.undo_previous_expires_at, r.undone_at, r.undone_by_id, r.decision_final_at FROM machine_access_requests r
 JOIN machines m ON m.id = r.machine_id
 WHERE m.owner_user_id = $1 OR ($2::boolean AND m.kind = 'LAB')
 ORDER BY r.created_at DESC
@@ -248,6 +300,12 @@ func (q *Queries) ListIncomingAccessRequests(ctx context.Context, arg ListIncomi
 			&i.DecidedAt,
 			&i.GrantID,
 			&i.CreatedAt,
+			&i.UndoUntil,
+			&i.UndoPreviousStatus,
+			&i.UndoPreviousExpiresAt,
+			&i.UndoneAt,
+			&i.UndoneByID,
+			&i.DecisionFinalAt,
 		); err != nil {
 			return nil, err
 		}
@@ -260,7 +318,7 @@ func (q *Queries) ListIncomingAccessRequests(ctx context.Context, arg ListIncomi
 }
 
 const listOutgoingAccessRequests = `-- name: ListOutgoingAccessRequests :many
-SELECT id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at FROM machine_access_requests
+SELECT id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at, undo_until, undo_previous_status, undo_previous_expires_at, undone_at, undone_by_id, decision_final_at FROM machine_access_requests
 WHERE requester_user_id = $1
 ORDER BY created_at DESC
 LIMIT $2
@@ -295,6 +353,12 @@ func (q *Queries) ListOutgoingAccessRequests(ctx context.Context, arg ListOutgoi
 			&i.DecidedAt,
 			&i.GrantID,
 			&i.CreatedAt,
+			&i.UndoUntil,
+			&i.UndoPreviousStatus,
+			&i.UndoPreviousExpiresAt,
+			&i.UndoneAt,
+			&i.UndoneByID,
+			&i.DecisionFinalAt,
 		); err != nil {
 			return nil, err
 		}
@@ -304,4 +368,92 @@ func (q *Queries) ListOutgoingAccessRequests(ctx context.Context, arg ListOutgoi
 		return nil, err
 	}
 	return items, nil
+}
+
+const restoreDeniedAccessRequest = `-- name: RestoreDeniedAccessRequest :one
+UPDATE machine_access_requests
+SET status = 'PENDING', decided_by_id = NULL, decided_at = NULL,
+    undone_at = now(), undone_by_id = $1
+WHERE id = $2 AND status = 'DENIED' AND undone_at IS NULL AND decision_final_at IS NULL
+  AND undo_until > now() AND expires_at > now()
+RETURNING id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at, undo_until, undo_previous_status, undo_previous_expires_at, undone_at, undone_by_id, decision_final_at
+`
+
+type RestoreDeniedAccessRequestParams struct {
+	UndoneByID uuid.NullUUID
+	ID         uuid.UUID
+}
+
+// Undo: only inside the window, only for a denial that is not final and not undone yet.
+func (q *Queries) RestoreDeniedAccessRequest(ctx context.Context, arg RestoreDeniedAccessRequestParams) (MachineAccessRequest, error) {
+	row := q.db.QueryRow(ctx, restoreDeniedAccessRequest, arg.UndoneByID, arg.ID)
+	var i MachineAccessRequest
+	err := row.Scan(
+		&i.ID,
+		&i.MachineID,
+		&i.RequesterUserID,
+		&i.DeviceKeyID,
+		&i.Permissions,
+		&i.SshAccounts,
+		&i.DurationSec,
+		&i.Reason,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.DecidedByID,
+		&i.DecidedAt,
+		&i.GrantID,
+		&i.CreatedAt,
+		&i.UndoUntil,
+		&i.UndoPreviousStatus,
+		&i.UndoPreviousExpiresAt,
+		&i.UndoneAt,
+		&i.UndoneByID,
+		&i.DecisionFinalAt,
+	)
+	return i, err
+}
+
+const setDenyUndoWindow = `-- name: SetDenyUndoWindow :one
+UPDATE machine_access_requests
+SET undo_until = $1,
+    undo_previous_status = 'PENDING',
+    undo_previous_expires_at = $2
+WHERE id = $3 AND status = 'DENIED'
+RETURNING id, machine_id, requester_user_id, device_key_id, permissions, ssh_accounts, duration_sec, reason, status, expires_at, decided_by_id, decided_at, grant_id, created_at, undo_until, undo_previous_status, undo_previous_expires_at, undone_at, undone_by_id, decision_final_at
+`
+
+type SetDenyUndoWindowParams struct {
+	UndoUntil         pgtype.Timestamptz
+	PreviousExpiresAt pgtype.Timestamptz
+	ID                uuid.UUID
+}
+
+// Called in the deny transaction, right after DecideAccessRequest. Records the window and the state an undo
+// restores: PENDING with the same expires_at.
+func (q *Queries) SetDenyUndoWindow(ctx context.Context, arg SetDenyUndoWindowParams) (MachineAccessRequest, error) {
+	row := q.db.QueryRow(ctx, setDenyUndoWindow, arg.UndoUntil, arg.PreviousExpiresAt, arg.ID)
+	var i MachineAccessRequest
+	err := row.Scan(
+		&i.ID,
+		&i.MachineID,
+		&i.RequesterUserID,
+		&i.DeviceKeyID,
+		&i.Permissions,
+		&i.SshAccounts,
+		&i.DurationSec,
+		&i.Reason,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.DecidedByID,
+		&i.DecidedAt,
+		&i.GrantID,
+		&i.CreatedAt,
+		&i.UndoUntil,
+		&i.UndoPreviousStatus,
+		&i.UndoPreviousExpiresAt,
+		&i.UndoneAt,
+		&i.UndoneByID,
+		&i.DecisionFinalAt,
+	)
+	return i, err
 }

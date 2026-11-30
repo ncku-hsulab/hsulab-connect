@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -41,6 +42,21 @@ type Event struct {
 	Recipient string         `json:"recipient"`
 	Data      map[string]any `json:"data"`
 	Actions   []Action       `json:"actions,omitempty"`
+}
+
+// EnqueueAt stores an event that the dispatcher must not send before at. The wait is in the outbox, not in a
+// timer, so it survives a restart. Re-enqueueing the same ID is a no-op.
+func EnqueueAt(ctx context.Context, q *db.Queries, ev Event, at time.Time) error {
+	if ev.ID == "" || len(ev.ID) > 200 {
+		return errors.New("notifybridge: event ID must be 1..200 characters")
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("notifybridge: encode event: %w", err)
+	}
+	return q.InsertDelayedBridgeOutbox(ctx, db.InsertDelayedBridgeOutboxParams{
+		ID: ev.ID, Channel: "notify", Payload: raw, NextAttemptAt: pgtype.Timestamptz{Time: at, Valid: true},
+	})
 }
 
 // Enqueue stores an event. Re-enqueueing the same ID is a no-op.

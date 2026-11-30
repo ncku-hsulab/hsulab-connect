@@ -64,6 +64,19 @@ func (q *Queries) DeleteBridgeOutboxDoneBefore(ctx context.Context, cutoff pgtyp
 	return result.RowsAffected(), nil
 }
 
+const deleteUnsentBridgeOutbox = `-- name: DeleteUnsentBridgeOutbox :execrows
+DELETE FROM bridge_outbox WHERE id = $1 AND done_at IS NULL AND attempts = 0
+`
+
+// Undo: removes a notification that has not been delivered (or claimed) yet.
+func (q *Queries) DeleteUnsentBridgeOutbox(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnsentBridgeOutbox, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertActionToken = `-- name: InsertActionToken :exec
 INSERT INTO action_tokens (jti, request_id, recipient_user_id, action, expires_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -107,6 +120,32 @@ func (q *Queries) InsertBridgeOutbox(ctx context.Context, arg InsertBridgeOutbox
 		arg.Channel,
 		arg.MachineID,
 		arg.Payload,
+	)
+	return err
+}
+
+const insertDelayedBridgeOutbox = `-- name: InsertDelayedBridgeOutbox :exec
+INSERT INTO bridge_outbox (id, channel, machine_id, payload, next_attempt_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (id) DO NOTHING
+`
+
+type InsertDelayedBridgeOutboxParams struct {
+	ID            string
+	Channel       string
+	MachineID     uuid.NullUUID
+	Payload       []byte
+	NextAttemptAt pgtype.Timestamptz
+}
+
+// A notification that must not be sent before next_attempt_at (deny undo window).
+func (q *Queries) InsertDelayedBridgeOutbox(ctx context.Context, arg InsertDelayedBridgeOutboxParams) error {
+	_, err := q.db.Exec(ctx, insertDelayedBridgeOutbox,
+		arg.ID,
+		arg.Channel,
+		arg.MachineID,
+		arg.Payload,
+		arg.NextAttemptAt,
 	)
 	return err
 }

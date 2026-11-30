@@ -168,20 +168,26 @@ type Machine struct {
 }
 
 type MachineAccessRequest struct {
-	ID              uuid.UUID
-	MachineID       uuid.UUID
-	RequesterUserID uuid.UUID
-	DeviceKeyID     uuid.UUID
-	Permissions     []string
-	SshAccounts     []string
-	DurationSec     pgtype.Int4
-	Reason          string
-	Status          string
-	ExpiresAt       pgtype.Timestamptz
-	DecidedByID     uuid.NullUUID
-	DecidedAt       pgtype.Timestamptz
-	GrantID         uuid.NullUUID
-	CreatedAt       pgtype.Timestamptz
+	ID                    uuid.UUID
+	MachineID             uuid.UUID
+	RequesterUserID       uuid.UUID
+	DeviceKeyID           uuid.UUID
+	Permissions           []string
+	SshAccounts           []string
+	DurationSec           pgtype.Int4
+	Reason                string
+	Status                string
+	ExpiresAt             pgtype.Timestamptz
+	DecidedByID           uuid.NullUUID
+	DecidedAt             pgtype.Timestamptz
+	GrantID               uuid.NullUUID
+	CreatedAt             pgtype.Timestamptz
+	UndoUntil             pgtype.Timestamptz
+	UndoPreviousStatus    pgtype.Text
+	UndoPreviousExpiresAt pgtype.Timestamptz
+	UndoneAt              pgtype.Timestamptz
+	UndoneByID            uuid.NullUUID
+	DecisionFinalAt       pgtype.Timestamptz
 }
 
 type MachineAccountConfirmation struct {

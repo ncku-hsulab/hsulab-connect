@@ -54,3 +54,29 @@ UPDATE machine_access_requests
 SET status = 'EXPIRED', decided_at = now()
 WHERE status = 'PENDING' AND expires_at <= now()
 RETURNING id, machine_id, requester_user_id;
+
+-- name: SetDenyUndoWindow :one
+-- Called in the deny transaction, right after DecideAccessRequest. Records the window and the state an undo
+-- restores: PENDING with the same expires_at.
+UPDATE machine_access_requests
+SET undo_until = @undo_until,
+    undo_previous_status = 'PENDING',
+    undo_previous_expires_at = @previous_expires_at
+WHERE id = @id AND status = 'DENIED'
+RETURNING *;
+
+-- name: RestoreDeniedAccessRequest :one
+-- Undo: only inside the window, only for a denial that is not final and not undone yet.
+UPDATE machine_access_requests
+SET status = 'PENDING', decided_by_id = NULL, decided_at = NULL,
+    undone_at = now(), undone_by_id = @undone_by_id
+WHERE id = @id AND status = 'DENIED' AND undone_at IS NULL AND decision_final_at IS NULL
+  AND undo_until > now() AND expires_at > now()
+RETURNING *;
+
+-- name: FinalizeDeniedRequests :many
+-- Final decision: denials whose window has ended without an undo. Returns them for the audit trail.
+UPDATE machine_access_requests
+SET decision_final_at = now()
+WHERE status = 'DENIED' AND decision_final_at IS NULL AND undone_at IS NULL AND undo_until <= now()
+RETURNING id, machine_id, decided_by_id;

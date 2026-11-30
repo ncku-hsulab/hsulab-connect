@@ -1535,3 +1535,32 @@ Connect side of the route integration. Migration: none.
 - **`GET /healthz`** (root path, not under `/api/v1`) on the public listener. Unauthenticated, no database call.
   Answers 200 `{"ok":true}` with `Cache-Control: no-store`. CORS is the same as for every route (the Portal dashboard
   origin only). Documented in `api/openapi.yaml` with a path-level `servers` override.
+
+### 12.1a (continued) Implementation status (deny undo, 2026-11-30)
+
+Migration `00015_deny_undo`. A denial can be taken back by its decider for 10 seconds. The requester's notification
+waits in the outbox until that window ends, so an undo never reaches the requester.
+
+- **`POST /api/v1/requests/{id}/deny`** keeps its response and adds `undoUntil` (deny time + 10 s, date-time). The
+  request also records `undo_previous_status` (always `PENDING`) and `undo_previous_expires_at` (the original
+  `expiresAt`), so the restore is exact.
+- **`POST /api/v1/requests/{id}/undo-deny`** (new), for the decider only:
+  - inside the window: 200, the request is PENDING with the same `expiresAt`, `undoUntil` null, `decidedAt` and
+    `decidedBy` cleared. The notification is removed from the outbox in the same transaction;
+  - a repeat by the same decider returns the same PENDING state (idempotent);
+  - after the window: 409 `undo_expired`; if the request expired meanwhile: 409 `request_expired`;
+  - not denied, or undone by someone else: 409 `request_not_denied`; denied by another user: 403 `not_the_decider`.
+- **Requester notification.** `connect.access_decided` with `status: DENIED` is queued in `bridge_outbox` with
+  `next_attempt_at = undoUntil` and the ID `connect.access_decided:<requestId>:DENIED`. It is not sent before the
+  window ends, and it is never sent if the decision is undone (the row is deleted while unsent: `attempts = 0`
+  and not done). A row already claimed cannot be deleted by an undo. Approvals are unchanged (sent at once).
+- **Final decision.** A job (every 5 s, `RunDenialFinalizer`) sets `decision_final_at` on denials whose window has
+  ended without an undo, and writes audit `request.decision_final`. It is idempotent.
+- **Audit.** `request.denied` (with `undoUntil`), `request.deny_undone` (with the restored `expiresAt`), and
+  `request.decision_final`.
+- **Read model.** `undoUntil` on every AccessRequest while the window is in the future; null otherwise.
+- **Note for the dashboard and CLI.** An approver who denied from a push action used its one-time token, so the token
+  cannot be used again; undo goes through the signed-in session (`POST .../undo-deny` with the bearer token).
+- **Tests.** `internal/api/deny_undo_test.go` (restore with the same `expiresAt`, 403 for the requester, idempotent
+  repeat, 409 after the window, the notification sent once after the window, the final decision recorded once),
+  `internal/notifybridge/delayed_test.go` (not due before its time; an undo removes only an unsent row).

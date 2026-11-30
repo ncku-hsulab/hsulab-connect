@@ -159,6 +159,7 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("POST "+APIPrefix+"/requests/{id}/approve", auth(s.approveRequest))
 	route("POST "+APIPrefix+"/requests/{id}/deny", s.denyRequest)
 	route("POST "+APIPrefix+"/requests/{id}/cancel", auth(s.cancelRequest))
+	route("POST "+APIPrefix+"/requests/{id}/undo-deny", auth(s.undoDeny))
 
 	route("GET "+APIPrefix+"/device-keys", auth(s.listDeviceKeys))
 	route("POST "+APIPrefix+"/device-keys", auth(s.createDeviceKey))

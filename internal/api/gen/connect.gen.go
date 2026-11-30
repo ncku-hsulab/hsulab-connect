@@ -1123,6 +1123,9 @@ type AccessRequest struct {
 	RequesterUserId openapi_types.UUID  `json:"requesterUserId"`
 	SshAccounts     []string            `json:"sshAccounts"`
 	Status          AccessRequestStatus `json:"status"`
+
+	// UndoUntil End of the window in which the decider can undo a denial (deny time + 10 s). Present only while it is in the future; null otherwise.
+	UndoUntil *time.Time `json:"undoUntil"`
 }
 
 // AccessRequestPermissions defines model for AccessRequest.Permissions.

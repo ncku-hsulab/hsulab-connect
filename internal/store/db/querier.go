@@ -51,9 +51,13 @@ type Querier interface {
 	DeleteRouteStateForMachine(ctx context.Context, machineID uuid.UUID) error
 	// Expiry job: drops tombstones whose removal reported a result, expired, or whose window ended.
 	DeleteSettledTombstones(ctx context.Context) (int64, error)
+	// Undo: removes a notification that has not been delivered (or claimed) yet.
+	DeleteUnsentBridgeOutbox(ctx context.Context, id string) (int64, error)
 	ExpirePendingAccessRequests(ctx context.Context) (int64, error)
 	// Expiry job: moves overdue requests to EXPIRED and returns them so the requester can be notified.
 	ExpirePendingAccessRequestsReturning(ctx context.Context) ([]ExpirePendingAccessRequestsReturningRow, error)
+	// Final decision: denials whose window has ended without an undo. Returns them for the audit trail.
+	FinalizeDeniedRequests(ctx context.Context) ([]FinalizeDeniedRequestsRow, error)
 	GetAccessRequest(ctx context.Context, id uuid.UUID) (MachineAccessRequest, error)
 	GetAccessViewState(ctx context.Context, ownerUserID uuid.UUID) (AccessViewState, error)
 	GetAccountConfirmation(ctx context.Context, arg GetAccountConfirmationParams) (MachineAccountConfirmation, error)
@@ -86,6 +90,8 @@ type Querier interface {
 	InsertActionToken(ctx context.Context, arg InsertActionTokenParams) error
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertBridgeOutbox(ctx context.Context, arg InsertBridgeOutboxParams) error
+	// A notification that must not be sent before next_attempt_at (deny undo window).
+	InsertDelayedBridgeOutbox(ctx context.Context, arg InsertDelayedBridgeOutboxParams) error
 	// Appends to the live chain (the newest generation of the user).
 	InsertDeviceKey(ctx context.Context, arg InsertDeviceKeyParams) (UserDeviceKey, error)
 	// Starts a generation (chain reset): the root of the new chain, at an explicit generation.
@@ -183,6 +189,8 @@ type Querier interface {
 	MaxFeedSeq(ctx context.Context) (int64, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
 	NextAccessViewVersion(ctx context.Context) (int64, error)
+	// Undo: only inside the window, only for a denial that is not final and not undone yet.
+	RestoreDeniedAccessRequest(ctx context.Context, arg RestoreDeniedAccessRequestParams) (MachineAccessRequest, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.
 	RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalAccountsNotInParams) (int64, error)
 	RevokeDeviceKey(ctx context.Context, arg RevokeDeviceKeyParams) (UserDeviceKey, error)
@@ -196,6 +204,9 @@ type Querier interface {
 	// Only a queued removal takes a result; a later report for the same removalId changes nothing.
 	SetAccountRemovalResult(ctx context.Context, arg SetAccountRemovalResultParams) (int64, error)
 	SetAppliedPolicyVersion(ctx context.Context, arg SetAppliedPolicyVersionParams) (int64, error)
+	// Called in the deny transaction, right after DecideAccessRequest. Records the window and the state an undo
+	// restores: PENDING with the same expires_at.
+	SetDenyUndoWindow(ctx context.Context, arg SetDenyUndoWindowParams) (MachineAccessRequest, error)
 	SetDirectoryUserAdmin(ctx context.Context, arg SetDirectoryUserAdminParams) error
 	SetEnrollmentJoinToken(ctx context.Context, arg SetEnrollmentJoinTokenParams) error
 	// Method B carries the machine's Noise key at creation, so the MACHINE link can be checked at approval.

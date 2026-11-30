@@ -100,6 +100,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		startWorkers(ctx, cfg, st, log)
 	}
 	go retention.New(st, log, nil).Run(ctx)
+	go apiServer.RunDenialFinalizer(ctx)
 
 	errc := make(chan error, 2)
 	go func() {

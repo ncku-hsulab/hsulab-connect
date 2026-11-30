@@ -40,3 +40,13 @@ DELETE FROM bridge_outbox WHERE done_at IS NOT NULL AND done_at < @cutoff;
 
 -- name: DeleteActionTokensExpiredBefore :execrows
 DELETE FROM action_tokens WHERE expires_at < @cutoff;
+
+-- name: InsertDelayedBridgeOutbox :exec
+-- A notification that must not be sent before next_attempt_at (deny undo window).
+INSERT INTO bridge_outbox (id, channel, machine_id, payload, next_attempt_at)
+VALUES (@id, @channel, @machine_id, @payload, @next_attempt_at)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: DeleteUnsentBridgeOutbox :execrows
+-- Undo: removes a notification that has not been delivered (or claimed) yet.
+DELETE FROM bridge_outbox WHERE id = @id AND done_at IS NULL AND attempts = 0;

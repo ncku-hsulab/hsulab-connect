@@ -19,6 +19,18 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
+// DenyUndoWindow is how long a denial can be taken back by its decider (10 s). The requester's denial notification
+// waits for the window to end, so an undo never reaches the requester.
+const DenyUndoWindow = 10 * time.Second
+
+// DenialFinalizeInterval is how often the final-decision job looks for denials whose window has ended.
+const DenialFinalizeInterval = 5 * time.Second
+
+// deniedNotifyID is the notification ID of a denial. The undo deletes the outbox row with this ID.
+func deniedNotifyID(requestID uuid.UUID) string {
+	return notifybridge.TopicAccessDecided + ":" + requestID.String() + ":DENIED"
+}
+
 // RequestTTL is how long a pending request waits for an answer (24 h).
 const RequestTTL = 24 * time.Hour
 
@@ -379,6 +391,11 @@ func (s *Server) requestOut(r *http.Request, row db.MachineAccessRequest) map[st
 	if row.DecidedByID.Valid {
 		out["decidedByName"] = s.userName(ctx, q, row.DecidedByID.UUID)
 	}
+	// The end of the undo window, while a denial can still be taken back. Null otherwise.
+	out["undoUntil"] = nil
+	if row.Status == "DENIED" && row.UndoUntil.Valid && !row.UndoneAt.Valid && row.UndoUntil.Time.After(s.now()) {
+		out["undoUntil"] = row.UndoUntil.Time
+	}
 	return out
 }
 
@@ -675,11 +692,21 @@ func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID
 			}
 			return internalErr(err)
 		}
-		out = denied
-		if err := s.audit(ctx, q, actor, &m.ID, "request.denied", id.String(), nil); err != nil {
+		// The undo window: the previous pending state (with its expiresAt) is recorded for the restore.
+		undoUntil := s.now().Add(DenyUndoWindow)
+		windowed, err := q.SetDenyUndoWindow(ctx, db.SetDenyUndoWindowParams{
+			ID:                denied.ID,
+			UndoUntil:         pgtype.Timestamptz{Time: undoUntil, Valid: true},
+			PreviousExpiresAt: req.ExpiresAt,
+		})
+		if err != nil {
+			return internalErr(err)
+		}
+		out = windowed
+		if err := s.audit(ctx, q, actor, &m.ID, "request.denied", id.String(), map[string]any{"undoUntil": undoUntil.UTC().Format(time.RFC3339)}); err != nil {
 			return err
 		}
-		return s.notifyDecided(ctx, q, req, "DENIED", uuid.NullUUID{UUID: actor, Valid: true}, pgtype.Timestamptz{})
+		return s.notifyDeniedAfterWindow(ctx, q, req, actor, undoUntil)
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -731,4 +758,134 @@ func (s *Server) cancelRequest(w http.ResponseWriter, r *http.Request, p princip
 		return
 	}
 	writeJSON(w, http.StatusOK, s.requestOut(r, out))
+}
+
+// notifyDeniedAfterWindow queues the requester's denial notification for the end of the undo window. It is in the
+// outbox with next_attempt_at set, so it is not sent before then and an undo removes it (PROTOCOL.md 12.1a).
+func (s *Server) notifyDeniedAfterWindow(ctx context.Context, q *db.Queries, req db.MachineAccessRequest, decider uuid.UUID, undoUntil time.Time) error {
+	ev := deniedEvent(ctx, q, req, uuid.NullUUID{UUID: decider, Valid: true}, pgtype.Timestamptz{})
+	return notifybridge.EnqueueAt(ctx, q, ev, undoUntil)
+}
+
+// deniedEvent builds the access_decided notification of a denial. It shares its ID with the delayed send.
+func deniedEvent(ctx context.Context, q *db.Queries, req db.MachineAccessRequest, decider uuid.NullUUID, until pgtype.Timestamptz) notifybridge.Event {
+	data := map[string]any{"requestId": req.ID.String(), "machineId": req.MachineID.String(), "status": "DENIED", "until": nil}
+	if name := notifybridge.MachineName(ctx, q, req.MachineID); name != "" {
+		data["machineName"] = name
+	}
+	if decider.Valid {
+		data["deciderUserId"] = decider.UUID.String()
+	}
+	if until.Valid {
+		data["until"] = until.Time.UTC().Format(time.RFC3339)
+	}
+	return notifybridge.Event{
+		ID:        deniedNotifyID(req.ID),
+		Topic:     notifybridge.TopicAccessDecided,
+		Recipient: req.RequesterUserID.String(),
+		Data:      data,
+	}
+}
+
+// undoDeny handles POST /requests/{id}/undo-deny. Only the user who denied the request may undo it, and only inside
+// the undo window. The request is PENDING again with its original expiresAt, and the requester's notification is
+// removed from the outbox. A second undo by the same user returns the same PENDING state.
+func (s *Server) undoDeny(w http.ResponseWriter, r *http.Request, p principal) {
+	id, err := pathUUID(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	ctx := r.Context()
+	var out db.MachineAccessRequest
+	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		req, err := q.GetAccessRequest(ctx, id)
+		if err != nil {
+			if noRows(err) {
+				return notFound()
+			}
+			return internalErr(err)
+		}
+		if req.UndoneAt.Valid {
+			// Idempotent for the decider: the state the first undo left behind.
+			if req.UndoneByID.Valid && req.UndoneByID.UUID == p.UserID {
+				out = req
+				return nil
+			}
+			return conflict("request_not_denied", "the denial was already undone")
+		}
+		if req.Status != "DENIED" {
+			return conflict("request_not_denied", "the request is not denied")
+		}
+		if !req.DecidedByID.Valid || req.DecidedByID.UUID != p.UserID {
+			return forbidden("not_the_decider")
+		}
+		now := s.now()
+		if !req.UndoUntil.Valid || !req.UndoUntil.Time.After(now) || req.DecisionFinalAt.Valid {
+			return conflict("undo_expired", "the undo window has ended")
+		}
+		if !req.ExpiresAt.Time.After(now) {
+			return conflict("request_expired", "the request expired; it cannot be restored")
+		}
+		restored, err := q.RestoreDeniedAccessRequest(ctx, db.RestoreDeniedAccessRequestParams{
+			ID: id, UndoneByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
+		})
+		if err != nil {
+			if noRows(err) {
+				return conflict("undo_expired", "the undo window has ended")
+			}
+			return internalErr(err)
+		}
+		if _, err := q.DeleteUnsentBridgeOutbox(ctx, deniedNotifyID(id)); err != nil {
+			return internalErr(err)
+		}
+		out = restored
+		return s.audit(ctx, q, p.UserID, &req.MachineID, "request.deny_undone", id.String(), map[string]any{"restoredExpiresAt": restored.ExpiresAt.Time.UTC().Format(time.RFC3339)})
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.requestOut(r, out))
+}
+
+// FinalizeDenials records the final decision of each denial whose undo window has ended without an undo. It is
+// idempotent: decision_final_at is set once. It returns how many denials it finalized.
+func (s *Server) FinalizeDenials(ctx context.Context) (int, error) {
+	n := 0
+	err := s.st.InTx(ctx, func(q *db.Queries) error {
+		rows, err := q.FinalizeDeniedRequests(ctx)
+		if err != nil {
+			return internalErr(err)
+		}
+		n = len(rows)
+		for _, row := range rows {
+			actor := uuid.Nil
+			if row.DecidedByID.Valid {
+				actor = row.DecidedByID.UUID
+			}
+			machine := row.MachineID
+			if err := s.audit(ctx, q, actor, &machine, "request.decision_final", row.ID.String(), map[string]any{"decision": "DENIED"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
+// RunDenialFinalizer finalizes denials until ctx ends. A failed pass is logged and retried on the next tick.
+func (s *Server) RunDenialFinalizer(ctx context.Context) {
+	t := time.NewTicker(DenialFinalizeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := s.FinalizeDenials(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("denial finalize failed", "error", err.Error())
+			}
+		}
+	}
 }
