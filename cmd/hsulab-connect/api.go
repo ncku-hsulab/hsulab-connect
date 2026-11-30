@@ -37,6 +37,10 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// A new pod's first dials can be refused until network policy admits it; wait instead of crash-looping.
+	if err := waitForDatabase(ctx, cfg.DatabaseURL, migrateConnectWait, log); err != nil {
+		return err
+	}
 	if cfg.MigrateEnabled {
 		if err := store.MigrateWithSession(ctx, cfg.DatabaseURL, os.DirFS(cfg.MigrationsDir), migrateSession); err != nil {
 			return err
