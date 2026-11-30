@@ -18,6 +18,7 @@ The production manifests, Flux delivery, receiver steps, Secrets, DNS and the op
 | `HSULAB_PORTAL_BRIDGE_TOKEN` | api | `connect-portal-bridge` Secret (Portal operator path) |
 | `CONNECT_ACTION_TOKEN_KEY`, `CONNECT_SSH_CA_SEAL_KEY` | api | `connect-runtime` Secret |
 | `HSULAB_RELAY_*` | relay | mounted cert-manager Secrets, `/tls/*` |
+| `HSULAB_PORTAL_BRIDGE_URL` | api | in-cluster Portal API (falls back to `CONNECT_PORTAL_ORIGIN`) |
 | `/migrations` | migration Job (`hsulab-connect migrate`) | image |
 
-The migration subcommand is required by the Portal release sequence. It is not yet implemented, so the first production release waits on it (see the Portal runbook).
+`hsulab-connect migrate` runs the goose migrations once and sets `statement_timeout=0` for its session. The Portal release Job calls it. Serving pods never migrate (`CONNECT_MIGRATE=false`). The image also needs PROXY v2 parsing on the relay TCP listener, the `HSULAB_PORTAL_BRIDGE_URL` client, and `X-HsuLab-Route` handling on `:8080`.
