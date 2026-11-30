@@ -272,6 +272,8 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 		r.reportLocalAccounts(c.machineID, body.LocalAccounts)
 	case *controlv1.Envelope_RouteState:
 		r.reportRouteState(c.machineID, body.RouteState)
+	case *controlv1.Envelope_DirectoryStatus:
+		r.reportDirectoryStatus(c.machineID, body.DirectoryStatus)
 	case *controlv1.Envelope_HostKeys:
 		r.handleHostKeys(c, body.HostKeys)
 	case *controlv1.Envelope_CommandResult:

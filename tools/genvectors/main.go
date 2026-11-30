@@ -1269,4 +1269,6 @@ func main() {
 	write(dir, "portal-key-pin.json", portalKeyPinVectors())
 
 	write(dir, "passkey-root.json", passkeyRootVectors())
+
+	write(dir, "enrollment-approval.json", approvalVectors())
 }

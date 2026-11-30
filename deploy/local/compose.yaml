@@ -129,6 +129,17 @@ services:
     depends_on: [devportal, connect-relay]
     networks: [e2e]
 
+  # machine-c is enrolled as a LAB machine by an administrator (the LAB check in e2e.sh).
+  machine-c:
+    image: hsulab-e2e-node:local
+    pull_policy: never
+    hostname: machine-c
+    environment: {ROLE: machine}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
   laptop:
     image: hsulab-e2e-node:local
     pull_policy: never

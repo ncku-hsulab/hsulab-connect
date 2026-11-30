@@ -327,10 +327,28 @@ func (s *Server) requestItems(r *http.Request, rows []db.MachineAccessRequest) [
 // requestOut is the wire shape of an AccessRequest: requestJSON plus requesterDevice, the key ID and
 // label of the device the request names. The approver binds the grant to that key.
 func (s *Server) requestOut(r *http.Request, row db.MachineAccessRequest) map[string]any {
+	ctx := r.Context()
+	q := s.st.Queries()
 	out := requestJSON(row)
 	out["requesterDevice"] = nil
-	if key, err := s.st.Queries().GetDeviceKey(r.Context(), row.DeviceKeyID); err == nil {
+	if key, err := q.GetDeviceKey(ctx, row.DeviceKeyID); err == nil {
 		out["requesterDevice"] = map[string]any{"keyId": policy.KeyIDFor(key.PublicKey), "label": key.Label}
+	}
+	// Names and the requester's chain root, so the approver can show who asks and the grant can pin the root.
+	out["requesterName"] = s.userName(ctx, q, row.RequesterUserID)
+	out["requesterChainRootKeyId"] = nil
+	if rows, err := q.ListDeviceKeysForUser(ctx, row.RequesterUserID); err == nil {
+		if rootID, ok := chainRootKeyID(rows); ok {
+			out["requesterChainRootKeyId"] = rootID
+		}
+	}
+	out["machineName"] = ""
+	if m, err := q.GetMachine(ctx, row.MachineID); err == nil {
+		out["machineName"] = m.Name
+	}
+	out["decidedByName"] = nil
+	if row.DecidedByID.Valid {
+		out["decidedByName"] = s.userName(ctx, q, row.DecidedByID.UUID)
 	}
 	return out
 }

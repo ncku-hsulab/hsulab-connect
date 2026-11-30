@@ -18,7 +18,6 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
-	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/pkg/wordlist"
 )
@@ -374,18 +373,17 @@ func (s *Server) getEnrollmentAny(w http.ResponseWriter, r *http.Request) {
 		out := s.enrollmentJSON(enr)
 		if enr.ConsumedAt.Valid {
 			out["signerChainFingerprint"] = enr.SignerChainFingerprint.String
-			out["genesisPolicy"] = rawOrNil(enr.GenesisPolicy)
-			// The MACHINE link and the chain proof, so that the daemon can originate forwards (E2E-2 follow-ups).
-			if link, proof, ok, err := s.machineProofFor(r.Context(), enr); err != nil {
+			out["approval"] = rawOrNil(enr.GenesisPolicy)
+			// The chain proof for the machine's forwards: the owner's chain links, then the approval bundle (PROTOCOL.md 12.1a).
+			if proof, ok, err := s.machineProofFor(r.Context(), enr); err != nil {
 				s.fail(w, err)
 				return
 			} else if ok {
-				out["machineLink"] = link
 				out["machineProof"] = proof
 			}
 			// The same words the approval returned (I3): the machine key and the pinned signer chains.
 			out["machineWords"] = joinWords(wordlist.Fingerprint(enr.PublicKey))
-			if doc, ok := decodePolicy(enr.GenesisPolicy); ok {
+			if doc, ok := genesisOf(enr.GenesisPolicy); ok {
 				pins := make([]policy.SignerChain, 0, len(doc.Signers))
 				pins = append(pins, doc.Signers...)
 				out["signerChainWords"] = joinWords(wordlist.Fingerprint([]byte(signerLines(pins))))
@@ -414,15 +412,15 @@ func rawOrNil(raw []byte) any {
 	return json.RawMessage(raw)
 }
 
-// approveEnrollment handles POST /enrollments/{id}/approve (bearer token). Method B supplies the
-// deviceCode and the genesis document as `policy`; method A supplies the userCode and
-// `genesisPolicy`. The genesis document (version 1) is signed by the signer set it pins.
+// approveEnrollment handles POST /enrollments/{id}/approve (bearer token). Method B supplies the deviceCode and
+// method A the userCode, each with `approval`: one signed enrollment approval bundle (PROTOCOL.md 12.1a, "Design:
+// enrollment approval bundle"). The bundle carries the genesis (version 1 of the machine) and the MACHINE link; one
+// signature by a key of the approver's chain covers both. The approver's signing key and chain proof are inside the
+// bundle envelope.
 //
-// The kind is the genesis document's kind; the optional body `kind` must agree with it. A LAB genesis
-// needs an administrator approver and pins the current administrator chains (PROTOCOL.md 12.1a,
-// "Machine kind"). A signed join token fixes the kind to LAB and pins its own signers. The optional
-// `machineLink` is a MACHINE device link from the owner's chain, stored with the owner's chain
-// (PROTOCOL.md 12.1a, "Daemon-originated forwards").
+// The kind is the genesis document's kind. A LAB genesis needs an administrator approver and pins the current
+// administrator chains; a signed join token fixes the kind to LAB and pins its own signers. The bundle's signer must
+// be a member of a pinned chain, and the genesis owner must be the approving user.
 func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p principal) {
 	id, err := pathUUID(r)
 	if err != nil {
@@ -435,37 +433,31 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		return
 	}
 	var body struct {
-		DeviceCode    string          `json:"deviceCode"`
-		UserCode      string          `json:"userCode"`
-		Kind          string          `json:"kind"`
-		Policy        json.RawMessage `json:"policy"`
-		GenesisPolicy json.RawMessage `json:"genesisPolicy"`
-		MachineLink   json.RawMessage `json:"machineLink"`
+		DeviceCode string          `json:"deviceCode"`
+		UserCode   string          `json:"userCode"`
+		Kind       string          `json:"kind"`
+		Approval   json.RawMessage `json:"approval"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		s.fail(w, badRequest("body_json", "invalid JSON"))
 		return
 	}
-	docRaw := body.Policy
-	if len(docRaw) == 0 {
-		docRaw = body.GenesisPolicy
-	}
-	if len(docRaw) == 0 || (body.DeviceCode == "" && body.UserCode == "") {
-		s.fail(w, badRequest("body_json", "a code and the genesis policy are required"))
+	if len(body.Approval) == 0 || (body.DeviceCode == "" && body.UserCode == "") {
+		s.fail(w, badRequest("body_json", "a code and the enrollment approval are required"))
 		return
 	}
 	if body.Kind != "" && body.Kind != kindPersonal && body.Kind != kindLab {
 		s.fail(w, unprocessable("kind", "kind must be PERSONAL or LAB"))
 		return
 	}
-	env, err := policy.DecodeEnvelope(docRaw)
+	env, err := policy.DecodeEnvelope(body.Approval)
 	if err != nil {
 		s.fail(w, unprocessable("document_invalid", err.Error()))
 		return
 	}
-	// The kind only chooses which signer set to pin. AcceptPolicy below verifies the whole document
-	// against that set, so a wrong kind cannot pass.
-	preKind, err := genesisKindOf(env)
+	// The kind only chooses which signer set to pin. AcceptApproval verifies the whole bundle against that set,
+	// so a wrong kind cannot pass.
+	preKind, err := approvalKindOf(env)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -508,9 +500,6 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		if kind == kindLab && !p.Admin && !enr.JoinTokenID.Valid {
 			return forbidden("admin_required")
 		}
-		if len(body.MachineLink) == 0 {
-			return unprocessable("machine_link_required", "approval needs the MACHINE link for the machine key")
-		}
 		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
 			return internalErr(err)
 		}
@@ -518,7 +507,7 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		if err != nil {
 			return internalErr(err)
 		}
-		pins, exact, err := s.genesisSigners(ctx, q, enr, kind, p.UserID, rows)
+		pins, err := s.genesisSigners(ctx, q, enr, kind, p.UserID, rows)
 		if err != nil {
 			return err
 		}
@@ -528,12 +517,9 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		}
 		state := policy.NewMachineState(enr.ID.String(), policy.KeyIDFor(enr.PublicKey), pins)
 		state.RevokedKeys = revoked
-		doc, next, err := state.AcceptPolicy(env, s.policyVerifier(), s.now())
+		doc, next, err := state.AcceptApproval(env, s.policyVerifier(), s.now())
 		if err != nil {
 			return rejectPolicy(err)
-		}
-		if exact && !sameSigners(doc.Signers, pins) {
-			return unprocessable("genesis_signers", "the genesis signers must be exactly the pinned signer chains")
 		}
 		if doc.Kind != kind {
 			return unprocessable("document_invalid", "genesis kind changed while approving")
@@ -559,10 +545,10 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 			}
 			return internalErr(err)
 		}
-		if err := s.storeMachineLink(ctx, q, p.UserID, rows, enr.PublicKey, enr.NoiseKey, body.MachineLink); err != nil {
+		// The MACHINE link inside the bundle is stored as the chain entry of the approver's chain (the bundle is its link).
+		if err := s.storeMachineLink(ctx, q, p.UserID, rows, enr.PublicKey, enr.NoiseKey, canonical); err != nil {
 			return err
 		}
-		lines := signerLines(pins)
 		fingerprint := signerChainFingerprint(pins)
 		if _, err := q.StoreEnrollmentApproval(ctx, db.StoreEnrollmentApprovalParams{
 			ID: enr.ID, ApprovedByUserID: uuid.NullUUID{UUID: p.UserID, Valid: true}, GenesisPolicy: canonical,
@@ -602,7 +588,7 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		}
 		out["signers"] = s.signerList(ctx, q, pins)
 		out["signerChainFingerprint"] = fingerprint
-		out["signerChainWords"] = joinWords(wordlist.Fingerprint([]byte(lines)))
+		out["signerChainWords"] = joinWords(wordlist.Fingerprint([]byte(signerLines(pins))))
 		// EnrollmentApproval (I3): the words the daemon shows, for the machine key and the signer chains.
 		out["machineId"] = m.ID.String()
 		out["machineWords"] = joinWords(wordlist.Fingerprint(m.PublicKey))
@@ -615,48 +601,76 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 	writeJSON(w, http.StatusCreated, out)
 }
 
-// genesisKindOf reads the kind of a genesis document before its signers are chosen. It does not
-// establish anything about the document; AcceptPolicy does that.
-func genesisKindOf(env policy.Envelope) (string, error) {
+// approvalKindOf reads the kind of the genesis inside an approval bundle before its signers are chosen. It checks
+// only the bundle's type and the kind field; AcceptApproval verifies the rest.
+func approvalKindOf(env policy.Envelope) (string, error) {
 	payload, err := policy.DecodeBase64URL(env.Payload)
 	if err != nil {
 		return "", unprocessable("document_invalid", "payload is not base64url")
 	}
 	var pre struct {
-		Kind string `json:"kind"`
+		Type    string `json:"type"`
+		Genesis struct {
+			Kind string `json:"kind"`
+		} `json:"genesis"`
 	}
 	if err := json.Unmarshal(payload, &pre); err != nil {
 		return "", unprocessable("document_invalid", "payload is not a JSON object")
 	}
-	if pre.Kind != kindPersonal && pre.Kind != kindLab {
+	if pre.Type != policy.TypeEnrollmentApproval {
+		return "", unprocessable("document_invalid", "the approval must be an enrollment approval bundle")
+	}
+	if pre.Genesis.Kind != kindPersonal && pre.Genesis.Kind != kindLab {
 		return "", unprocessable("document_invalid", "genesis kind must be PERSONAL or LAB")
 	}
-	return pre.Kind, nil
+	return pre.Genesis.Kind, nil
+}
+
+// genesisOf returns the genesis document inside an approval bundle, for display and signer lists.
+func genesisOf(bundle []byte) (policy.MachinePolicy, bool) {
+	if len(bundle) == 0 {
+		return policy.MachinePolicy{}, false
+	}
+	env, err := policy.DecodeEnvelope(bundle)
+	if err != nil {
+		return policy.MachinePolicy{}, false
+	}
+	payload, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return policy.MachinePolicy{}, false
+	}
+	var b struct {
+		Genesis policy.MachinePolicy `json:"genesis"`
+	}
+	if err := json.Unmarshal(payload, &b); err != nil {
+		return policy.MachinePolicy{}, false
+	}
+	return b.Genesis, true
 }
 
 // genesisSigners returns the signer chains a genesis of this kind pins, and whether the document must
 // list exactly those chains. A join token pins its own signers. A LAB genesis pins the current
 // administrator chains. A personal genesis pins the approver's own chain.
-func (s *Server) genesisSigners(ctx context.Context, q *db.Queries, enr db.MachineEnrollment, kind string, approver uuid.UUID, rows []db.UserDeviceKey) ([]policy.SignerChain, bool, error) {
+func (s *Server) genesisSigners(ctx context.Context, q *db.Queries, enr db.MachineEnrollment, kind string, approver uuid.UUID, rows []db.UserDeviceKey) ([]policy.SignerChain, error) {
 	switch {
 	case enr.JoinTokenID.Valid:
 		pins, err := s.joinTokenSigners(ctx, q, enr.JoinTokenID.UUID)
-		return pins, true, err
+		return pins, err
 	case kind == kindLab:
 		pins, _, err := s.adminSignerChains(ctx, q)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if len(pins) == 0 {
-			return nil, false, unprocessable("no_admin_signers", "no administrator with a device chain can sign a lab machine")
+			return nil, unprocessable("no_admin_signers", "no administrator with a device chain can sign a lab machine")
 		}
-		return pins, true, nil
+		return pins, nil
 	default:
 		root, ok := chainRootKeyID(rows)
 		if !ok {
-			return nil, false, unprocessable("no_signer_chain", "the approver has no chain root")
+			return nil, unprocessable("no_signer_chain", "the approver has no chain root")
 		}
-		return []policy.SignerChain{{UserID: approver.String(), RootKeyID: root}}, false, nil
+		return []policy.SignerChain{{UserID: approver.String(), RootKeyID: root}}, nil
 	}
 }
 
@@ -790,25 +804,6 @@ func signerChainFingerprint(signers []policy.SignerChain) string {
 	return "sha256:" + hexSHA256([]byte(signerLines(signers)))
 }
 
-// sameSigners reports whether two signer sets name the same users and chain roots.
-func sameSigners(a, b []policy.SignerChain) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	key := func(s policy.SignerChain) string { return s.UserID + " " + s.RootKeyID }
-	as := make([]string, 0, len(a))
-	bs := make([]string, 0, len(b))
-	for _, x := range a {
-		as = append(as, key(x))
-	}
-	for _, x := range b {
-		bs = append(bs, key(x))
-	}
-	slices.Sort(as)
-	slices.Sort(bs)
-	return slices.Equal(as, bs)
-}
-
 // previewEnrollment handles GET /enrollments/by-code/{userCode} (bearer token). The approver sees
 // the pending method A enrollment before signing: the kind (`?kind=PERSONAL|LAB`, default the
 // requested kind, LAB for a join token), the signer chains the genesis pins with their names and
@@ -851,7 +846,7 @@ func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		s.fail(w, internalErr(err))
 		return
 	}
-	pins, _, err := s.genesisSigners(ctx, q, enr, kind, p.UserID, rows)
+	pins, err := s.genesisSigners(ctx, q, enr, kind, p.UserID, rows)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -872,7 +867,22 @@ func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		Grants:        []policy.Grant{},
 		IssuedAt:      policy.NewTimestamp(s.now()),
 	}
-	raw, err := jcs.Marshal(draft)
+	// The MACHINE link sits at the approver's next chain position, so the draft names that position (PROTOCOL.md 12.1a).
+	approverChain, err := s.chainOf(ctx, rows, p.UserID.String())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	machineKey, err := policy.NewEd25519Key(enr.PublicKey)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	link := policy.DeviceLink{
+		Type: policy.TypeDeviceLink, UserID: p.UserID.String(), ChainSeq: approverChain.Length, PrevHash: approverChain.HeadHash,
+		NewKey: machineKey.Ref(enr.Name), NoiseKey: policy.EncodeBase64URL(enr.NoiseKey), Label: enr.Name, Kind: policy.KindMachine,
+	}
+	raw, err := policy.NewApprovalPayload(draft, link)
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
@@ -887,7 +897,7 @@ func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		"signers":                signers,
 		"signerChainFingerprint": fingerprint,
 		"signerChainWords":       joinWords(wordlist.Fingerprint([]byte(signerLines(pins)))),
-		"genesisDraft": map[string]any{
+		"approvalDraft": map[string]any{
 			"payload":   policy.EncodeBase64URL(raw),
 			"challenge": policy.HashBase64URL(raw),
 		},

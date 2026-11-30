@@ -125,7 +125,14 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, p principa
 			// Administrators see every machine in full, read-only.
 			a.full = true
 		}
-		items = append(items, machineJSON(a))
+		out := machineJSON(a)
+		if a.full {
+			if err := s.machineListExtras(ctx, q, p, a, m, out); err != nil {
+				s.fail(w, err)
+				return
+			}
+		}
+		items = append(items, out)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -164,13 +171,29 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 	if err != nil {
 		return nil, internalErr(err)
 	}
+	routes, err := q.ListMachineRoutes(ctx, a.machine.ID)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	mounts, err := q.ListServiceMountsForUser(ctx, a.caller.UserID)
+	if err != nil {
+		return nil, internalErr(err)
+	}
 	svc := make([]map[string]any, 0, len(services))
 	for _, sv := range services {
-		svc = append(svc, map[string]any{"name": sv.Name, "protocol": sv.Protocol, "port": sv.Port, "publicRoute": sv.PublicRoute})
+		svc = append(svc, s.serviceOut(a, sv, routes, mounts))
 	}
 	grants := make([]map[string]any, 0, len(a.grants))
 	for _, g := range a.grants {
-		grants = append(grants, grantJSON(g))
+		grants = append(grants, s.grantOut(ctx, q, g))
+	}
+	reductions, err := s.reductionsOut(ctx, q, a.machine.ID)
+	if err != nil {
+		return nil, err
+	}
+	out["reductions"] = reductions
+	if err := s.machineListExtras(ctx, q, a.caller, a, a.machine, out); err != nil {
+		return nil, err
 	}
 	out["addresses"] = stringsOrEmpty(a.machine.Addresses)
 	out["services"] = svc
@@ -407,7 +430,7 @@ func (s *Server) deletionPreviewFor(ctx context.Context, q *db.Queries, a access
 	grants := []map[string]any{}
 	for _, g := range a.grants {
 		if grantActive(g, s.now()) {
-			grants = append(grants, grantJSON(g))
+			grants = append(grants, s.grantOut(ctx, q, g))
 		}
 	}
 	accountItems := make([]map[string]any, 0, len(accounts))
@@ -419,6 +442,8 @@ func (s *Server) deletionPreviewFor(ctx context.Context, q *db.Queries, a access
 		"routes":        routeItems,
 		"grants":        grants,
 		"localAccounts": accountItems,
+		"online":        a.machine.Online,
+		"lastSeenAt":    timeOrNil(a.machine.LastOnlineAt),
 	}, nil
 }
 
@@ -441,6 +466,11 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 	}
 	var body struct {
 		ConfirmName string `json:"confirmName"`
+		// AccountRemovalID is the removal that deletes the machine's local accounts (see removalGate).
+		AccountRemovalID *uuid.UUID `json:"accountRemovalId"`
+		// Accounts is "keep" (the accounts stay on the machine) or "queue" (the removal is delivered when the
+		// machine next connects; the machine keeps a tombstone until then).
+		Accounts string `json:"accounts"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		s.fail(w, err)
@@ -448,6 +478,10 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 	}
 	if body.ConfirmName != a.machine.Name {
 		s.fail(w, unprocessable("confirm_mismatch", "confirmName must match the machine name"))
+		return
+	}
+	if body.Accounts != "" && body.Accounts != "keep" && body.Accounts != "queue" {
+		s.fail(w, unprocessable("accounts", "accounts must be keep or queue"))
 		return
 	}
 	var result map[string]any
@@ -459,6 +493,15 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 		grants, err := q.ListActiveGrantsForMachine(r.Context(), id)
 		if err != nil {
 			return internalErr(err)
+		}
+		tombstone, err := s.removalGate(r.Context(), q, a.machine, body.AccountRemovalID, body.Accounts)
+		if err != nil {
+			return err
+		}
+		if tombstone != nil {
+			if err := q.InsertMachineTombstone(r.Context(), *tombstone); err != nil {
+				return internalErr(err)
+			}
 		}
 		if _, err := store.AppendFeed(r.Context(), q, "revocation", &id, map[string]any{"revocationKind": "machine_removed"}); err != nil {
 			return internalErr(err)
@@ -480,7 +523,10 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 		if err := accessview.Recompute(r.Context(), q, owners); err != nil {
 			return internalErr(err)
 		}
-		result = map[string]any{"machineId": id.String(), "removedRoutes": len(routes), "revokedGrants": len(grants)}
+		result = map[string]any{
+			"machineId": id.String(), "removedRoutes": len(routes), "revokedGrants": len(grants),
+			"accountsQueued": tombstone != nil,
+		}
 		return nil
 	})
 	if err != nil {
@@ -535,4 +581,44 @@ func (s *Server) enqueueMachineEvent(ctx context.Context, q *db.Queries, machine
 		}
 	}
 	return notifybridge.EnqueueMachineEvent(ctx, q, machineID, payload, s.now())
+}
+
+// removalGate decides whether a machine may be deleted now, given the account removal that accompanies the
+// deletion (dashboard update pass, PROTOCOL.md 12.1a). The machine is removed only after the account removal
+// has succeeded, or when the caller queues the removal for when the machine next connects:
+//   - no removal: accounts "keep" (or unset) deletes the machine and leaves its accounts on the machine;
+//     accounts "queue" needs a removal (422 account_removal_required).
+//   - removal succeeded: the machine is deleted.
+//   - removal still queued and accounts "queue": the machine is deleted and a tombstone is returned, so the
+//     daemon still receives the removal (until the removal's window ends, at most 24 h).
+//   - removal still queued with accounts "keep", or failed or expired: 409, so the choice is explicit.
+func (s *Server) removalGate(ctx context.Context, q *db.Queries, m db.Machine, removalID *uuid.UUID, accounts string) (*db.InsertMachineTombstoneParams, error) {
+	if removalID == nil {
+		if accounts == "queue" {
+			return nil, unprocessable("account_removal_required", "queueing accounts needs an accountRemovalId")
+		}
+		return nil, nil
+	}
+	rm, err := q.GetAccountRemoval(ctx, db.GetAccountRemovalParams{MachineID: m.ID, RemovalID: *removalID})
+	if err != nil {
+		if noRows(err) {
+			return nil, unprocessable("account_removal_unknown", "accountRemovalId is not a removal of this machine")
+		}
+		return nil, internalErr(err)
+	}
+	now := s.now()
+	queued := rm.Status == "queued" && rm.ExpiresAt.Time.After(now)
+	switch {
+	case rm.Status == "succeeded":
+		return nil, nil
+	case queued && accounts == "queue":
+		return &db.InsertMachineTombstoneParams{
+			MachineID: m.ID, OwnerUserID: m.OwnerUserID, PublicKey: m.PublicKey, NoiseKey: m.NoiseKey,
+			RemovalID: rm.RemovalID, ExpiresAt: rm.ExpiresAt,
+		}, nil
+	case queued:
+		return nil, conflict("account_removal_pending", "the account removal is still queued; queue it or wait for its result")
+	default:
+		return nil, conflict("account_removal_not_done", "the account removal failed or expired")
+	}
 }

@@ -75,7 +75,7 @@ fi
 
 # --- 3. Stack up ----------------------------------------------------------------------------
 check "compose up (postgres, devportal, connect-api, connect-relay, machines, laptop)" \
-  C up -d --build postgres devportal connect-api connect-relay machine-a machine-b laptop laptop-c || exit 1
+  C up -d --build postgres devportal connect-api connect-relay machine-a machine-b machine-c laptop laptop-c || exit 1
 
 wait_for() { # wait_for NAME SECONDS COMMAND...
   local name=$1 secs=$2; shift 2
@@ -415,8 +415,10 @@ if [ "$enroll_a_ok" = 1 ]; then
   C cp "$out/ctx/e2e.test" laptop-c:/tmp/e2e.test >/dev/null 2>&1
   OWNER_C_KEYID=$(connc sh -c 'cd /tmp && E2E_DEVICE_KEYID=1 ./e2e.test -test.run TestE2EDeviceKeyID -test.v' 2>/dev/null | sed -n 's/^E2E_DEVICE_KEYID_VALUE=//p' | head -n 1)
   check "owner-c's device key ID is known to the harness" bash -c "[ -n '$OWNER_C_KEYID' ]"
-  check "owner-b approves owner-c's request with the CLI device key (signed policy adds the grant)" \
-    alice -e E2E_REQUEST_ID="$REQ_ID" -e E2E_GRANTEE_ROOT="$OWNER_C_ROOT" -e E2E_REQUESTER_KEY_ID="$OWNER_C_KEYID" sh -c 'cd /tmp && ./e2e.test -test.run TestE2EApproveRequest -test.v'
+  check "owner-b sees owner-c's request with owner-c's device label" \
+    alice sh -c "hsulab machine requests list -o json | jq -e --arg r '$REQ_ID' '.[] | select(.id==\$r and .device==\"laptop-c\" and .status==\"PENDING\")'"
+  check "owner-b approves owner-c's request: machine requests approve (signed policy adds the grant)" \
+    alice hsulab machine requests approve "$REQ_ID" --yes
   ownerc_root_b_ok() { connc_ssh root@machine-b.ssh.hsulab.internal hostname 2>/dev/null | grep -qx machine-b; }
   # Diagnostics for a failing check: what owner-c sees and why its ssh to machine-b is refused.
   connc hsulab machine list -o json >"$logs/ownerc-machines-after-approval.out" 2>&1 || true
@@ -463,6 +465,25 @@ if [ "$enroll_a_ok" = 1 ]; then
   route_refused() { X laptop curl -s -w '\n%{http_code}\n' -H "X-HsuLab-Route: $ROUTE_REFUSED_ID" http://connect-relay:8080/ >"$logs/route-refused.out" 2>&1; [ "$(tail -n 1 "$logs/route-refused.out")" = 403 ]; }
   check "the relay strips X-HsuLab-Route before the upstream sees the request" route_header_stripped
   check "an unflagged service is refused (403 route_not_public)" wait_for route_refused 60 route_refused
+
+  # --- LAB: machine-c is enrolled as LAB by an administrator (owner-b, devportal admin). Join tokens are created by
+  # `hsulab machine join-token`, but the CLI cannot redeem them yet (enroll*.go, T-B5), so this check enrolls by
+  # method B as an administrator. owner-c sees the machine as request-only; an administrator signer approves
+  # owner-c's request with the CLI, and owner-c then has the permission.
+  lab_online() { alice sh -c "hsulab machine list -o json | jq -e '.[] | select(.name==\"machine-c\" and .online)'" >/dev/null 2>&1; }
+  check "owner-b (administrator) enrolls machine-c as LAB (machine add --ssh --kind LAB)" \
+    alice hsulab machine add --name machine-c --ssh root@machine-c --kind LAB --yes
+  check "machine-c is online in Connect" wait_for lab_c_online 120 lab_online
+  connc_lab_request_only() { connc hsulab machine list -o json | jq -e '.[] | select(.name=="machine-c") | (.kind=="LAB" and .mine==false and .permissions==[])' >/dev/null; }
+  check "owner-c sees machine-c (LAB) with no permissions: 請求存取 only" wait_for lab_request_only 60 connc_lab_request_only
+  lab_body=$(printf '{"machineId":"%s","permissions":["VIEW"],"durationSec":3600,"reason":"e2e LAB request","deviceKeyId":"%s"}' "$(machine_id machine-c)" "$OWNER_C_DEVICE")
+  LAB_REQ=$(connc_post /requests "$lab_body" | jq -r '.id')
+  check "owner-c requests VIEW on machine-c" bash -c "[ -n '$LAB_REQ' ] && [ '$LAB_REQ' != null ]"
+  check "administrator approves owner-c's LAB request with machine requests approve" \
+    alice hsulab machine requests approve "$LAB_REQ" --yes
+  connc_lab_view() { connc hsulab machine list -o json | jq -e '.[] | select(.name=="machine-c") | (.permissions | index("VIEW") != null)' >/dev/null; }
+  check "owner-c sees machine-c with VIEW after the approval" wait_for lab_view 60 connc_lab_view
+  check "owner-c's outgoing request is APPROVED" connc sh -c "hsulab machine requests list --outgoing -o json | jq -e --arg r '$LAB_REQ' '.[] | select(.id==\$r and .status==\"APPROVED\")'"
 
   # machine remove: the laptop drops the removed machine's names, loopback alias and mount state.
   mb_addr=""

@@ -115,7 +115,7 @@ func (q *Queries) GetAccountRemoval(ctx context.Context, arg GetAccountRemovalPa
 }
 
 const getMachine = `-- name: GetMachine :one
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope FROM machines WHERE id = $1
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid FROM machines WHERE id = $1
 `
 
 func (q *Queries) GetMachine(ctx context.Context, id uuid.UUID) (Machine, error) {
@@ -151,6 +151,8 @@ func (q *Queries) GetMachine(ctx context.Context, id uuid.UUID) (Machine, error)
 		&i.AppliedPolicyVersion,
 		&i.AutoUpdate,
 		&i.HostKeysEnvelope,
+		&i.DirectoryTrusted,
+		&i.DirectoryKid,
 	)
 	return i, err
 }
@@ -168,7 +170,7 @@ func (q *Queries) GetMachineAliasTarget(ctx context.Context, oldName string) (uu
 }
 
 const getMachineByKeyFingerprint = `-- name: GetMachineByKeyFingerprint :one
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope FROM machines WHERE key_fingerprint = $1
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid FROM machines WHERE key_fingerprint = $1
 `
 
 func (q *Queries) GetMachineByKeyFingerprint(ctx context.Context, keyFingerprint string) (Machine, error) {
@@ -204,12 +206,14 @@ func (q *Queries) GetMachineByKeyFingerprint(ctx context.Context, keyFingerprint
 		&i.AppliedPolicyVersion,
 		&i.AutoUpdate,
 		&i.HostKeysEnvelope,
+		&i.DirectoryTrusted,
+		&i.DirectoryKid,
 	)
 	return i, err
 }
 
 const getMachineByName = `-- name: GetMachineByName :one
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope FROM machines WHERE name = $1
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid FROM machines WHERE name = $1
 `
 
 func (q *Queries) GetMachineByName(ctx context.Context, name string) (Machine, error) {
@@ -245,6 +249,8 @@ func (q *Queries) GetMachineByName(ctx context.Context, name string) (Machine, e
 		&i.AppliedPolicyVersion,
 		&i.AutoUpdate,
 		&i.HostKeysEnvelope,
+		&i.DirectoryTrusted,
+		&i.DirectoryKid,
 	)
 	return i, err
 }
@@ -292,7 +298,7 @@ func (q *Queries) InsertAccountRemovalDocument(ctx context.Context, arg InsertAc
 const insertMachine = `-- name: InsertMachine :one
 INSERT INTO machines (id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, noise_key)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope
+RETURNING id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid
 `
 
 type InsertMachineParams struct {
@@ -352,6 +358,8 @@ func (q *Queries) InsertMachine(ctx context.Context, arg InsertMachineParams) (M
 		&i.AppliedPolicyVersion,
 		&i.AutoUpdate,
 		&i.HostKeysEnvelope,
+		&i.DirectoryTrusted,
+		&i.DirectoryKid,
 	)
 	return i, err
 }
@@ -552,7 +560,7 @@ func (q *Queries) ListActiveLocalAccountsForMachine(ctx context.Context, machine
 }
 
 const listAllMachines = `-- name: ListAllMachines :many
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope FROM machines ORDER BY name
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid FROM machines ORDER BY name
 `
 
 func (q *Queries) ListAllMachines(ctx context.Context) ([]Machine, error) {
@@ -594,6 +602,8 @@ func (q *Queries) ListAllMachines(ctx context.Context) ([]Machine, error) {
 			&i.AppliedPolicyVersion,
 			&i.AutoUpdate,
 			&i.HostKeysEnvelope,
+			&i.DirectoryTrusted,
+			&i.DirectoryKid,
 		); err != nil {
 			return nil, err
 		}
@@ -724,7 +734,7 @@ func (q *Queries) ListMachineSessions(ctx context.Context, arg ListMachineSessio
 }
 
 const listMachinesOwnedBy = `-- name: ListMachinesOwnedBy :many
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope FROM machines WHERE owner_user_id = $1 AND disabled_at IS NULL ORDER BY name
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid FROM machines WHERE owner_user_id = $1 AND disabled_at IS NULL ORDER BY name
 `
 
 func (q *Queries) ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error) {
@@ -766,6 +776,8 @@ func (q *Queries) ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID
 			&i.AppliedPolicyVersion,
 			&i.AutoUpdate,
 			&i.HostKeysEnvelope,
+			&i.DirectoryTrusted,
+			&i.DirectoryKid,
 		); err != nil {
 			return nil, err
 		}
@@ -778,7 +790,7 @@ func (q *Queries) ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID
 }
 
 const listMachinesVisibleToUser = `-- name: ListMachinesVisibleToUser :many
-SELECT m.id, m.name, m.kind, m.owner_user_id, m.public_key, m.key_fingerprint, m.policy_version, m.policy_head_hash, m.policy_envelope, m.hostname, m.os, m.arch, m.daemon_version, m.inventory, m.inventory_hash, m.addresses, m.last_online_at, m.online, m.transport, m.pending_command, m.disabled_at, m.created_at, m.updated_at, m.noise_key, m.host_keys, m.host_keys_at, m.applied_policy_version, m.auto_update, m.host_keys_envelope FROM machines m
+SELECT m.id, m.name, m.kind, m.owner_user_id, m.public_key, m.key_fingerprint, m.policy_version, m.policy_head_hash, m.policy_envelope, m.hostname, m.os, m.arch, m.daemon_version, m.inventory, m.inventory_hash, m.addresses, m.last_online_at, m.online, m.transport, m.pending_command, m.disabled_at, m.created_at, m.updated_at, m.noise_key, m.host_keys, m.host_keys_at, m.applied_policy_version, m.auto_update, m.host_keys_envelope, m.directory_trusted, m.directory_kid FROM machines m
 WHERE m.owner_user_id = $1
    OR m.kind = 'LAB'
    OR EXISTS (
@@ -840,6 +852,8 @@ func (q *Queries) ListMachinesVisibleToUser(ctx context.Context, arg ListMachine
 			&i.AppliedPolicyVersion,
 			&i.AutoUpdate,
 			&i.HostKeysEnvelope,
+			&i.DirectoryTrusted,
+			&i.DirectoryKid,
 		); err != nil {
 			return nil, err
 		}
@@ -852,7 +866,7 @@ func (q *Queries) ListMachinesVisibleToUser(ctx context.Context, arg ListMachine
 }
 
 const listPendingCommandMachines = `-- name: ListPendingCommandMachines :many
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope FROM machines WHERE pending_command IS NOT NULL
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid FROM machines WHERE pending_command IS NOT NULL
 `
 
 func (q *Queries) ListPendingCommandMachines(ctx context.Context) ([]Machine, error) {
@@ -894,6 +908,8 @@ func (q *Queries) ListPendingCommandMachines(ctx context.Context) ([]Machine, er
 			&i.AppliedPolicyVersion,
 			&i.AutoUpdate,
 			&i.HostKeysEnvelope,
+			&i.DirectoryTrusted,
+			&i.DirectoryKid,
 		); err != nil {
 			return nil, err
 		}
@@ -1285,7 +1301,7 @@ SET policy_version = $1,
     policy_envelope = $3,
     updated_at = now()
 WHERE id = $4 AND policy_version = $5
-RETURNING id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope
+RETURNING id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid
 `
 
 type UpdateMachinePolicyParams struct {
@@ -1336,6 +1352,8 @@ func (q *Queries) UpdateMachinePolicy(ctx context.Context, arg UpdateMachinePoli
 		&i.AppliedPolicyVersion,
 		&i.AutoUpdate,
 		&i.HostKeysEnvelope,
+		&i.DirectoryTrusted,
+		&i.DirectoryKid,
 	)
 	return i, err
 }

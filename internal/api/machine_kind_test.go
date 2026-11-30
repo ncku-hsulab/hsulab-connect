@@ -50,7 +50,7 @@ func TestLabKindPreviewAndApproval(t *testing.T) {
 	// The admin signs the LAB genesis with the pinned admin chain and approves it.
 	u := f.users["admin"]
 	genesis := policy.MachinePolicy{
-		Type: policy.TypeMachinePolicy, MachineID: enr.ID, MachineKeyID: keyIDOfB64(t, pubB64), NoiseKeyID: testNoiseKeyID,
+		Type: policy.TypeMachinePolicy, MachineID: enr.ID, MachineKeyID: keyIDOfB64(t, pubB64), NoiseKeyID: keyIDOfB64(t, noise),
 		OwnerUserID: u.id.String(), Version: 1, PrevHash: "", Kind: "LAB",
 		Signers:       []policy.SignerChain{chainOf(u)},
 		AdminsAllowed: policy.AdminsAllowed{SSHAccounts: []string{}},
@@ -58,8 +58,8 @@ func TestLabKindPreviewAndApproval(t *testing.T) {
 		Services:      []policy.Service{}, Grants: []policy.Grant{}, IssuedAt: policy.NewTimestamp(time.Now()),
 	}
 	r = f.call("POST", "/api/v1/enrollments/"+enr.ID+"/approve", "admin", map[string]any{
-		"userCode": enr.UserCode, "genesisPolicy": f.signEd(u, genesis), "kind": "LAB",
-		"machineLink": f.machineLink("admin", pubB64, noise, "lab-edge"),
+		"userCode": enr.UserCode, "kind": "LAB",
+		"approval": f.approvalFor(u, genesis, f.machineLinkDoc("admin", pubB64, noise, "lab-edge")),
 	})
 	f.expect(r, http.StatusCreated, "approve as lab")
 	var out struct {
@@ -114,10 +114,8 @@ func TestMachineLinkStoredInOwnerChain(t *testing.T) {
 		NewKey:   policy.SignerRef{KeyID: keyIDOfB64(t, pubB64), Type: "ed25519", PublicKey: pubB64},
 		NoiseKey: noise, Label: "linked", Kind: policy.KindMachine,
 	}
-	linkEnv := f.signEd(u, link)
-
 	genesis := policy.MachinePolicy{
-		Type: policy.TypeMachinePolicy, MachineID: enr.ID, MachineKeyID: keyIDOfB64(t, pubB64), NoiseKeyID: testNoiseKeyID,
+		Type: policy.TypeMachinePolicy, MachineID: enr.ID, MachineKeyID: keyIDOfB64(t, pubB64), NoiseKeyID: keyIDOfB64(t, noise),
 		OwnerUserID: u.id.String(), Version: 1, PrevHash: "", Kind: "PERSONAL",
 		Signers:       []policy.SignerChain{chainOf(u)},
 		AdminsAllowed: policy.AdminsAllowed{SSHAccounts: []string{}},
@@ -125,7 +123,7 @@ func TestMachineLinkStoredInOwnerChain(t *testing.T) {
 		Services:      []policy.Service{}, Grants: []policy.Grant{}, IssuedAt: policy.NewTimestamp(time.Now()),
 	}
 	r = f.call("POST", "/api/v1/enrollments/"+enr.ID+"/approve", "owner", map[string]any{
-		"userCode": enr.UserCode, "genesisPolicy": f.signEd(u, genesis), "machineLink": linkEnv,
+		"userCode": enr.UserCode, "approval": f.approvalFor(u, genesis, link),
 	})
 	f.expect(r, http.StatusCreated, "approve with machine link")
 

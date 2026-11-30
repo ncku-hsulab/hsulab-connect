@@ -1185,3 +1185,117 @@ Scope of this pass: the three bugs and the e2e flake. Nothing else from T-B4 is 
 5. LAB check (machine-c, join secret, owner-c sees request-only access).
 6. Relay: no change beyond the existing startup order; the relay-side Goodbye reason behind the restart retries was not
    reproduced.
+
+### 12.1a (continued) Design: enrollment approval bundle (T-B5, 2026-11-30)
+
+Decision record for the one-Touch-ID enrollment approval (dashboard update-pass, "Enrollment approval on the web"). It replaces the
+two-envelope form (a separate genesis envelope and MACHINE link envelope). No legacy form is kept: the site is not live, so
+method A and method B move to the bundle in the same change.
+
+**Document `hsulab.enrollment-approval/1`.** One object with the two documents embedded as plain JSON objects, not as envelopes:
+
+```
+{ "type": "hsulab.enrollment-approval/1",
+  "genesis":     { machine-policy/1, version 1, exactly as §3.5.1, unsigned },
+  "machineLink": { device-link/1, "kind": "MACHINE", exactly as §3.5.2, unsigned } }
+```
+
+- The envelope has `payload = base64url(JCS(bundle))`, **exactly one** signature (CLI device key Ed25519, or a passkey
+  WebAuthn assertion with UP and UV), and `chains` as in §3.1: the proof from the pinned root to the signing key.
+  No other members are allowed (strict decode).
+- The signature covers the bundle bytes only. The embedded documents have no signatures of their own.
+- The head hash of version 1 is `HashBase64URL(JCS(genesis))`, the same hash a later version's `prevHash` names. The MACHINE link
+  is a chain entry; its position hash is `HashBase64URL(JCS(machineLink))`.
+
+**Verification (`Verifier.AcceptApproval`, pins = the genesis signer set).**
+1. Exactly one signature (`approval_invalid` otherwise). The payload is canonical JCS. The signing key must be a member, at the
+   chain head, of a proven chain whose root is pinned (`signer_not_in_previous_set`). A revoked signer is `signer_revoked`.
+   The signature is checked with the payload-parameterised path (`Verifier.VerifyPayload(payload, signatures, keys)`, factored out
+   of `VerifyEnvelope`). This is the same path the envelope uses; the payload is the bundle bytes.
+2. MACHINE link, as if signed by that key at that chain position: `userId` is the chain user, `kind` is MACHINE, `chainSeq` equals the
+   replayed chain length (`device_chain_seq_mismatch`), `prevHash` equals the replayed head hash (`device_prev_hash_mismatch`),
+   the new key is Ed25519 and not already in the chain (`device_key_duplicate`), the Noise key is 32 bytes (`document_invalid`).
+   Machine-link failures keep `machine_link_invalid`.
+3. Genesis, as version 1: `type`, `version` 1, `prevHash` "", `machineId`, `Validate()`, `kind` PERSONAL or LAB,
+   `machineKeyId` = `KeyIDFor(machineLink.newKey)` and `noiseKeyId` = `KeyIDFor(machineLink.noiseKey)` (`machine_key_mismatch`),
+   `ownerUserId` = the chain user (`owner_mismatch`), `signers` exactly the pinned set (`approval_invalid`), `issuedAt` not in the future
+   and no grant already expired. Each document's own rules still apply.
+
+**Chain replay and proofs.**
+- `DeviceChain.AcceptLink` takes a bundle as a MACHINE entry when the signer is in the chain: it checks the bundle signature with the
+  chain's keys, the genesis against the chain user, and the MACHINE link at the position. It returns the inner link.
+  Chain rows store the bundle as the MACHINE row's link envelope, so `chainOf` and `GET /device-keys` need no new branch.
+- The machine's forward proof (`MachineProof`) is the chain links from the root, then the bundle as the last element. `VerifyRequester`
+  already reads its last link, so the bundle needs no separate branch there.
+- `VerifyTarget` (an access view entry's genesis) takes the bundle, and pins its embedded `genesis.signers`.
+
+**Wire form (Connect).**
+- `POST /enrollments/{id}/approve` body: `{userCode | deviceCode, approval}`. `approval` is the signed bundle envelope. `policy`,
+  `genesisPolicy` and `machineLink` are removed.
+- `GET /enrollments/{id}` (poll, with `X-Enrollment-Secret`) after approval: `approval` (the bundle), `machineProof` (chain links, then the
+  bundle), `signerChainFingerprint`, `signerChainWords`, `machineWords`. `genesisPolicy` and `machineLink` are removed.
+- `GET /enrollments/by-code/{userCode}` returns `approvalDraft: {payload, challenge}`, where `payload` is JCS of the unsigned bundle.
+  The MACHINE link position (chainSeq, prevHash) comes from the approver's chain. `genesisDraft` is removed.
+- The approver signs `payload`, attaches the chain proof in `chains`, and sends the envelope. Connect verifies the same bundle
+  and returns the stored form.
+
+**Daemon.** `InstallGenesis(signers, approval)` verifies the bundle with `pins = signers` and requires `genesis.signers` to equal them. It
+pins version 1, stores the bundle as the policy envelope, and keeps `MachineProof` (chain links, then the bundle). On reload,
+`Open` re-verifies a stored bundle with the stored previous signer set. `Accept` of a bundle at version 0 is refused: genesis goes
+only through `InstallGenesis`.
+
+**Method B (CLI, SSH).** `signGenesis` builds `{genesis, machineLink}` and signs the bundle with the CLI device key. The SSH push uses the
+same bundle, and `machineProof` is the chain links plus the bundle. `GenesisRequest` keeps its fields (`Envelope` = bundle, `MachineProof`).
+
+**Errors.** New code `enrollment_approval_invalid` (`CodeApprovalInvalid`) for shape and cardinality. Other failures use the
+codes above.
+
+**Vectors.** `testdata/vectors/enrollment-approval.json` (suite `enrollment-approval`). Negative cases: wrong signer (not in a pinned
+chain), signer not a member of the proven chain, two signatures, tampered bundle, non-canonical payload, inner genesis invalid
+(version 2, `noiseKeyId` mismatch), link `chainSeq` mismatch, link `prevHash` mismatch, owner mismatch, signers not equal to the pins,
+revoked signer. Positive cases: Ed25519 and passkey signers.
+
+**Open (not decided here).**
+- `machine-policy` `GET` endpoints that decode v1 from `PolicyEnvelope` (`contract.go`, `policy.go`) need the bundle branch. Those files belong
+  to another change this round; the bundle branch is a follow-up there.
+- The CLI copy of the Connect contract (`hsulab-cli/internal/api/connect/openapi.yaml`) is refreshed by `mise run sync-contracts`, which needs
+  the sibling checkouts. This change does not run it.
+
+### 12.1a (continued) Implementation status (T-B6, 2026-11-30, partial)
+
+Implemented (hsulab-connect working tree, not committed):
+- Migration `00012_removal_tombstones`: `machine_tombstones`; `machine_account_removals` no longer cascades from the machine row.
+- `DELETE`-style removal: `POST /machines/{id}/delete` takes `accountRemovalId` and `accounts` (`keep` | `queue`). A succeeded removal deletes at once; a queued one with `queue` leaves a tombstone (the daemon keeps its key admitted through the snapshot with `removed: true`) until the removal reports a result or expires; other combinations answer 409 or 422 (`account_removal_pending`, `account_removal_not_done`, `account_removal_required`, `account_removal_unknown`). `DeletionResult.accountsQueued`. The retention job reaps settled tombstones every minute.
+- AccessRequest: `requesterName`, `requesterChainRootKeyId`, `machineName`, `decidedByName` (plus the existing `requesterDevice`).
+- MachineDetail: `reductions` (active), `services` as ServiceView (`routes`, `users`, `mounted`), grants with `granteeName` and `deviceLabel`.
+- Machine list and detail (full views): `ownerName`, `canSign`, `pendingRequestCount`, `myGrantExpiresAt`, `needsPortalKeyRepin`.
+- Activity: `deviceLabel`. `GET /people?include=roles` adds `roles`.
+- CLI `hsulab machine requests list|approve|deny` (requests.go, with unit tests). The approve review shows who, machine, permissions, accounts, end, and grant words, then signs with the CLI device key. The CLI client is regenerated from the new contract; authcmd call sites use the new `DeviceKeyBody` union helper.
+- e2e harness: owner-b made devportal admin; machine-c added to compose; the approval step now calls `hsulab machine requests approve`; a LAB check block is added before machine remove. `TestE2EApproveRequest` removed.
+
+Verified: `go test -race ./...` passes in hsulab-connect against the local test database; `golangci-lint` is clean for the files this task owns.
+
+Open:
+- `mise run check` fails only on gofumpt in `pkg/policy/approval_vectors_test.go` and `tools/genvectors/approval.go` (T-B5 files).
+- `mise run e2e-local` fails at the first step: method B enrollment returns `body_json: a code and the enrollment approval are required`. The cause is the enrollment contract change in progress under T-B5 (`internal/api/enrollment*.go`, CLI `enroll*.go`). The LAB check and the requests approval step have not run.
+- LAB enrollment through a join token is not exercised: the CLI cannot send `joinSecret` (enroll*.go is T-B5's). The LAB check uses method B as an administrator instead.
+- Tombstone delivery to the daemon (relay admission for `removed: true` keys, daemon handling of the queued removal) is not verified end to end.
+- `DeletionPreview` does not yet expose machine online state for the dashboard's offline choice.
+- `needsPortalKeyRepin` compares the stored pin's kids with the directory proof kid; the semantics need confirmation.
+- Service `users` is a per-machine count in v1.
+- Not committed or pushed; CLI worktree has `docs/commands` regenerated but not staged.
+
+#### T-B6 addendum (coordinator decisions, 2026-11-30)
+- **DeletionPreview** carries `online` (the daemon is connected to the relay now) and `lastSeenAt` (null when never seen). The dashboard uses `online` to offer 「等機器上線後一併刪除帳號」 or 「只移除機器」.
+- **`needsPortalKeyRepin`** is true only when the machine's latest report says it rejected the Portal directory because the signing kid is not trusted (an emergency rotation broke the endorsement chain). That report is the `portal_key_untrusted` item, requested from T-B5's area. Until the item exists, Connect returns `false`. The earlier pin-versus-proof comparison is removed, so the field never reports a state Connect cannot observe.
+- **T-B5 decisions (main agent, 2026-11-30).**
+  - **Accepted:** the edits to `internal/api/policy.go` and `contract.go`, which use `policy.MachinePolicyOf`.
+  - **LAB join-token approvals** are signed by a key in one of the pinned admin chains. The MACHINE link is then linked into that admin's chain, and the admin is the LAB owner for display and AccessView routing.
+  - **`portal_key_untrusted` reporting.**
+    - A new daemon → relay control message, `DirectoryStatus{trusted: bool, kid: string}`, is sent whenever the trust state changes.
+    - The relay posts it to `/internal/reports` as item `directory_status`.
+    - Connect sets `needsPortalKeyRepin = !trusted`.
+
+#### T-B6 follow-up (coordinator, 2026-11-30): persisted directory status and approval chains
+- **`needsPortalKeyRepin` is now persisted.** The daemon's `directory_status {trusted, kid}` report stores `machines.directory_trusted` (default true) and `machines.directory_kid` (migration `00013_directory_status`). `needsPortalKeyRepin = !directory_trusted` on the machine list and detail. This replaces the earlier interim `false`. Until a machine reports, it reads false.
+- **Approvals attach the whole owner chain.** Every approval document (policy versions, enrollment approval bundles, grant approvals from requests) carries `chains` containing the complete owner chain, sorted by `chainSeq` ascending, not only the links of the signing key. T-B5 found this while building the approval bundle. The dashboard follows the same rule. A verifier checks the chain from root to signer, so a partial list fails with the chain-proof error.

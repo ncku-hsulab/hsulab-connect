@@ -71,7 +71,16 @@ message Envelope {
     AccountRemovalResult account_removal_result = 15;
     // Daemon to relay: the result of an AccountCreateConfirm. Terminal for that confirmationId.
     AccountCreateResult account_create_result = 16;
+    // Daemon to relay: whether the Portal key set trusts the directory snapshot's signing kid. Sent when it
+    // changes; an untrusted kid means the machine needs a Portal key re-pin (12.1a, portal_key_untrusted).
+    DirectoryStatus directory_status = 17;
   }
+}
+
+// Daemon to relay: the trust state of the Portal directory signing kid.
+message DirectoryStatus {
+  bool trusted = 1;
+  string kid = 2;
 }
 
 enum Transport {

@@ -7,19 +7,19 @@ import (
 	"sort"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
 )
 
-// machineProofFor returns the MACHINE link stored for an approved method A enrollment and the proof the
-// machine presents when it originates forwards: the owner's live chain links up to the MACHINE link,
-// root first (PROTOCOL.md 12.1, E2E-2 follow-ups; VerifyRequester reads the same shape). ok is false
-// when no MACHINE link is stored for the machine key.
-func (s *Server) machineProofFor(ctx context.Context, enr db.MachineEnrollment) (link json.RawMessage, proof []json.RawMessage, ok bool, err error) {
+// machineProofFor returns the chain proof that the machine presents when it originates forwards (PROTOCOL.md 12.1a,
+// "Design: enrollment approval bundle"): the owner's chain links up to the MACHINE entry, root first, and the MACHINE
+// entry itself, which is the approval bundle. ok is false when no MACHINE entry is stored for the machine key.
+func (s *Server) machineProofFor(ctx context.Context, enr db.MachineEnrollment) (proof []json.RawMessage, ok bool, err error) {
 	if !enr.ApprovedByUserID.Valid {
-		return nil, nil, false, nil
+		return nil, false, nil
 	}
 	rows, err := s.st.Queries().ListDeviceKeysForUser(ctx, enr.ApprovedByUserID.UUID)
 	if err != nil {
-		return nil, nil, false, internalErr(err)
+		return nil, false, internalErr(err)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ChainSeq < rows[j].ChainSeq })
 	var machine *db.UserDeviceKey
@@ -29,7 +29,7 @@ func (s *Server) machineProofFor(ctx context.Context, enr db.MachineEnrollment) 
 		}
 	}
 	if machine == nil {
-		return nil, nil, false, nil
+		return nil, false, nil
 	}
 	for _, r := range rows {
 		if r.ChainSeq > machine.ChainSeq || len(r.LinkEnvelope) == 0 {
@@ -37,5 +37,15 @@ func (s *Server) machineProofFor(ctx context.Context, enr db.MachineEnrollment) 
 		}
 		proof = append(proof, json.RawMessage(r.LinkEnvelope))
 	}
-	return json.RawMessage(machine.LinkEnvelope), proof, true, nil
+	return proof, true, nil
+}
+
+// headHash is the chain head hash of a stored chain entry payload (see policy.ChainEntryHash). A panic here is a
+// stored-row fault, as elsewhere: callers have already replayed the chain.
+func headHash(payload []byte) string {
+	h, err := policy.ChainEntryHash(payload)
+	if err != nil {
+		panic(err)
+	}
+	return h
 }

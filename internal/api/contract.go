@@ -71,8 +71,8 @@ func decodePolicy(envelope []byte) (policy.MachinePolicy, bool) {
 	if err != nil {
 		return policy.MachinePolicy{}, false
 	}
-	var doc policy.MachinePolicy
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	doc, err := policy.MachinePolicyOf(raw)
+	if err != nil {
 		return policy.MachinePolicy{}, false
 	}
 	return doc, true
@@ -324,10 +324,19 @@ func (s *Server) listMachineActivity(w http.ResponseWriter, r *http.Request, p p
 		if sess.EndedAt.Valid {
 			dur = int64(sess.EndedAt.Time.Sub(sess.StartedAt.Time).Seconds())
 		}
+		// deviceLabel is the label of the device key the session used (null when the key is gone).
+		var deviceLabel any
+		if sess.DeviceKeyID.Valid {
+			if id, err := uuid.Parse(sess.DeviceKeyID.String); err == nil {
+				if key, err := q.GetDeviceKey(ctx, id); err == nil {
+					deviceLabel = key.Label
+				}
+			}
+		}
 		items = append(items, map[string]any{
 			"id": sess.ID.String(), "at": sess.StartedAt.Time, "kind": sess.Kind, "person": person,
-			"service": textOrNil(sess.Service), "device": textOrNil(sess.DeviceKeyID), "grantId": textOrNil(sess.GrantID),
-			"durationSec": dur, "bytesIn": sess.BytesIn, "bytesOut": sess.BytesOut,
+			"service": textOrNil(sess.Service), "device": textOrNil(sess.DeviceKeyID), "deviceLabel": deviceLabel,
+			"grantId": textOrNil(sess.GrantID), "durationSec": dur, "bytesIn": sess.BytesIn, "bytesOut": sess.BytesOut,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next": next})
@@ -505,7 +514,17 @@ func (s *Server) searchPeople(w http.ResponseWriter, r *http.Request, p principa
 			"id": u.ID.String(), "username": u.Username, "name": personName(u), "avatar": avatar, "chainRootKeyId": root,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	out := map[string]any{"items": items}
+	// include=roles also searches directory roles by name (share pickers: a role grant, or a role as a signer).
+	if strings.Contains(r.URL.Query().Get("include"), "roles") {
+		roles, err := s.roleHits(ctx, q, query)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		out["roles"] = roles
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func likeEscape(s string) string {
@@ -815,7 +834,7 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 	}
 	link := policy.DeviceLink{
 		Type: policy.TypeDeviceLink, UserID: p.UserID.String(), ChainSeq: uint64(len(rows)),
-		PrevHash: policy.HashBase64URL(lastPayload),
+		PrevHash: headHash(lastPayload),
 		NewKey:   policy.SignerRef{KeyID: policy.KeyIDFor(cose), Type: policy.KeyTypeWebAuthn, PublicKey: body.PublicKey, Label: body.Label},
 		Label:    body.Label,
 	}

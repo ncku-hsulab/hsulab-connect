@@ -26,6 +26,7 @@ const MaxReportBatch = 500
 //	command_result {commandId, ok, errorCode}                                 clears the pending command
 //	grant_notice   {notice}                                                   logged only (see report)
 //	route_state    {routes: [{routeId, health}]}                              replaces the stored route health
+//	directory_status {trusted, kid}                                           stored; untrusted means a Portal key re-pin is needed
 //	account_removal_result  {removalId, ok, errorCode}                         terminal result of a removal
 //	account_create_result   {confirmationId, ok, errorCode}                    terminal result of a confirmation (created|failed)
 func (h *handler) reports(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +133,20 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 		return err
 	case "route_state":
 		return h.storeRouteState(ctx, q, machineID, it)
+	case "directory_status":
+		// The latest report replaces the stored state. An untrusted kid makes the machine need a Portal key re-pin
+		// (MachineDetail.needsPortalKeyRepin). Only the kid string is kept; it is never logged as key material.
+		trusted := okBool(it, "trusted")
+		kid := pgtype.Text{String: str(it, "kid"), Valid: str(it, "kid") != ""}
+		if _, err := q.SetMachineDirectoryStatus(ctx, db.SetMachineDirectoryStatusParams{
+			Trusted: trusted, Kid: kid, MachineID: machineID,
+		}); err != nil {
+			return err
+		}
+		if !trusted {
+			h.log.Warn("portal key untrusted, machine needs a Portal key re-pin", "machine", machineID.String())
+		}
+		return nil
 	case "local_accounts":
 		return h.storeLocalAccounts(ctx, q, machineID, it)
 	case "session":

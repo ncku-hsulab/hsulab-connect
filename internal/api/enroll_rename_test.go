@@ -40,7 +40,7 @@ func TestMethodAEnrollment(t *testing.T) {
 	// The owner approves with the user code and a genesis policy signed by the owner's chain.
 	u := f.users["owner"]
 	genesis := policy.MachinePolicy{
-		Type: policy.TypeMachinePolicy, MachineID: enr.ID, MachineKeyID: keyIDOfB64(t, pubB64), NoiseKeyID: testNoiseKeyID,
+		Type: policy.TypeMachinePolicy, MachineID: enr.ID, MachineKeyID: keyIDOfB64(t, pubB64), NoiseKeyID: keyIDOfB64(t, noise),
 		OwnerUserID: u.id.String(),
 		Version:     1, PrevHash: "", Kind: "PERSONAL",
 		Signers:       []policy.SignerChain{chainOf(u)},
@@ -48,21 +48,21 @@ func TestMethodAEnrollment(t *testing.T) {
 		SSH:           policy.SSHPolicy{AccountMap: []policy.AccountMap{}, SharedServer: policy.SharedServer{Groups: []string{}}},
 		Services:      []policy.Service{}, Grants: []policy.Grant{}, IssuedAt: policy.NewTimestamp(time.Now()),
 	}
-	env := f.signEd(u, genesis)
+	env := f.approvalFor(u, genesis, f.machineLinkDoc("owner", pubB64, noise, "edge1"))
 	r = f.call("POST", "/api/v1/enrollments/"+enr.ID+"/approve", "owner", map[string]any{
-		"userCode": enr.UserCode, "genesisPolicy": env, "machineLink": f.machineLink("owner", pubB64, noise, "edge1"),
+		"userCode": enr.UserCode, "approval": env,
 	})
 	f.expect(r, http.StatusCreated, "approve method A")
 
 	var done struct {
 		Status                 string         `json:"status"`
-		GenesisPolicy          map[string]any `json:"genesisPolicy"`
+		Approval               map[string]any `json:"approval"`
 		SignerChainFingerprint string         `json:"signerChainFingerprint"`
 	}
 	r = poll(enr.PollSecret)
 	f.expect(r, http.StatusOK, "poll approved")
 	mustJSON(t, r.body, &done)
-	if done.Status != "APPROVED" || done.GenesisPolicy == nil || len(done.SignerChainFingerprint) < 10 {
+	if done.Status != "APPROVED" || done.Approval == nil || len(done.SignerChainFingerprint) < 10 {
 		t.Fatalf("approved poll %s", r.body)
 	}
 }

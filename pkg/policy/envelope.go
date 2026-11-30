@@ -199,25 +199,39 @@ func (v Verifier) VerifyEnvelope(env Envelope, signers []PinnedKey) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
+	if err := v.VerifyPayload(payload, env.Signatures, signers); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+// VerifyPayload is the payload-parameterised signature path: it checks signatures over payload bytes that
+// the caller has already decoded. Envelopes use it through VerifyEnvelope; the enrollment approval bundle
+// (PROTOCOL.md 12.1a, "Design: enrollment approval bundle") uses it with the bundle's own bytes. The payload
+// must be canonical JCS, at least one signature must be present, and every signer must be in signers.
+func (v Verifier) VerifyPayload(payload []byte, signatures []Signature, signers []PinnedKey) error {
+	if len(signatures) == 0 {
+		return fail(CodeNoSignature, "envelope has no signatures")
+	}
 	canonical, err := jcs.Canonicalize(payload)
 	if err != nil || !bytes.Equal(canonical, payload) {
-		return nil, fail(CodePayloadNotCanonical, "payload bytes are not canonical JCS")
+		return fail(CodePayloadNotCanonical, "payload bytes are not canonical JCS")
 	}
-	seen := make(map[string]struct{}, len(env.Signatures))
-	for _, sig := range env.Signatures {
+	seen := make(map[string]struct{}, len(signatures))
+	for _, sig := range signatures {
 		if _, dup := seen[sig.KeyID]; dup {
-			return nil, fail(CodeDuplicateSignature, "key %s signed twice", sig.KeyID)
+			return fail(CodeDuplicateSignature, "key %s signed twice", sig.KeyID)
 		}
 		seen[sig.KeyID] = struct{}{}
 		key, ok := findKey(signers, sig.KeyID)
 		if !ok {
-			return nil, fail(CodeSignerNotInPreviousSet, "signing key %s is not trusted for this step", sig.KeyID)
+			return fail(CodeSignerNotInPreviousSet, "signing key %s is not trusted for this step", sig.KeyID)
 		}
 		if err := v.verifySignature(key, sig, payload); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return payload, nil
+	return nil
 }
 
 func (v Verifier) verifySignature(key PinnedKey, sig Signature, payload []byte) error {

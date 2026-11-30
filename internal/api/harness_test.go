@@ -284,9 +284,9 @@ func machineKey(t *testing.T) (ed25519.PrivateKey, string) {
 	return priv, policy.EncodeBase64URL(pub)
 }
 
-// machineLink signs a MACHINE device link for the owner's live chain at its next position. The link
-// names the machine's Ed25519 key and Noise key; approval requires it (PROTOCOL.md 12.1a).
-func (f *fixture) machineLink(owner, machinePubB64, noiseB64, label string) policy.Envelope {
+// machineLinkDoc is the MACHINE device link for the owner's live chain at its next position. The link names the
+// machine's Ed25519 key and Noise key. The enrollment approval embeds it (PROTOCOL.md 12.1a).
+func (f *fixture) machineLinkDoc(owner, machinePubB64, noiseB64, label string) policy.DeviceLink {
 	f.t.Helper()
 	u := f.users[owner]
 	list := f.call("GET", "/api/v1/device-keys", owner, nil)
@@ -312,12 +312,18 @@ func (f *fixture) machineLink(owner, machinePubB64, noiseB64, label string) poli
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	link := policy.DeviceLink{
+	return policy.DeviceLink{
 		Type: policy.TypeDeviceLink, UserID: u.id.String(), ChainSeq: uint64(position), PrevHash: policy.HashBase64URL(lastRaw),
 		NewKey:   policy.SignerRef{KeyID: keyIDOfB64(f.t, machinePubB64), Type: "ed25519", PublicKey: machinePubB64},
 		NoiseKey: noiseB64, Label: label, Kind: policy.KindMachine,
 	}
-	return f.signEd(u, link)
+}
+
+// approvalFor signs the enrollment approval bundle (genesis and MACHINE link) with the user's signing key. The
+// user's root link is attached as the chain proof, so the bundle verifies against a pinned root.
+func (f *fixture) approvalFor(u *user, genesis policy.MachinePolicy, link policy.DeviceLink) policy.Envelope {
+	f.t.Helper()
+	return f.signEd(u, policy.EnrollmentApproval{Type: policy.TypeEnrollmentApproval, Genesis: genesis, MachineLink: link})
 }
 
 // enrollMachine runs the enrollment flow for owner (a directory user) and returns the machine ID.
@@ -353,9 +359,8 @@ func (f *fixture) enrollMachineKey(owner, name, kind string) (uuid.UUID, ed25519
 		Grants:        []policy.Grant{},
 		IssuedAt:      policy.NewTimestamp(time.Now()),
 	}
-	env := f.signEd(u, genesis)
-	link := f.machineLink(owner, pubB64, policy.EncodeBase64URL(noise), name)
-	res = f.call("POST", "/api/v1/enrollments/"+enr.ID+"/approve", owner, map[string]any{"deviceCode": enr.DeviceCode, "policy": env, "machineLink": link})
+	env := f.approvalFor(u, genesis, f.machineLinkDoc(owner, pubB64, policy.EncodeBase64URL(noise), name))
+	res = f.call("POST", "/api/v1/enrollments/"+enr.ID+"/approve", owner, map[string]any{"deviceCode": enr.DeviceCode, "approval": env})
 	f.expect(res, http.StatusCreated, "approve enrollment")
 	return uuid.MustParse(enr.MachineID), priv
 }

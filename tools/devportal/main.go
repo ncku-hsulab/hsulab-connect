@@ -45,7 +45,8 @@ type devUser struct {
 // The dev users. The IDs are fixed so that scripts can refer to them.
 var devUsers = []devUser{
 	{ID: "0a000000-0000-4000-8000-00000000000a", Username: "owner-a", Admin: true, HasPasskey: true},
-	{ID: "0b000000-0000-4000-8000-00000000000b", Username: "owner-b", Admin: false, HasPasskey: false},
+	// owner-b is an administrator too: the LAB check enrolls machine-c as an administrator (PROTOCOL.md 12.1a).
+	{ID: "0b000000-0000-4000-8000-00000000000b", Username: "owner-b", Admin: true, HasPasskey: false},
 	// owner-c has no passkey: the third person of the harness (sharing, requests, shared-server accounts).
 	{ID: "0c000000-0000-4000-8000-00000000000c", Username: "owner-c", Admin: false, HasPasskey: false},
 }

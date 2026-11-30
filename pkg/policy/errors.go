@@ -58,6 +58,7 @@ const (
 	CodeAccountRemovalStale         = "account_removal_stale"
 	CodePortalKeyPinInvalid         = "portal_key_pin_invalid"
 	CodePasskeyRootUnlinked         = "passkey_root_unlinked" //nolint:gosec // a stable error code, not a credential
+	CodeApprovalInvalid             = "enrollment_approval_invalid"
 )
 
 // Error is a verification or acceptance failure with a stable Code.

@@ -80,6 +80,9 @@ func (c DeviceChain) AcceptLink(env Envelope, v Verifier) (DeviceLink, DeviceCha
 		_, next, err := c.AcceptRoot(env, v)
 		return DeviceLink{}, next, err
 	}
+	if IsApprovalPayload(raw) {
+		return c.acceptApprovalEntry(env, v)
+	}
 	var link DeviceLink
 	if err := decodeStrict(raw, &link); err != nil {
 		return DeviceLink{}, DeviceChain{}, fail(CodeDocumentInvalid, "device link: %v", err)

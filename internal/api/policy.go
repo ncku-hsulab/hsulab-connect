@@ -109,8 +109,8 @@ func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, 
 	if err != nil {
 		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(err)
 	}
-	var doc policy.MachinePolicy
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	doc, err := policy.MachinePolicyOf(raw)
+	if err != nil {
 		return policy.MachineState{}, policy.MachinePolicy{}, internalErr(err)
 	}
 	revokedKeys, err := revokedSignerKeys(ctx, q, doc.Signers)

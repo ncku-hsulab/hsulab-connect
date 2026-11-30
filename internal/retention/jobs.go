@@ -49,6 +49,7 @@ func (j *Job) Run(ctx context.Context) {
 		case <-expiry.C:
 			j.safe("expire", func() error { return j.ExpireRequests(ctx) })
 			j.safe("grant-notices", func() error { return j.NotifyGrantLifecycle(ctx) })
+			j.safe("tombstones", func() error { return j.ReapTombstones(ctx) })
 		case <-hourly.C:
 			j.safe("retention", func() error { return j.Sweep(ctx) })
 		}
@@ -141,6 +142,15 @@ func (j *Job) NotifyGrantLifecycle(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// ReapTombstones drops removed machines' tombstones once their account removal settled or expired.
+func (j *Job) ReapTombstones(ctx context.Context) error {
+	if j.st == nil {
+		return nil
+	}
+	_, err := j.st.Queries().DeleteSettledTombstones(ctx)
+	return err
 }
 
 // Sweep deletes rows older than the retention window. Audit events stay 30 days as well.

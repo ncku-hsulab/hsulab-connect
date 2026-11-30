@@ -128,7 +128,7 @@ func TestJoinTokenRedeemPinsAdminSigners(t *testing.T) {
 	f.expect(created, http.StatusCreated, "create join token")
 
 	_, machineB64 := machineKey(t)
-	enr := f.call("POST", "/api/v1/enrollments", "owner", map[string]any{
+	enr := f.call("POST", "/api/v1/enrollments", "admin", map[string]any{
 		"name": "labbox", "kind": "LAB", "publicKey": machineB64, "joinSecret": secret,
 		"noiseKey": policy.EncodeBase64URL(make([]byte, 32)),
 	})
@@ -142,15 +142,15 @@ func TestJoinTokenRedeemPinsAdminSigners(t *testing.T) {
 
 	genesis := policy.MachinePolicy{
 		Type: policy.TypeMachinePolicy, MachineID: e.MachineID, MachineKeyID: keyIDOfB64(t, machineB64), NoiseKeyID: testNoiseKeyID,
-		OwnerUserID: f.users["owner"].id.String(),
+		OwnerUserID: admin.id.String(),
 		Version:     1, Kind: "LAB", Signers: []policy.SignerChain{chainOf(admin)},
 		AdminsAllowed: policy.AdminsAllowed{SSHAccounts: []string{}},
 		SSH:           policy.SSHPolicy{AccountMap: []policy.AccountMap{}, SharedServer: policy.SharedServer{Groups: []string{}}},
 		Services:      []policy.Service{}, Grants: []policy.Grant{}, IssuedAt: policy.NewTimestamp(time.Now()),
 	}
-	ap := f.call("POST", "/api/v1/enrollments/"+e.ID+"/approve", "owner", map[string]any{
-		"deviceCode": e.DeviceCode, "policy": f.signEd(admin, genesis),
-		"machineLink": f.machineLink("owner", machineB64, policy.EncodeBase64URL(make([]byte, 32)), "labbox"),
+	ap := f.call("POST", "/api/v1/enrollments/"+e.ID+"/approve", "admin", map[string]any{
+		"deviceCode": e.DeviceCode,
+		"approval":   f.approvalFor(admin, genesis, f.machineLinkDoc("admin", machineB64, policy.EncodeBase64URL(make([]byte, 32)), "labbox")),
 	})
 	f.expect(ap, http.StatusCreated, "approve with admin genesis")
 }

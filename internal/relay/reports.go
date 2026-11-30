@@ -98,6 +98,15 @@ func (r *Relay) handleGrantNotice(c *carrier, out *controlv1.GrantNoticeOut) {
 	}
 }
 
+// reportDirectoryStatus forwards whether the Portal key set trusts the directory signing kid. An untrusted kid
+// reaches connect-api as a directory_status report, which marks the machine as needing a Portal key re-pin.
+func (r *Relay) reportDirectoryStatus(machineID string, ds *controlv1.DirectoryStatus) {
+	r.uplink.report(map[string]any{
+		"type": "directory_status", "machineId": machineID, "at": nowString(),
+		"trusted": ds.GetTrusted(), "kid": ds.GetKid(),
+	})
+}
+
 // reportRouteState forwards route health reported by a daemon.
 func (r *Relay) reportRouteState(machineID string, rs *controlv1.RouteState) {
 	entries := make([]map[string]any, 0, len(rs.GetRoutes()))

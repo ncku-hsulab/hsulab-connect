@@ -233,6 +233,24 @@ func (e CreateEnrollmentRequestKind) Valid() bool {
 	}
 }
 
+// Defines values for DeleteMachineRequestAccounts.
+const (
+	Keep  DeleteMachineRequestAccounts = "keep"
+	Queue DeleteMachineRequestAccounts = "queue"
+)
+
+// Valid indicates whether the value is a known member of the DeleteMachineRequestAccounts enum.
+func (e DeleteMachineRequestAccounts) Valid() bool {
+	switch e {
+	case Keep:
+		return true
+	case Queue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DeviceKeyKind.
 const (
 	DeviceKeyKindCLI     DeviceKeyKind = "CLI"
@@ -814,19 +832,40 @@ func (e ReductionKind) Valid() bool {
 
 // Defines values for ServiceProtocol.
 const (
-	HTTP ServiceProtocol = "HTTP"
-	TCP  ServiceProtocol = "TCP"
-	UDP  ServiceProtocol = "UDP"
+	ServiceProtocolHTTP ServiceProtocol = "HTTP"
+	ServiceProtocolTCP  ServiceProtocol = "TCP"
+	ServiceProtocolUDP  ServiceProtocol = "UDP"
 )
 
 // Valid indicates whether the value is a known member of the ServiceProtocol enum.
 func (e ServiceProtocol) Valid() bool {
 	switch e {
-	case HTTP:
+	case ServiceProtocolHTTP:
 		return true
-	case TCP:
+	case ServiceProtocolTCP:
 		return true
-	case UDP:
+	case ServiceProtocolUDP:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ServiceViewProtocol.
+const (
+	ServiceViewProtocolHTTP ServiceViewProtocol = "HTTP"
+	ServiceViewProtocolTCP  ServiceViewProtocol = "TCP"
+	ServiceViewProtocolUDP  ServiceViewProtocol = "UDP"
+)
+
+// Valid indicates whether the value is a known member of the ServiceViewProtocol enum.
+func (e ServiceViewProtocol) Valid() bool {
+	switch e {
+	case ServiceViewProtocolHTTP:
+		return true
+	case ServiceViewProtocolTCP:
+		return true
+	case ServiceViewProtocolUDP:
 		return true
 	default:
 		return false
@@ -992,6 +1031,21 @@ func (e CreateReductionJSONBodyKind) Valid() bool {
 	}
 }
 
+// Defines values for SearchPeopleParamsInclude.
+const (
+	Roles SearchPeopleParamsInclude = "roles"
+)
+
+// Valid indicates whether the value is a known member of the SearchPeopleParamsInclude enum.
+func (e SearchPeopleParamsInclude) Valid() bool {
+	switch e {
+	case Roles:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListAccessRequestsParamsRole.
 const (
 	Incoming ListAccessRequestsParamsRole = "incoming"
@@ -1012,22 +1066,32 @@ func (e ListAccessRequestsParamsRole) Valid() bool {
 
 // AccessRequest defines model for AccessRequest.
 type AccessRequest struct {
-	CreatedAt   time.Time                  `json:"createdAt"`
-	DecidedAt   *time.Time                 `json:"decidedAt"`
-	DeviceKeyId *openapi_types.UUID        `json:"deviceKeyId,omitempty"`
-	DurationSec *int                       `json:"durationSec"`
-	ExpiresAt   time.Time                  `json:"expiresAt"`
-	GrantId     *openapi_types.UUID        `json:"grantId"`
-	Id          openapi_types.UUID         `json:"id"`
-	MachineId   openapi_types.UUID         `json:"machineId"`
-	Permissions []AccessRequestPermissions `json:"permissions"`
-	Reason      string                     `json:"reason"`
+	CreatedAt time.Time  `json:"createdAt"`
+	DecidedAt *time.Time `json:"decidedAt"`
+
+	// DecidedByName The approver's or denier's display name, once decided.
+	DecidedByName *string                    `json:"decidedByName"`
+	DeviceKeyId   *openapi_types.UUID        `json:"deviceKeyId,omitempty"`
+	DurationSec   *int                       `json:"durationSec"`
+	ExpiresAt     time.Time                  `json:"expiresAt"`
+	GrantId       *openapi_types.UUID        `json:"grantId"`
+	Id            openapi_types.UUID         `json:"id"`
+	MachineId     openapi_types.UUID         `json:"machineId"`
+	MachineName   *string                    `json:"machineName,omitempty"`
+	Permissions   []AccessRequestPermissions `json:"permissions"`
+	Reason        string                     `json:"reason"`
+
+	// RequesterChainRootKeyId The requester's chain root key ID: the grant the approval adds pins this root (grantee.chainRootKeyId).
+	RequesterChainRootKeyId *string `json:"requesterChainRootKeyId"`
 
 	// RequesterDevice The requesting device, for the approver to compare.
 	RequesterDevice *struct {
 		KeyId *string `json:"keyId,omitempty"`
 		Label *string `json:"label,omitempty"`
 	} `json:"requesterDevice"`
+
+	// RequesterName The requester's display name (username when none).
+	RequesterName   *string             `json:"requesterName,omitempty"`
 	RequesterUserId openapi_types.UUID  `json:"requesterUserId"`
 	SshAccounts     []string            `json:"sshAccounts"`
 	Status          AccessRequestStatus `json:"status"`
@@ -1127,6 +1191,9 @@ type ActivitySession struct {
 	BytesOut int       `json:"bytesOut"`
 	Device   *string   `json:"device"`
 
+	// DeviceLabel Label of the device that the session used.
+	DeviceLabel *string `json:"deviceLabel"`
+
 	// DurationSec Null while the session is open.
 	DurationSec *int                `json:"durationSec"`
 	GrantId     *openapi_types.UUID `json:"grantId"`
@@ -1138,20 +1205,14 @@ type ActivitySession struct {
 
 // ApproveEnrollmentRequest defines model for ApproveEnrollmentRequest.
 type ApproveEnrollmentRequest struct {
+	// Approval The enrollment approval bundle (genesis and MACHINE link), one signature by a key of the approver's chain.
+	Approval *Envelope `json:"approval,omitempty"`
+
 	// DeviceCode Method B: device code, binds the approval to the pending enrollment.
 	DeviceCode *string `json:"deviceCode,omitempty"`
 
-	// GenesisPolicy Method A. The genesis document (version 1), signed by a key of the approver's chain.
-	GenesisPolicy *Envelope `json:"genesisPolicy,omitempty"`
-
 	// Kind Optional. Must equal the signed genesis kind.
 	Kind *ApproveEnrollmentRequestKind `json:"kind,omitempty"`
-
-	// MachineLink Optional MACHINE device link to store in the owner's chain.
-	MachineLink *Envelope `json:"machineLink,omitempty"`
-
-	// Policy Method B. The genesis document (version 1).
-	Policy *Envelope `json:"policy,omitempty"`
 
 	// UserCode Method A: user code typed in the dashboard.
 	UserCode *string `json:"userCode,omitempty"`
@@ -1228,21 +1289,48 @@ type CreateJoinTokenRequest struct {
 	Document Envelope `json:"document"`
 }
 
-// DeleteMachineRequest defines model for DeleteMachineRequest.
+// DeleteMachineRequest Removing a machine that has local accounts (dashboard update pass, 2026-11-30). The machine is removed only
+// after the account removal has a result, or when the caller queues it:
+//  1. Online: `POST /machines/{id}/account-removals`, poll `GET .../account-removals/{removalId}` until
+//     `succeeded`, then delete with `accountRemovalId`. A queued removal makes the delete answer 409
+//     `account_removal_pending`; a failed or expired one answers 409 `account_removal_not_done`.
+//  2. Offline, 「等機器上線後一併刪除帳號」 (`accounts: queue`): post the removal, then delete with
+//     `accountRemovalId` and `accounts: queue`. The machine is removed now, its grants and routes are revoked,
+//     and a tombstone keeps the daemon admitted so the removal reaches it when it next connects. The
+//     tombstone lasts until the removal reports a result or its window ends (24 h from `issuedAt`).
+//  3. Offline, 「只移除機器，帳號留在電腦上」 (`accounts: keep`, or no removal): the machine is removed and its
+//     local accounts and home directories stay on the computer.
+//
+// `accounts: queue` without `accountRemovalId` answers 422 `account_removal_required`.
 type DeleteMachineRequest struct {
-	// ConfirmName The machine name, typed by the user.
+	// AccountRemovalId The `removalId` of the account removal that accompanies the deletion.
+	AccountRemovalId *openapi_types.UUID `json:"accountRemovalId"`
+
+	// Accounts `keep` leaves the local accounts on the machine; `queue` delivers the queued removal after the machine is deleted (requires accountRemovalId).
+	Accounts *DeleteMachineRequestAccounts `json:"accounts,omitempty"`
+
+	// ConfirmName The machine name, typed by the user (the dashboard fills it in).
 	ConfirmName string `json:"confirmName"`
 }
 
+// DeleteMachineRequestAccounts `keep` leaves the local accounts on the machine; `queue` delivers the queued removal after the machine is deleted (requires accountRemovalId).
+type DeleteMachineRequestAccounts string
+
 // DeletionPreview defines model for DeletionPreview.
 type DeletionPreview struct {
-	Grants        []Grant `json:"grants"`
+	Grants []Grant `json:"grants"`
+
+	// LastSeenAt Last time the machine was seen online; null when never.
+	LastSeenAt    *time.Time `json:"lastSeenAt"`
 	LocalAccounts []struct {
 		HomeBytes *int   `json:"homeBytes"`
 		Username  string `json:"username"`
 	} `json:"localAccounts"`
 	MachineId openapi_types.UUID `json:"machineId"`
-	Routes    []struct {
+
+	// Online Whether the machine's daemon is connected to the relay now. An offline machine can only queue its account removal (see DeleteMachineRequest).
+	Online bool `json:"online"`
+	Routes []struct {
 		Host    string             `json:"host"`
 		RouteId openapi_types.UUID `json:"routeId"`
 		Service string             `json:"service"`
@@ -1251,9 +1339,11 @@ type DeletionPreview struct {
 
 // DeletionResult defines model for DeletionResult.
 type DeletionResult struct {
-	MachineId     openapi_types.UUID `json:"machineId"`
-	RemovedRoutes int                `json:"removedRoutes"`
-	RevokedGrants int                `json:"revokedGrants"`
+	// AccountsQueued True when a tombstone keeps the daemon admitted until the queued account removal reports a result.
+	AccountsQueued bool               `json:"accountsQueued"`
+	MachineId      openapi_types.UUID `json:"machineId"`
+	RemovedRoutes  int                `json:"removedRoutes"`
+	RevokedGrants  int                `json:"revokedGrants"`
 }
 
 // DenyRequestBody defines model for DenyRequestBody.
@@ -1316,17 +1406,20 @@ type Ed25519Signature struct {
 
 // Enrollment defines model for Enrollment.
 type Enrollment struct {
-	// DeviceCode Method B. Shown once in response to `createEnrollment`. Omitted when polling.
-	DeviceCode *string   `json:"deviceCode,omitempty"`
-	ExpiresAt  time.Time `json:"expiresAt"`
+	// Approval Approved enrollment approval bundle (method A poll, after approval). Its genesis is version 1 of the machine.
+	Approval *Envelope `json:"approval,omitempty"`
 
-	// GenesisPolicy Approved genesis document (method A poll, after approval).
-	GenesisPolicy *Envelope          `json:"genesisPolicy,omitempty"`
-	Id            openapi_types.UUID `json:"id"`
-	Kind          EnrollmentKind     `json:"kind"`
+	// DeviceCode Method B. Shown once in response to `createEnrollment`. Omitted when polling.
+	DeviceCode *string            `json:"deviceCode,omitempty"`
+	ExpiresAt  time.Time          `json:"expiresAt"`
+	Id         openapi_types.UUID `json:"id"`
+	Kind       EnrollmentKind     `json:"kind"`
 
 	// MachineId The reserved machine ID (equal to the enrollment ID). The genesis document must carry it.
 	MachineId openapi_types.UUID `json:"machineId"`
+
+	// MachineProof Method A poll, after approval. The owner's chain links, root first, then the approval bundle. The daemon presents it for forwards.
+	MachineProof *[]Envelope `json:"machineProof,omitempty"`
 
 	// MachineWords Six words of the machine key (method A poll, after approval).
 	MachineWords *string `json:"machineWords,omitempty"`
@@ -1364,8 +1457,11 @@ type EnrollmentApproval struct {
 	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
 	Arch                 *string  `json:"arch"`
 	AutoUpdate           *bool    `json:"autoUpdate,omitempty"`
-	DaemonVersion        *string  `json:"daemonVersion"`
-	Disabled             *bool    `json:"disabled,omitempty"`
+
+	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
+	CanSign       *bool   `json:"canSign,omitempty"`
+	DaemonVersion *string `json:"daemonVersion"`
+	Disabled      *bool   `json:"disabled,omitempty"`
 
 	// GrantId The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3).
 	GrantId *string `json:"grantId"`
@@ -1390,8 +1486,14 @@ type EnrollmentApproval struct {
 	MachineWords string `json:"machineWords"`
 
 	// Mine True when the caller owns the machine.
-	Mine                 bool     `json:"mine"`
-	Name                 string   `json:"name"`
+	Mine bool `json:"mine"`
+
+	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
+	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
+	Name             string     `json:"name"`
+
+	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
+	NeedsPortalKeyRepin  *bool    `json:"needsPortalKeyRepin,omitempty"`
 	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec"`
 	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec"`
 
@@ -1400,9 +1502,15 @@ type EnrollmentApproval struct {
 	Online   bool    `json:"online"`
 	Os       *string `json:"os"`
 
+	// OwnerName Full views only. The owner's display name.
+	OwnerName *string `json:"ownerName,omitempty"`
+
 	// OwnerUserId Present only when the caller may see the full record.
 	OwnerUserId    *openapi_types.UUID `json:"ownerUserId,omitempty"`
 	PendingCommand *map[string]any     `json:"pendingCommand"`
+
+	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
+	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
 	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
 	Permissions []EnrollmentApprovalPermissions `json:"permissions"`
@@ -1411,8 +1519,11 @@ type EnrollmentApproval struct {
 	Policy *MachinePolicySummary `json:"policy,omitempty"`
 
 	// PolicyVersion 0 in the limited view that a caller without full access gets.
-	PolicyVersion int   `json:"policyVersion"`
-	RelayHealthy  *bool `json:"relayHealthy,omitempty"`
+	PolicyVersion int `json:"policyVersion"`
+
+	// Reductions Active reductions (POST /machines/{id}/reductions), oldest first. The signed policy summary is the document without them.
+	Reductions   *[]Reduction `json:"reductions,omitempty"`
+	RelayHealthy *bool        `json:"relayHealthy,omitempty"`
 
 	// RouteHealth Route health as the daemon last reported it (route_state). Empty when no report arrived.
 	RouteHealth *[]struct {
@@ -1420,7 +1531,7 @@ type EnrollmentApproval struct {
 		ReportedAt time.Time                           `json:"reportedAt"`
 		RouteId    openapi_types.UUID                  `json:"routeId"`
 	} `json:"routeHealth,omitempty"`
-	Services               []Service                    `json:"services"`
+	Services               []ServiceView                `json:"services"`
 	SignerChainFingerprint string                       `json:"signerChainFingerprint"`
 	SignerChainWords       string                       `json:"signerChainWords"`
 	Signers                []SignerInfo                 `json:"signers"`
@@ -1460,10 +1571,16 @@ type Envelope_Signatures_Item struct {
 type Grant struct {
 	CreatedAt   time.Time           `json:"createdAt"`
 	DeviceKeyId *openapi_types.UUID `json:"deviceKeyId"`
-	ExpiresAt   *time.Time          `json:"expiresAt"`
+
+	// DeviceLabel Label of the bound device (for example 「MacBook Air」); null for grants without a device.
+	DeviceLabel *string    `json:"deviceLabel"`
+	ExpiresAt   *time.Time `json:"expiresAt"`
 
 	// Grantee A user grantee pins the user's chain root (chainRootKeyId). A role grantee carries none.
-	Grantee       Grantee             `json:"grantee"`
+	Grantee Grantee `json:"grantee"`
+
+	// GranteeName The grantee's display name (a person) or the role's name.
+	GranteeName   *string             `json:"granteeName,omitempty"`
 	Id            openapi_types.UUID  `json:"id"`
 	Permissions   []GrantPermissions  `json:"permissions"`
 	PolicyVersion int                 `json:"policyVersion"`
@@ -1517,7 +1634,10 @@ type JoinTokenKind string
 
 // Machine defines model for Machine.
 type Machine struct {
-	Arch          *string            `json:"arch"`
+	Arch *string `json:"arch"`
+
+	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
+	CanSign       *bool              `json:"canSign,omitempty"`
 	DaemonVersion *string            `json:"daemonVersion"`
 	Disabled      *bool              `json:"disabled,omitempty"`
 	Hostname      *string            `json:"hostname"`
@@ -1526,13 +1646,25 @@ type Machine struct {
 	LastOnlineAt  *time.Time         `json:"lastOnlineAt"`
 
 	// Mine True when the caller owns the machine.
-	Mine   bool    `json:"mine"`
-	Name   string  `json:"name"`
-	Online bool    `json:"online"`
-	Os     *string `json:"os"`
+	Mine bool `json:"mine"`
+
+	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
+	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
+	Name             string     `json:"name"`
+
+	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
+	NeedsPortalKeyRepin *bool   `json:"needsPortalKeyRepin,omitempty"`
+	Online              bool    `json:"online"`
+	Os                  *string `json:"os"`
+
+	// OwnerName Full views only. The owner's display name.
+	OwnerName *string `json:"ownerName,omitempty"`
 
 	// OwnerUserId Present only when the caller may see the full record.
 	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
+
+	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
+	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
 	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
 	Permissions []MachinePermissions `json:"permissions"`
@@ -1569,8 +1701,11 @@ type MachineByName struct {
 	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
 	Arch                 *string  `json:"arch"`
 	AutoUpdate           *bool    `json:"autoUpdate,omitempty"`
-	DaemonVersion        *string  `json:"daemonVersion"`
-	Disabled             *bool    `json:"disabled,omitempty"`
+
+	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
+	CanSign       *bool   `json:"canSign,omitempty"`
+	DaemonVersion *string `json:"daemonVersion"`
+	Disabled      *bool   `json:"disabled,omitempty"`
 
 	// GrantId The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3).
 	GrantId *string `json:"grantId"`
@@ -1591,8 +1726,14 @@ type MachineByName struct {
 	MachineKeyId *string `json:"machineKeyId,omitempty"`
 
 	// Mine True when the caller owns the machine.
-	Mine                 bool     `json:"mine"`
-	Name                 string   `json:"name"`
+	Mine bool `json:"mine"`
+
+	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
+	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
+	Name             string     `json:"name"`
+
+	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
+	NeedsPortalKeyRepin  *bool    `json:"needsPortalKeyRepin,omitempty"`
 	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec"`
 	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec"`
 
@@ -1601,9 +1742,15 @@ type MachineByName struct {
 	Online   bool    `json:"online"`
 	Os       *string `json:"os"`
 
+	// OwnerName Full views only. The owner's display name.
+	OwnerName *string `json:"ownerName,omitempty"`
+
 	// OwnerUserId Present only when the caller may see the full record.
 	OwnerUserId    *openapi_types.UUID `json:"ownerUserId,omitempty"`
 	PendingCommand *map[string]any     `json:"pendingCommand"`
+
+	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
+	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
 	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
 	Permissions []MachineByNamePermissions `json:"permissions"`
@@ -1616,7 +1763,10 @@ type MachineByName struct {
 
 	// RedirectedFrom The old name the lookup matched, or null when the current name matched.
 	RedirectedFrom *string `json:"redirectedFrom"`
-	RelayHealthy   *bool   `json:"relayHealthy,omitempty"`
+
+	// Reductions Active reductions (POST /machines/{id}/reductions), oldest first. The signed policy summary is the document without them.
+	Reductions   *[]Reduction `json:"reductions,omitempty"`
+	RelayHealthy *bool        `json:"relayHealthy,omitempty"`
 
 	// RouteHealth Route health as the daemon last reported it (route_state). Empty when no report arrived.
 	RouteHealth *[]struct {
@@ -1624,7 +1774,7 @@ type MachineByName struct {
 		ReportedAt time.Time                      `json:"reportedAt"`
 		RouteId    openapi_types.UUID             `json:"routeId"`
 	} `json:"routeHealth,omitempty"`
-	Services  []Service               `json:"services"`
+	Services  []ServiceView           `json:"services"`
 	Transport *MachineByNameTransport `json:"transport"`
 }
 
@@ -1664,8 +1814,11 @@ type MachineDetail struct {
 	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
 	Arch                 *string  `json:"arch"`
 	AutoUpdate           *bool    `json:"autoUpdate,omitempty"`
-	DaemonVersion        *string  `json:"daemonVersion"`
-	Disabled             *bool    `json:"disabled,omitempty"`
+
+	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
+	CanSign       *bool   `json:"canSign,omitempty"`
+	DaemonVersion *string `json:"daemonVersion"`
+	Disabled      *bool   `json:"disabled,omitempty"`
 
 	// GrantId The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3).
 	GrantId *string `json:"grantId"`
@@ -1686,8 +1839,14 @@ type MachineDetail struct {
 	MachineKeyId *string `json:"machineKeyId,omitempty"`
 
 	// Mine True when the caller owns the machine.
-	Mine                 bool     `json:"mine"`
-	Name                 string   `json:"name"`
+	Mine bool `json:"mine"`
+
+	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
+	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
+	Name             string     `json:"name"`
+
+	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
+	NeedsPortalKeyRepin  *bool    `json:"needsPortalKeyRepin,omitempty"`
 	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec"`
 	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec"`
 
@@ -1696,9 +1855,15 @@ type MachineDetail struct {
 	Online   bool    `json:"online"`
 	Os       *string `json:"os"`
 
+	// OwnerName Full views only. The owner's display name.
+	OwnerName *string `json:"ownerName,omitempty"`
+
 	// OwnerUserId Present only when the caller may see the full record.
 	OwnerUserId    *openapi_types.UUID `json:"ownerUserId,omitempty"`
 	PendingCommand *map[string]any     `json:"pendingCommand"`
+
+	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
+	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
 	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
 	Permissions []MachineDetailPermissions `json:"permissions"`
@@ -1707,8 +1872,11 @@ type MachineDetail struct {
 	Policy *MachinePolicySummary `json:"policy,omitempty"`
 
 	// PolicyVersion 0 in the limited view that a caller without full access gets.
-	PolicyVersion int   `json:"policyVersion"`
-	RelayHealthy  *bool `json:"relayHealthy,omitempty"`
+	PolicyVersion int `json:"policyVersion"`
+
+	// Reductions Active reductions (POST /machines/{id}/reductions), oldest first. The signed policy summary is the document without them.
+	Reductions   *[]Reduction `json:"reductions,omitempty"`
+	RelayHealthy *bool        `json:"relayHealthy,omitempty"`
 
 	// RouteHealth Route health as the daemon last reported it (route_state). Empty when no report arrived.
 	RouteHealth *[]struct {
@@ -1716,7 +1884,7 @@ type MachineDetail struct {
 		ReportedAt time.Time                      `json:"reportedAt"`
 		RouteId    openapi_types.UUID             `json:"routeId"`
 	} `json:"routeHealth,omitempty"`
-	Services  []Service               `json:"services"`
+	Services  []ServiceView           `json:"services"`
 	Transport *MachineDetailTransport `json:"transport"`
 }
 
@@ -1928,6 +2096,12 @@ type RevokeDeviceKeyRequest struct {
 	Lost *bool `json:"lost,omitempty"`
 }
 
+// RoleHit defines model for RoleHit.
+type RoleHit struct {
+	Id   openapi_types.UUID `json:"id"`
+	Name string             `json:"name"`
+}
+
 // Service defines model for Service.
 type Service struct {
 	Name     string          `json:"name"`
@@ -1940,6 +2114,30 @@ type Service struct {
 
 // ServiceProtocol defines model for Service.Protocol.
 type ServiceProtocol string
+
+// ServiceView defines model for ServiceView.
+type ServiceView struct {
+	// Mounted The caller's mount preference for this service (PUT /me/mounts). Null when the caller has never set one.
+	Mounted  *bool               `json:"mounted"`
+	Name     string              `json:"name"`
+	Port     int                 `json:"port"`
+	Protocol ServiceViewProtocol `json:"protocol"`
+
+	// PublicRoute D12. Whether a public app route may target this service (signed in machine-policy/1).
+	PublicRoute bool `json:"publicRoute"`
+
+	// Routes Public app routes attached to this service.
+	Routes []struct {
+		Host    string             `json:"host"`
+		RouteId openapi_types.UUID `json:"routeId"`
+	} `json:"routes"`
+
+	// Users People with an active grant on the machine. Per machine in v1, because grants are not per service.
+	Users int `json:"users"`
+}
+
+// ServiceViewProtocol defines model for ServiceView.Protocol.
+type ServiceViewProtocol string
 
 // SignerChain A pinned signer, the device-link chain of one user. Any active key that is a member of the chain whose root is `chainRootKeyId` may sign (PROTOCOL.md section 4.1).
 type SignerChain struct {
@@ -2147,9 +2345,15 @@ type PutMountJSONBody struct {
 
 // SearchPeopleParams defines parameters for SearchPeople.
 type SearchPeopleParams struct {
-	// Q 1 to 64 characters.
+	// Q 1 to 64 characters. Matches usernames and names of people, and role names when include=roles.
 	Q string `form:"q" json:"q"`
+
+	// Include `roles` adds `roles` to the answer: directory roles whose name contains q (share pickers, signer and role grants).
+	Include *SearchPeopleParamsInclude `form:"include,omitempty" json:"include,omitempty"`
 }
+
+// SearchPeopleParamsInclude defines parameters for SearchPeople.
+type SearchPeopleParamsInclude string
 
 // ListAccessRequestsParams defines parameters for ListAccessRequests.
 type ListAccessRequestsParams struct {

@@ -114,7 +114,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [machineId, name, kind, signers, signerChainFingerprint, signerChainWords, genesisDraft]
+                required: [machineId, name, kind, signers, signerChainFingerprint, signerChainWords, approvalDraft]
                 properties:
                   machineId: {type: string, format: uuid}
                   name: {type: string}
@@ -123,11 +123,11 @@ paths:
                   signers: {type: array, items: {$ref: "#/components/schemas/SignerInfo"}}
                   signerChainFingerprint: {type: string}
                   signerChainWords: {type: string}
-                  genesisDraft:
+                  approvalDraft:
                     type: object
                     required: [payload, challenge]
                     properties:
-                      payload: {type: string, description: "base64url of the JCS bytes to sign."}
+                      payload: {type: string, description: "base64url of the JCS bytes of the unsigned enrollment approval bundle to sign."}
                       challenge: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
@@ -142,7 +142,7 @@ paths:
       operationId: getEnrollment
       summary: "Poll an enrollment. Method A polls with the poll secret, without a token."
       description: |
-        With header `X-Enrollment-Secret` (method A, no token) the response carries `genesisPolicy`,
+        With header `X-Enrollment-Secret` (method A, no token) the response carries `approval` (the signed bundle), `machineProof`,
         `signerChainFingerprint`, `machineWords` and `signerChainWords` once approved. Without it, the
         bearer token of the enrolling or approving user is required (method B). Any other caller gets 404.
       security:
@@ -168,13 +168,12 @@ paths:
     post:
       tags: [enrollment]
       operationId: approveEnrollment
-      summary: "Approve an enrollment with the initial signed policy (version 1)."
+      summary: "Approve an enrollment with one signed enrollment approval bundle (hsulab.enrollment-approval/1)."
       description: |
-        Method B sends `deviceCode`, method A sends `userCode`. The signed policy (`policy`, or
-        `genesisPolicy` for method A) must be version 1 with an empty `prevHash`, signed by the signer
-        keys it pins. Optional `kind` must equal the signed genesis kind. Optional `machineLink` is the
-        MACHINE device link to store in the owner's chain. The server verifies the envelope and creates
-        the machine. The response is the machine detail plus the approval fields `signers`,
+        Method B sends `deviceCode`, method A sends `userCode`. `approval` is the bundle envelope: the
+        genesis (version 1 with an empty `prevHash`) and the MACHINE device link, under one signature by
+        a key of the approver's chain (PROTOCOL.md 12.1a). Optional `kind` must equal the genesis kind.
+        The server verifies the bundle, stores the MACHINE link in the owner's chain and creates the machine. The response is the machine detail plus the approval fields `signers`,
         `signerChainFingerprint`, `signerChainWords`, `machineId` and `machineWords`.
       security:
         - bearerAuth: []
@@ -953,15 +952,20 @@ paths:
     get:
       tags: [people]
       operationId: searchPeople
-      summary: "Search active directory users by username or name (at most 20 results)."
+      summary: "Search active directory users by username or name (at most 20 results); optionally directory roles by name."
       security:
         - bearerAuth: []
       parameters:
         - name: q
           in: query
           required: true
-          description: "1 to 64 characters."
+          description: "1 to 64 characters. Matches usernames and names of people, and role names when include=roles."
           schema: {type: string, minLength: 1, maxLength: 64}
+        - name: include
+          in: query
+          required: false
+          description: "`roles` adds `roles` to the answer: directory roles whose name contains q (share pickers, signer and role grants)."
+          schema: {type: string, enum: [roles]}
       responses:
         "200":
           description: Matching users.
@@ -1779,6 +1783,23 @@ components:
           type: array
           description: Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
           items: {type: string, enum: [VIEW, FORWARD, SSH]}
+        ownerName:
+          type: string
+          description: "Full views only. The owner's display name."
+        canSign:
+          type: boolean
+          description: "Full views only. True when the caller's chain is a pinned signer of the machine's current policy."
+        pendingRequestCount:
+          type: integer
+          minimum: 0
+          description: "Full views only, zero unless the caller may decide requests: pending, unexpired access requests."
+        myGrantExpiresAt:
+          type: [string, "null"]
+          format: date-time
+          description: "Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none."
+        needsPortalKeyRepin:
+          type: boolean
+          description: "Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet."
 
     MachineByName:
       description: The MachineDetail of the matched machine (the same view as GET /machines/{id}), plus redirectedFrom.
@@ -1797,6 +1818,13 @@ components:
         - type: object
           required: [addresses, services, grants]
           properties:
+            services:
+              type: array
+              items: {$ref: "#/components/schemas/ServiceView"}
+            reductions:
+              type: array
+              description: "Active reductions (POST /machines/{id}/reductions), oldest first. The signed policy summary is the document without them."
+              items: {$ref: "#/components/schemas/Reduction"}
             machineKey: {type: string, description: "base64url Ed25519 machine public key."}
             machineKeyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
             noiseKey: {type: [string, "null"], description: "base64url X25519 static key of the machine."}
@@ -1820,9 +1848,6 @@ components:
             addresses:
               type: array
               items: {type: string}
-            services:
-              type: array
-              items: {$ref: "#/components/schemas/Service"}
             grants:
               type: array
               description: Grants the caller may see (filtered by visibility rules).
@@ -1908,6 +1933,33 @@ components:
         requestId: {type: [string, "null"], format: uuid}
         revokedAt: {type: [string, "null"], format: date-time}
         createdAt: {type: string, format: date-time}
+        granteeName: {type: string, description: "The grantee's display name (a person) or the role's name."}
+        deviceLabel:
+          type: [string, "null"]
+          description: "Label of the bound device (for example 「MacBook Air」); null for grants without a device."
+
+    ServiceView:
+      allOf:
+        - {$ref: "#/components/schemas/Service"}
+        - type: object
+          required: [routes, users, mounted]
+          properties:
+            routes:
+              type: array
+              description: Public app routes attached to this service.
+              items:
+                type: object
+                required: [routeId, host]
+                properties:
+                  routeId: {type: string, format: uuid}
+                  host: {type: string}
+            users:
+              type: integer
+              minimum: 0
+              description: "People with an active grant on the machine. Per machine in v1, because grants are not per service."
+            mounted:
+              type: [boolean, "null"]
+              description: "The caller's mount preference for this service (PUT /me/mounts). Null when the caller has never set one."
 
     Reduction:
       type: object
@@ -2030,7 +2082,7 @@ components:
 
     ActivitySession:
       type: object
-      required: [id, at, kind, person, service, device, grantId, durationSec, bytesIn, bytesOut]
+      required: [id, at, kind, person, service, device, deviceLabel, grantId, durationSec, bytesIn, bytesOut]
       properties:
         id: {type: string, format: uuid}
         at: {type: string, format: date-time}
@@ -2038,6 +2090,7 @@ components:
         person: {type: string}
         service: {type: [string, "null"]}
         device: {type: [string, "null"]}
+        deviceLabel: {type: [string, "null"], description: "Label of the device that the session used."}
         grantId: {type: [string, "null"], format: uuid}
         durationSec: {type: [integer, "null"], minimum: 0, description: "Null while the session is open."}
         bytesIn: {type: integer, minimum: 0}
@@ -2045,9 +2098,11 @@ components:
 
     DeletionPreview:
       type: object
-      required: [machineId, routes, grants, localAccounts]
+      required: [machineId, routes, grants, localAccounts, online, lastSeenAt]
       properties:
         machineId: {type: string, format: uuid}
+        online: {type: boolean, description: "Whether the machine's daemon is connected to the relay now. An offline machine can only queue its account removal (see DeleteMachineRequest)."}
+        lastSeenAt: {type: [string, "null"], format: date-time, description: "Last time the machine was seen online; null when never."}
         routes:
           type: array
           items:
@@ -2072,16 +2127,40 @@ components:
     DeleteMachineRequest:
       type: object
       required: [confirmName]
+      description: |
+        Removing a machine that has local accounts (dashboard update pass, 2026-11-30). The machine is removed only
+        after the account removal has a result, or when the caller queues it:
+        1. Online: `POST /machines/{id}/account-removals`, poll `GET .../account-removals/{removalId}` until
+           `succeeded`, then delete with `accountRemovalId`. A queued removal makes the delete answer 409
+           `account_removal_pending`; a failed or expired one answers 409 `account_removal_not_done`.
+        2. Offline, 「等機器上線後一併刪除帳號」 (`accounts: queue`): post the removal, then delete with
+           `accountRemovalId` and `accounts: queue`. The machine is removed now, its grants and routes are revoked,
+           and a tombstone keeps the daemon admitted so the removal reaches it when it next connects. The
+           tombstone lasts until the removal reports a result or its window ends (24 h from `issuedAt`).
+        3. Offline, 「只移除機器，帳號留在電腦上」 (`accounts: keep`, or no removal): the machine is removed and its
+           local accounts and home directories stay on the computer.
+        `accounts: queue` without `accountRemovalId` answers 422 `account_removal_required`.
       properties:
-        confirmName: {type: string, description: "The machine name, typed by the user."}
+        confirmName: {type: string, description: "The machine name, typed by the user (the dashboard fills it in)."}
+        accountRemovalId:
+          type: [string, "null"]
+          format: uuid
+          description: The `removalId` of the account removal that accompanies the deletion.
+        accounts:
+          type: string
+          enum: [keep, queue]
+          description: "`keep` leaves the local accounts on the machine; `queue` delivers the queued removal after the machine is deleted (requires accountRemovalId)."
 
     DeletionResult:
       type: object
-      required: [machineId, removedRoutes, revokedGrants]
+      required: [machineId, removedRoutes, revokedGrants, accountsQueued]
       properties:
         machineId: {type: string, format: uuid}
         removedRoutes: {type: integer, minimum: 0}
         revokedGrants: {type: integer, minimum: 0}
+        accountsQueued:
+          type: boolean
+          description: "True when a tombstone keeps the daemon admitted until the queued account removal reports a result."
 
     MachineCommand:
       type: object
@@ -2207,6 +2286,13 @@ components:
               algorithm: {type: string}
               publicKey: {type: string}
 
+    RoleHit:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+
     Person:
       type: object
       required: [id, username, name, avatar, chainRootKeyId]
@@ -2324,9 +2410,13 @@ components:
           type: string
           format: uuid
           description: The reserved machine ID (equal to the enrollment ID). The genesis document must carry it.
-        genesisPolicy:
-          description: Approved genesis document (method A poll, after approval).
+        approval:
+          description: Approved enrollment approval bundle (method A poll, after approval). Its genesis is version 1 of the machine.
           $ref: "#/components/schemas/Envelope"
+        machineProof:
+          type: array
+          description: Method A poll, after approval. The owner's chain links, root first, then the approval bundle. The daemon presents it for forwards.
+          items: {$ref: "#/components/schemas/Envelope"}
         signerChainFingerprint:
           type: string
           description: Fingerprint of the approver's signer chain, shown on the machine for local confirmation.
@@ -2347,14 +2437,8 @@ components:
           type: string
           enum: [PERSONAL, LAB]
           description: Optional. Must equal the signed genesis kind.
-        policy:
-          description: Method B. The genesis document (version 1).
-          $ref: "#/components/schemas/Envelope"
-        genesisPolicy:
-          description: Method A. The genesis document (version 1), signed by a key of the approver's chain.
-          $ref: "#/components/schemas/Envelope"
-        machineLink:
-          description: Optional MACHINE device link to store in the owner's chain.
+        approval:
+          description: The enrollment approval bundle (genesis and MACHINE link), one signature by a key of the approver's chain.
           $ref: "#/components/schemas/Envelope"
 
     CreateAccessRequest:
@@ -2402,6 +2486,15 @@ components:
         decidedAt: {type: [string, "null"], format: date-time}
         grantId: {type: [string, "null"], format: uuid}
         createdAt: {type: string, format: date-time}
+        requesterName: {type: string, description: "The requester's display name (username when none)."}
+        requesterChainRootKeyId:
+          type: [string, "null"]
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: "The requester's chain root key ID: the grant the approval adds pins this root (grantee.chainRootKeyId)."
+        machineName: {type: string}
+        decidedByName:
+          type: [string, "null"]
+          description: The approver's or denier's display name, once decided.
 
     ApproveRequestBody:
       type: object

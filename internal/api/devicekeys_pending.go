@@ -91,7 +91,10 @@ func expectedLinkPayload(userID string, rows []db.UserDeviceKey, req db.DeviceLi
 		if err != nil {
 			return nil, internalErr(err)
 		}
-		prev = policy.HashBase64URL(raw)
+		// A MACHINE row is an approval bundle: its head is the hash of the MACHINE link it embeds (PROTOCOL.md 12.1a).
+		if prev, err = policy.ChainEntryHash(raw); err != nil {
+			return nil, internalErr(err)
+		}
 	}
 	link := policy.DeviceLink{
 		Type: policy.TypeDeviceLink, UserID: userID, ChainSeq: seq, PrevHash: prev,

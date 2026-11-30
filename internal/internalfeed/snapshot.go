@@ -76,6 +76,22 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Tombstones (removed machines whose account removal is still queued) keep their daemon admitted
+	// until the removal reports a result (PROTOCOL.md 12.1a, dashboard update pass). They carry no policy.
+	tombstones, err := q.ListActiveTombstones(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, t := range tombstones {
+		add(map[string]any{
+			"kind": "machine_key", "machineId": t.MachineID.String(), "keyId": policy.KeyIDFor(t.PublicKey),
+			"publicKey": policy.EncodeBase64URL(t.PublicKey), "ownerUserId": t.OwnerUserID.String(),
+			"noiseKey": noiseOrEmpty(t.NoiseKey), "noiseKeyId": noiseKeyID(t.NoiseKey),
+			"autoUpdate": false, "removed": true,
+		})
+	}
+
 	keys, err := q.ListActiveCLIDeviceKeys(ctx)
 	if err != nil {
 		h.snapshotError(w, err)

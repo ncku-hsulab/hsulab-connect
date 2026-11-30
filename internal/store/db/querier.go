@@ -22,6 +22,7 @@ type Querier interface {
 	ConsumeActionToken(ctx context.Context, arg ConsumeActionTokenParams) (int64, error)
 	// Enrollment is single use and must still be inside its 10 minute window.
 	ConsumeMachineEnrollment(ctx context.Context, arg ConsumeMachineEnrollmentParams) (int64, error)
+	CountPendingAccessRequestsForMachine(ctx context.Context, machineID uuid.UUID) (int64, error)
 	CountPendingAccessRequestsForRequester(ctx context.Context, requesterUserID uuid.UUID) (int64, error)
 	// Only a PENDING request can be decided. Zero rows means it already moved on.
 	DecideAccessRequest(ctx context.Context, arg DecideAccessRequestParams) (MachineAccessRequest, error)
@@ -48,6 +49,8 @@ type Querier interface {
 	DeleteMachineSessionsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRevokedSessionsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRouteStateForMachine(ctx context.Context, machineID uuid.UUID) error
+	// Expiry job: drops tombstones whose removal reported a result, expired, or whose window ended.
+	DeleteSettledTombstones(ctx context.Context) (int64, error)
 	ExpirePendingAccessRequests(ctx context.Context) (int64, error)
 	// Expiry job: moves overdue requests to EXPIRED and returns them so the requester can be notified.
 	ExpirePendingAccessRequestsReturning(ctx context.Context) ([]ExpirePendingAccessRequestsReturningRow, error)
@@ -72,6 +75,7 @@ type Querier interface {
 	GetMachineByName(ctx context.Context, name string) (Machine, error)
 	GetMachineEnrollment(ctx context.Context, id uuid.UUID) (MachineEnrollment, error)
 	GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash string) (MachineEnrollment, error)
+	GetPortalKeyPin(ctx context.Context, machineID uuid.UUID) (MachinePortalKeyPin, error)
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
 	// Counts one redemption. Zero rows means revoked, expired or used up.
 	IncrementJoinTokenUses(ctx context.Context, id uuid.UUID) (int64, error)
@@ -96,6 +100,7 @@ type Querier interface {
 	// Method A (device code on the machine): no user yet, poll secret hash and Noise key stored.
 	InsertMachineEnrollmentMethodA(ctx context.Context, arg InsertMachineEnrollmentMethodAParams) (MachineEnrollment, error)
 	InsertMachineService(ctx context.Context, arg InsertMachineServiceParams) error
+	InsertMachineTombstone(ctx context.Context, arg InsertMachineTombstoneParams) error
 	InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersionParams) error
 	// The ID and server time are chosen by the server before the feed item is appended, so the feed
 	// payload carries the same values as the row.
@@ -122,6 +127,8 @@ type Querier interface {
 	// Snapshot: every active reduction, with the feed seq it was announced at.
 	ListActiveReductions(ctx context.Context) ([]MachineReduction, error)
 	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineReduction, error)
+	// Snapshot: a tombstone keeps its daemon admitted only while its removal is still queued and inside its window.
+	ListActiveTombstones(ctx context.Context) ([]MachineTombstone, error)
 	ListAllMachineRoutes(ctx context.Context) ([]DirectoryMachineRoute, error)
 	ListAllMachines(ctx context.Context) ([]Machine, error)
 	ListAllRouteAttachments(ctx context.Context) ([]ListAllRouteAttachmentsRow, error)
@@ -194,6 +201,7 @@ type Querier interface {
 	SetGrantIntroducedBy(ctx context.Context, arg SetGrantIntroducedByParams) error
 	SetHostKeys(ctx context.Context, arg SetHostKeysParams) (int64, error)
 	SetMachineAutoUpdate(ctx context.Context, arg SetMachineAutoUpdateParams) (int64, error)
+	SetMachineDirectoryStatus(ctx context.Context, arg SetMachineDirectoryStatusParams) (int64, error)
 	// Written only when the inventory hash changed (relay inventory reports).
 	SetMachineInventory(ctx context.Context, arg SetMachineInventoryParams) (int64, error)
 	// Presence is batched from relay memory; only real transitions reach Postgres.

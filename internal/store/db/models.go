@@ -163,6 +163,8 @@ type Machine struct {
 	AppliedPolicyVersion pgtype.Int8
 	AutoUpdate           bool
 	HostKeysEnvelope     []byte
+	DirectoryTrusted     bool
+	DirectoryKid         pgtype.Text
 }
 
 type MachineAccessRequest struct {
@@ -321,6 +323,16 @@ type MachineSession struct {
 	BytesIn     int64
 	BytesOut    int64
 	ReportedAt  pgtype.Timestamptz
+}
+
+type MachineTombstone struct {
+	MachineID   uuid.UUID
+	OwnerUserID uuid.UUID
+	PublicKey   []byte
+	NoiseKey    []byte
+	RemovalID   uuid.UUID
+	ExpiresAt   pgtype.Timestamptz
+	CreatedAt   pgtype.Timestamptz
 }
 
 type RelayHeartbeat struct {
