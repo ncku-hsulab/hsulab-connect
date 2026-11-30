@@ -78,7 +78,7 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 		return nil
 	}
 	limit := min(budget, d.batchLimit)
-	rows, err := d.st.Queries().ListDueBridgeOutbox(ctx, db.ListDueBridgeOutboxParams{Channel: "notify", MaxRows: int32(limit)}) //nolint:gosec // limit is capped at MaxBatch
+	rows, err := d.st.Queries().ListDueNotifyOutbox(ctx, int32(limit)) //nolint:gosec // limit is capped at MaxBatch
 	if err != nil {
 		return err
 	}

@@ -194,6 +194,56 @@ func (q *Queries) ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutb
 	return items, nil
 }
 
+const listDueNotifyOutbox = `-- name: ListDueNotifyOutbox :many
+SELECT o.id, o.channel, o.machine_id, o.payload, o.attempts, o.next_attempt_at, o.last_error, o.created_at, o.done_at, o.seq FROM bridge_outbox o
+WHERE o.channel = 'notify' AND o.done_at IS NULL AND o.next_attempt_at <= now()
+  AND (
+    o.payload->>'topic' NOT IN ('connect.chain_created', 'connect.chain_reset')
+    OR NOT EXISTS (
+      SELECT 1 FROM bridge_outbox e
+      WHERE e.channel = 'notify' AND e.done_at IS NULL AND e.seq < o.seq
+        AND e.payload->>'topic' IN ('connect.chain_created', 'connect.chain_reset')
+        AND e.payload->>'recipient' = o.payload->>'recipient'
+    )
+  )
+ORDER BY o.seq
+LIMIT $1
+`
+
+// Notify delivery in queue order. A chain event (connect.chain_created, connect.chain_reset) waits while an
+// earlier undone chain event of the same recipient exists, even one in backoff, so Portal sees the chain events
+// of a user in the order they were queued. Other topics are not held back.
+func (q *Queries) ListDueNotifyOutbox(ctx context.Context, maxRows int32) ([]BridgeOutbox, error) {
+	rows, err := q.db.Query(ctx, listDueNotifyOutbox, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BridgeOutbox{}
+	for rows.Next() {
+		var i BridgeOutbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.MachineID,
+			&i.Payload,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.DoneAt,
+			&i.Seq,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markBridgeOutboxDone = `-- name: MarkBridgeOutboxDone :execrows
 UPDATE bridge_outbox SET done_at = now(), last_error = NULL WHERE id = $1
 `

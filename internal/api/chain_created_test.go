@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,10 @@ func TestChainCreatedOnceForPasskeyRootLink(t *testing.T) {
 	}
 	if n := len(f.chainEvents(u)); n != 1 {
 		t.Fatalf("chain_created events after the root: %d, want 1", n)
+	}
+	assertExactKeys(t, f.chainEvents(u)[0], "chainRootKeyId", "deviceLabel", "method")
+	if f.chainEvents(u)[0]["method"] != "passkey" {
+		t.Fatalf("method %v, want passkey", f.chainEvents(u)[0]["method"])
 	}
 	status, raw = f.do(http.MethodPost, "/api/v1/device-keys", u, body)
 	if status == http.StatusCreated {
@@ -223,6 +228,26 @@ func TestChainResetQueuesCreatedAfterResetAndGatesReset(t *testing.T) {
 			if err := f.st.Pool().QueryRow(context.Background(), "SELECT seq FROM bridge_outbox WHERE id LIKE $1", "connect.chain_created:"+created.ID+"%").Scan(&createdSeq); err != nil {
 				t.Fatal(err)
 			}
+			var resetData, createdData []byte
+			if err := f.st.Pool().QueryRow(context.Background(), "SELECT payload FROM bridge_outbox WHERE id = $1", resetID).Scan(&resetData); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.st.Pool().QueryRow(context.Background(), "SELECT payload FROM bridge_outbox WHERE id LIKE $1", "connect.chain_created:"+created.ID+"%").Scan(&createdData); err != nil {
+				t.Fatal(err)
+			}
+			var rev, cev struct {
+				Data map[string]any `json:"data"`
+			}
+			mustJSON(t, resetData, &rev)
+			mustJSON(t, createdData, &cev)
+			assertExactKeys(t, rev.Data, "chainRootKeyId", "reason")
+			if rev.Data["reason"] != "reset" {
+				t.Fatalf("chain_reset reason %v", rev.Data["reason"])
+			}
+			if v, ok := rev.Data["chainRootKeyId"].(string); !ok || !strings.HasPrefix(v, "sha256:") || len(v) != 71 {
+				t.Fatalf("chain_reset chainRootKeyId %v, want the replaced root as sha256:<64 hex>", rev.Data["chainRootKeyId"])
+			}
+			assertExactKeys(t, cev.Data, "chainRootKeyId", "deviceLabel", "method")
 			if resetSeq >= createdSeq {
 				t.Fatalf("chain_reset (seq %d) must be queued before chain_created (seq %d)", resetSeq, createdSeq)
 			}
@@ -252,4 +277,17 @@ func (f *pkFixture) postWithToken(token, path string, body any) (int, []byte) {
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	return resp.StatusCode, buf.Bytes()
+}
+
+// assertExactKeys fails unless the object has exactly the given members (Portal validates strictly).
+func assertExactKeys(t *testing.T, data map[string]any, keys ...string) {
+	t.Helper()
+	if len(data) != len(keys) {
+		t.Fatalf("members %v, want exactly %v", data, keys)
+	}
+	for _, k := range keys {
+		if _, ok := data[k]; !ok {
+			t.Fatalf("member %q missing in %v", k, data)
+		}
+	}
 }

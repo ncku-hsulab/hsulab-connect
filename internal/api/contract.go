@@ -927,7 +927,7 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			return internalErr(err)
 		}
 		// The new root is trusted on first use, like a first-use root: method first_use. The reset notice goes first.
-		if err := s.recordChainReset(ctx, q, p.UserID, root, previousRoot, link.Label); err != nil {
+		if err := s.recordChainReset(ctx, q, p.UserID, root, previousRoot); err != nil {
 			return err
 		}
 		if err := s.recordChainCreated(ctx, q, p.UserID, root, "first_use", link.Label); err != nil {

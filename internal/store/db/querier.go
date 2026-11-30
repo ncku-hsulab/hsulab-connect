@@ -146,6 +146,10 @@ type Querier interface {
 	ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error)
 	// Oldest first in queue order (seq), so that events of one transaction keep their order.
 	ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutboxParams) ([]BridgeOutbox, error)
+	// Notify delivery in queue order. A chain event (connect.chain_created, connect.chain_reset) waits while an
+	// earlier undone chain event of the same recipient exists, even one in backoff, so Portal sees the chain events
+	// of a user in the order they were queued. Other topics are not held back.
+	ListDueNotifyOutbox(ctx context.Context, maxRows int32) ([]BridgeOutbox, error)
 	ListFeedItemsAfter(ctx context.Context, arg ListFeedItemsAfterParams) ([]FeedItem, error)
 	ListFeedRevocations(ctx context.Context) ([]FeedItem, error)
 	// User grants that expired or were revoked after @since (grant_ended). Idempotent on the caller side.

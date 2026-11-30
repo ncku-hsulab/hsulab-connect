@@ -408,25 +408,23 @@ func (s *Server) recordChainCreated(ctx context.Context, q *db.Queries, userID u
 	return nil
 }
 
-// recordChainReset queues connect.chain_reset when a reset is announced (CONNECT_CHAIN_RESET_NOTIFY; off until Portal
-// allows the topic). It is keyed by the new root, so a retried reset queues it once. previousRoot is the root that
-// the reset replaced, or nil. Queue it before the new root's chain_created: Portal clears on reset and sets on create.
-func (s *Server) recordChainReset(ctx context.Context, q *db.Queries, userID uuid.UUID, newRoot db.UserDeviceKey, previousRoot *db.UserDeviceKey, label string) error {
+// recordChainReset queues connect.chain_reset when a chain is reset (CONNECT_CHAIN_RESET_NOTIFY; off until Portal
+// allows the topic). Its data is exactly {chainRootKeyId, reason}: chainRootKeyId is the root the reset replaced
+// (null when there was none) and reason is "reset". It is keyed by the new root row, so a retried reset queues it
+// once. It is queued before the new root's chain_created, and the outbox keeps the two in that order.
+func (s *Server) recordChainReset(ctx context.Context, q *db.Queries, userID uuid.UUID, newRoot db.UserDeviceKey, previousRoot *db.UserDeviceKey) error {
 	if !s.cfg.ChainResetNotify {
 		return nil
 	}
-	var previous any
+	var replaced any
 	if previousRoot != nil {
-		previous = policy.KeyIDFor(previousRoot.PublicKey)
+		replaced = policy.KeyIDFor(previousRoot.PublicKey)
 	}
 	return notifybridge.Enqueue(ctx, q, notifybridge.Event{
 		ID:        notifybridge.TopicChainReset + ":" + newRoot.ID.String(),
 		Topic:     notifybridge.TopicChainReset,
 		Recipient: userID.String(),
-		Data: map[string]any{
-			"chainRootKeyId": policy.KeyIDFor(newRoot.PublicKey), "previousChainRootKeyId": previous,
-			"deviceLabel": label, "reason": "reset",
-		},
+		Data:      map[string]any{"chainRootKeyId": replaced, "reason": "reset"},
 	})
 }
 

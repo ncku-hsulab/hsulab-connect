@@ -1688,30 +1688,39 @@ a repeat of the same request is refused and queues nothing):
 The reset method is `first_use`: the new root is trusted on first use within the five-minute sign-in window, the same rule as a
 first-use root. Portal's `method` enum is `passkey | first_use`, so no new value is needed.
 
-**Ordering (migration 00016).** Events queued in one transaction used to share `created_at`, so their order was undefined. The
-dispatcher now sends the outbox in `seq` order (a monotonic identity). A reset queues `connect.chain_reset` before
-`connect.chain_created` of the new root, so Portal clears on reset and then sets again.
+**Ordering (migration 00016 and `ListDueNotifyOutbox`).** Portal applies P3 events in arrival order and P3 carries no timestamp,
+so the chain events of one user must arrive in queue order. The outbox is sent in `seq` order (a monotonic identity; events queued
+in one transaction used to share `created_at`). In addition, a chain event (`connect.chain_created` or `connect.chain_reset`) waits
+while an earlier undone chain event of the same recipient exists, even one in backoff. Nothing is coalesced or sent in parallel. A
+reset queues `connect.chain_reset` before `connect.chain_created` of the new root.
 
-**`connect.chain_created` (unchanged).** Portal's strict schema (`connectChainCreated`, `features/notifications/catalog.ts`):
+**`connect.chain_created`.** Portal's strict schema (`connectChainCreated`, `features/notifications/catalog.ts`; Portal b535840):
+exactly `chainRootKeyId`, `deviceLabel`, `method`. `method` is `"passkey"` for the passkey-root paths (D6 token and the pending link)
+and `"first_use"` for the CLI first-use root and for a root created after a reset. `deviceLabel` is the label of the device linked at
+chainSeq 1 or of the root CLI key. The root-only passkey document (`{chainRoot}`) has no linked device, so its `deviceLabel` is
+`"Passkey"` (the passkey's own label), a documented exception to be confirmed with Portal.
 ```json
 {"id":"connect.chain_created:<rootRowId>","topic":"connect.chain_created","recipient":"<userId>",
  "data":{"chainRootKeyId":"sha256:<64 hex>","deviceLabel":"<1-80 chars>","method":"passkey"}}
 ```
 `method` is `passkey` or `first_use`. `chainRootKeyId` is `KeyIDFor` of the root's public key.
 
-**`connect.chain_reset` (new; Portal must add it first).** Sent only when `CONNECT_CHAIN_RESET_NOTIFY=true`:
+**`connect.chain_reset`.** Sent only when `CONNECT_CHAIN_RESET_NOTIFY=true` (default `false`). Portal b535840 finalized it. Exactly one
+recipient (the user). Data is exactly `chainRootKeyId` and `reason`:
 ```json
 {"id":"connect.chain_reset:<newRootRowId>","topic":"connect.chain_reset","recipient":"<userId>",
- "data":{"chainRootKeyId":"sha256:<new root, 64 hex>","previousChainRootKeyId":"sha256:<old root, 64 hex>" or null,
-         "deviceLabel":"<1-80 chars>","reason":"reset"}}
+ "data":{"chainRootKeyId":"sha256:<replaced root, 64 hex>" or null,"reason":"reset"}}
 ```
-Portal must (1) add the topic to `connectTopics` in its catalog, with a strict schema equal to the data above, and (2) clear
-`connectChainCreatedAt` on it, before Connect turns the flag on. Until then, a reset would produce rejected notifications, which is
-why the flag defaults to off. The `reason` is always `reset` for now. An "emptied" chain without a new root does not exist:
-every reset creates the new root in the same transaction.
+`chainRootKeyId` is the root that the reset replaced (null when the user had none). `reason` is `"reset"` for a signing-devices reset.
+`"emptied"` is in Portal's enum but no path sends it yet: every reset creates a new root in the same transaction. Portal clears
+`connectChainCreatedAt` on this event. The flag stays off until Portal is released with the topic; a reset sent before that would be
+rejected.
 
 **Config.** `CONNECT_CHAIN_RESET_NOTIFY` (default `false`). The flag only gates `connect.chain_reset`; `connect.chain_created` is
 always sent.
+
+**Shape tests.** `TestChainResetQueuesCreatedAfterResetAndGatesReset` asserts the exact members of both topics and that the reset is
+queued first. `TestChainEventsStayOrderedPerUser` (in `internal/notifybridge/chain_order_test.go`) asserts the per-user hold.
 
 **Tests.** `internal/api/chain_created_test.go` (one per path, plus the reset with the flag on and off, and the order of reset and
 created). The harness gained `newFixtureOpts` for configuration changes.
