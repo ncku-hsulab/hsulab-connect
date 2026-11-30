@@ -263,7 +263,52 @@ Connect never calls any other Portal endpoint.
 | P2 | `GET /api/v1/connect-bridge/stream-keys` | public, cacheable 1 h | Verifies P1 signatures. Refetched on unknown key ID. |
 | P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, optionally `connect.machine_offline`. Batched. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
-| P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.addresses_changed`, `machine.removed`, `service.removed`. A 422 with `targetProblem` changes nothing and is logged. |
+| P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
+
+### 6.1 P5 event shapes (decided 2026-11-30)
+
+Each request carries one event: `POST /api/v1/connect-bridge/machine-events`, JSON body, `type` selects the shape.
+Portal's contract (`docs/CONNECT-BRIDGE.md`, P5, Portal branch `connect-s2r`, commit 1993439) is matched exactly: no
+extra members at any level. `machine.addresses_changed` keeps its `service` key, as before.
+
+- `machine.services_changed` (S2R). Full current service set of the machine, from its latest accepted,
+  signature-verified policy. Sent when a newly accepted policy changes the set of services or any `publicRoute` flag
+  (not when only a port changes), on Connect start for every machine with an accepted policy, and when the Portal
+  directory's generation goes back (unknown to Connect). Portal refuses a route on a service unless `publicRoute` is true.
+  ```json
+  {"type":"machine.services_changed","machineId":"6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f","policyVersion":7,"services":[{"name":"jupyter","publicRoute":true},{"name":"ssh","publicRoute":false}]}
+  ```
+  - Members: exactly `type`, `machineId`, `policyVersion`, `services`. Each service: exactly `name` and `publicRoute`.
+  - `policyVersion` is a positive integer. `services` has at most 64 entries, sorted by `name`, and may be empty.
+    `name` is a DNS label and unique in the set. A set that breaks these rules is logged (`services_invalid`) and not
+    sent: Connect cannot send it, and it must not block the accepted policy.
+  - Responses (Portal): `200 {"routes":n}` applied. `200 {"ignored":"stale"}` a version lower than Portal stores;
+    treated as delivered, not retried. Resending the same version is applied, which is what makes resync work.
+    `400 invalid_request` is a bug on this side: logged as an error (`invalid_request`), dropped, not retried.
+- `machine.addresses_changed`. Every service with its direct candidate, `"ip:port"` (IPv6 bracketed), or `null`
+  when the machine has no usable address (loopback, unspecified, multicast and link-local addresses are not usable).
+  Sent when a presence batch changes the daemon's addresses, and once per machine when a route is newly attached
+  (a route in Portal's `machineRoutes` that the previous snapshot did not have).
+  ```json
+  {
+    "type": "machine.addresses_changed",
+    "machineId": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+    "services": [
+      {"service": "jupyter", "directCandidate": "10.70.50.9:8888"},
+      {"service": "ssh", "directCandidate": null}
+    ]
+  }
+  ```
+- `machine.removed` and `service.removed` are unchanged.
+
+**Resync.** `machine.services_changed` for every machine with an accepted policy is queued (1) on Connect start, and
+(2) when a Portal snapshot arrives with a generation older than the stored one (Portal no longer knows Connect's
+generation). Portal rebuilds its state from these full sets, and it applies the same version again (not `ignored`).
+A machine whose stored set breaks the rules above is skipped, and the others are still queued.
+
+**Delivery.** The same outbox and retry rules as the other P5 events (400/422 dropped, 501 and transport errors
+retried with backoff, 429 honours `Retry-After`). Pending full-state events of the same type for a machine are
+replaced by the newest one, so the queue holds at most one copy per type per machine.
 | P6 | token endpoint with `resource=https://connect.hsulab.net` | Portal session cookie + CSRF (dashboard) or refresh token (CLI) | Dashboard reuses a token until 60 s before expiry. |
 | P7 | `GET /.well-known/connect-token-keys.json` | public, cacheable 1 h; refetch on unknown `kid`, at most once a minute | Verifies P6 tokens. |
 
@@ -1459,3 +1504,21 @@ Deployment-required server items. Details and the environment list are in sectio
 - **`HSULAB_PORTAL_BRIDGE_URL`** for the bridge calls P1 to P5 (directory, notify, machine events, leases). JWT issuer and
   JWKS stay on `CONNECT_PORTAL_ORIGIN`. Plain http only for `.svc` names.
 - **Namespace** for production is `hsulab-production` (decided 2026-11-30).
+
+### 12.1a (continued) Implementation status (S2R, 2026-11-30)
+
+Connect side of the route integration. Migration: none.
+
+- **P5 `machine.services_changed`** (section 6.1, Portal contract). Queued on every accepted policy that changes the
+  service set or a `publicRoute` flag, on Connect start (all machines with an accepted policy), and on a Portal
+  generation regression. Items are `{name, publicRoute}`.
+- **P5 `machine.addresses_changed`** now has producers. (a) A presence batch with new addresses stores the usable IPs in
+  `machines.addresses` (the daemon's `addrs`, previously discarded) and queues the event in the same transaction.
+  (b) A route newly attached by a Portal snapshot queues one event for its machine.
+- **Contract.** The event type and item keys follow Portal's finalized P5 contract (`machine.services_changed`,
+  items `{name, publicRoute}`). `machine.addresses_changed` keeps `service`.
+- **400 handling.** `invalid_request` is logged at error level, with the code, and dropped (not retried forever).
+- **openapi.** `api/openapi.yaml` describes Connect's inbound API. P5 is outbound to Portal, so nothing was added there.
+- **Tests.** `internal/machineevents/services_test.go` (strict shape, validation, resync, addresses), `internal/api/services_event_test.go`,
+  `internal/directory/services_test.go` (route attach and generation regression),
+  `internal/internalfeed/addresses_test.go` (presence addresses).

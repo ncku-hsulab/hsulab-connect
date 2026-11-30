@@ -230,3 +230,13 @@ JOIN machine_account_removals r
   ON r.machine_id = f.machine_id AND r.removal_id::text = f.payload->>'removalId'
 WHERE f.kind = 'account_removal' AND r.status = 'queued' AND r.expires_at > now()
 ORDER BY f.seq;
+
+-- name: SetMachineAddresses :execrows
+-- The daemon's own addresses from presence (PROTOCOL.md 6, P5). Written only when they change; the caller
+-- queues machine.addresses_changed when a row was written.
+UPDATE machines SET addresses = @addresses, updated_at = now()
+WHERE id = @id AND addresses IS DISTINCT FROM @addresses;
+
+-- name: ListMachinePolicyVersions :many
+-- Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
+SELECT id, policy_version FROM machines WHERE policy_version > 0 ORDER BY id;

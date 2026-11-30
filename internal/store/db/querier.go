@@ -151,6 +151,8 @@ type Querier interface {
 	ListJoinTokensForIssuer(ctx context.Context, issuedByUserID uuid.UUID) ([]JoinToken, error)
 	// TEMPORARY routes only: persistent machine routes are never renewed.
 	ListLeasedRouteIDs(ctx context.Context, maxRows int32) ([]uuid.UUID, error)
+	// Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
+	ListMachinePolicyVersions(ctx context.Context) ([]ListMachinePolicyVersionsRow, error)
 	ListMachineRoutes(ctx context.Context, machineID uuid.UUID) ([]DirectoryMachineRoute, error)
 	ListMachineServices(ctx context.Context, machineID uuid.UUID) ([]MachineService, error)
 	ListMachineServicesForMachines(ctx context.Context, machineIds []uuid.UUID) ([]MachineService, error)
@@ -200,6 +202,9 @@ type Querier interface {
 	SetEnrollmentNoiseKey(ctx context.Context, arg SetEnrollmentNoiseKeyParams) error
 	SetGrantIntroducedBy(ctx context.Context, arg SetGrantIntroducedByParams) error
 	SetHostKeys(ctx context.Context, arg SetHostKeysParams) (int64, error)
+	// The daemon's own addresses from presence (PROTOCOL.md 6, P5). Written only when they change; the caller
+	// queues machine.addresses_changed when a row was written.
+	SetMachineAddresses(ctx context.Context, arg SetMachineAddressesParams) (int64, error)
 	SetMachineAutoUpdate(ctx context.Context, arg SetMachineAutoUpdateParams) (int64, error)
 	SetMachineDirectoryStatus(ctx context.Context, arg SetMachineDirectoryStatusParams) (int64, error)
 	// Written only when the inventory hash changed (relay inventory reports).

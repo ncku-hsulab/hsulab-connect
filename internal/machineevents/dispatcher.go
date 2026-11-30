@@ -104,6 +104,8 @@ func (d *Dispatcher) send(ctx context.Context, row db.BridgeOutbox) error {
 	}
 	switch resp.Status {
 	case http.StatusOK, http.StatusAccepted:
+		// 200 applied ({"routes":n}), or 200 {"ignored":"stale"}: an older version than Portal stores. Both count
+		// as delivered; resending the same version is applied, which is what makes resync work.
 		_, err := q.MarkBridgeOutboxDone(ctx, row.ID)
 		return err
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
@@ -112,7 +114,14 @@ func (d *Dispatcher) send(ctx context.Context, row db.BridgeOutbox) error {
 			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(resp.Body, &problem)
-		d.log.Warn("machine event rejected by portal, dropped", "status", resp.Status, "error", problem.Error, "code", problem.Code)
+		if resp.Status == http.StatusBadRequest {
+			// 400 invalid_request is a bug on this side (the body does not match P5). It is logged loudly and
+			// dropped, not retried: a retry would fail the same way.
+			d.log.Error("machine event is invalid for portal (bug), dropped", "code", "invalid_request",
+				"status", resp.Status, "error", problem.Error, "portal_code", problem.Code)
+		} else {
+			d.log.Warn("machine event rejected by portal, dropped", "status", resp.Status, "error", problem.Error, "code", problem.Code)
+		}
 		_, err := q.MarkBridgeOutboxDone(ctx, row.ID)
 		return err
 	case http.StatusNotImplemented:

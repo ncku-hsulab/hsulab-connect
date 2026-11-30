@@ -1,0 +1,87 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+)
+
+// pendingServicesEvents returns the undelivered services_changed payloads of a machine.
+func pendingServicesEvents(t *testing.T, f *fixture, machineID string) []map[string]any {
+	t.Helper()
+	rows, err := f.st.Pool().Query(context.Background(),
+		"SELECT payload FROM bridge_outbox WHERE channel = 'machine_event' AND done_at IS NULL AND machine_id = $1 AND payload->>'type' = 'machine.services_changed'",
+		machineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// TestServicesChangedOnAcceptedPolicyChange: a newly accepted policy that changes the service set or a publicRoute
+// flag queues the full set (policyVersion and services, sorted). An accepted policy that changes neither queues nothing.
+func TestServicesChangedOnAcceptedPolicyChange(t *testing.T) {
+	f := newFixture(t)
+	gpu := f.enrollMachine("owner", "gpu3", "PERSONAL")
+	// The genesis carries "jupyter" with publicRoute true (harness); nothing is pending before a policy change.
+	if n := len(pendingServicesEvents(t, f, gpu.String())); n != 0 {
+		t.Fatalf("pending before any change: %d", n)
+	}
+
+	// Flip publicRoute: a change of the flag is a change of the set Portal must know.
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = []policy.Service{{Name: "jupyter", Protocol: "HTTP", Port: 8888, PublicRoute: false}}
+	}), http.StatusCreated, "flip publicRoute")
+	events := pendingServicesEvents(t, f, gpu.String())
+	if len(events) != 1 {
+		t.Fatalf("services events after a flag change: %d", len(events))
+	}
+	ev := events[0]
+	if ev["machineId"] != gpu.String() || ev["policyVersion"] != float64(2) {
+		t.Fatalf("header %v", ev)
+	}
+	services := ev["services"].([]any)
+	if len(services) != 1 || services[0].(map[string]any)["name"] != "jupyter" || services[0].(map[string]any)["publicRoute"] != false {
+		t.Fatalf("services %v", services)
+	}
+
+	// The same set and flags again: no change, so no new event (the pending one still says version 2).
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = []policy.Service{{Name: "jupyter", Protocol: "HTTP", Port: 8888, PublicRoute: false}}
+	}), http.StatusCreated, "same services")
+	events = pendingServicesEvents(t, f, gpu.String())
+	if len(events) != 1 || events[0]["policyVersion"] != float64(2) {
+		t.Fatalf("unchanged services must not queue an event: %v", events)
+	}
+
+	// A new service is a change of the set: the newer event replaces the pending one.
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = []policy.Service{
+			{Name: "jupyter", Protocol: "HTTP", Port: 8888, PublicRoute: false},
+			{Name: "ssh", Protocol: "TCP", Port: 22, PublicRoute: false},
+		}
+	}), http.StatusCreated, "add a service")
+	events = pendingServicesEvents(t, f, gpu.String())
+	if len(events) != 1 || events[0]["policyVersion"] != float64(4) {
+		t.Fatalf("after adding a service: %v", events)
+	}
+	if n := len(events[0]["services"].([]any)); n != 2 {
+		t.Fatalf("full set has %d services, want 2", n)
+	}
+}

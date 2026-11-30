@@ -167,6 +167,13 @@ func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Ser
 
 // startWorkers runs the Portal bridge consumers and senders.
 func startWorkers(ctx context.Context, cfg apiConfig, st *store.Store, log *slog.Logger) {
+	// On start, Portal gets the full service set of every machine, so its routes can be rebuilt from scratch
+	// (P5, services_changed). The queue is durable, so a restart before delivery sends it again.
+	if n, err := machineevents.EnqueueServicesResync(ctx, st.Queries()); err != nil {
+		log.Error("services resync failed", "error", err.Error())
+	} else {
+		log.Info("services resync queued", "machines", n)
+	}
 	bridge := notifybridge.NewBridge(cfg.PortalBridgeURL, cfg.BridgeToken)
 	go directory.NewClient(st, cfg.PortalBridgeURL, cfg.BridgeToken, log, nil).Run(ctx)
 	go notifybridge.NewDispatcher(st, bridge, log, nil).Run(ctx)

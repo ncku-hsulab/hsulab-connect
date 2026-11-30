@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
@@ -213,8 +214,22 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUI
 	if st.SignedByMachineKey(env) {
 		replaced = st.Signers
 	}
+	before, err := q.ListMachineServices(ctx, machineID)
+	if err != nil {
+		return policy.MachinePolicy{}, internalErr(err)
+	}
 	if err := s.mirrorPolicy(ctx, q, actor, machineID, doc, grants, requestGrants, next.Version, env.Signatures[0].KeyID, replaced); err != nil {
 		return policy.MachinePolicy{}, err
+	}
+	// Portal learns the service set and the publicRoute flags of every accepted change (P5, services_changed).
+	if after := serviceStatesOf(doc.Services); !machineevents.SameServices(machineevents.ServiceStates(before), after) {
+		// A set Portal cannot take (over 64 services) is logged and not sent. It must not block the accepted policy.
+		err := machineevents.EnqueueServicesChanged(ctx, q, machineID, int64(next.Version), after) //nolint:gosec // versions are small counters
+		if errors.Is(err, machineevents.ErrServicesInvalid) {
+			s.log.Error("services not sent to portal", "code", "services_invalid", "machine", machineID.String(), "error", err.Error())
+		} else if err != nil {
+			return policy.MachinePolicy{}, internalErr(err)
+		}
 	}
 	if err := s.recordPolicyVersion(ctx, q, actor, machineID, next.Version, next.HeadHash, env.Signatures[0].KeyID, canonical, doc.IssuedAt.Time); err != nil {
 		return policy.MachinePolicy{}, err
@@ -516,4 +531,13 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 		links = append(links, env)
 	}
 	return policy.ChainProof{Links: links}, true
+}
+
+// serviceStatesOf converts the services of a verified policy document for the P5 events.
+func serviceStatesOf(services []policy.Service) []machineevents.ServiceState {
+	out := make([]machineevents.ServiceState, 0, len(services))
+	for _, svc := range services {
+		out = append(out, machineevents.ServiceState{Name: svc.Name, PublicRoute: svc.PublicRoute})
+	}
+	return out
 }

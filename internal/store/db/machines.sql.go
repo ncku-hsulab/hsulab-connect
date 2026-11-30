@@ -615,6 +615,36 @@ func (q *Queries) ListAllMachines(ctx context.Context) ([]Machine, error) {
 	return items, nil
 }
 
+const listMachinePolicyVersions = `-- name: ListMachinePolicyVersions :many
+SELECT id, policy_version FROM machines WHERE policy_version > 0 ORDER BY id
+`
+
+type ListMachinePolicyVersionsRow struct {
+	ID            uuid.UUID
+	PolicyVersion int64
+}
+
+// Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
+func (q *Queries) ListMachinePolicyVersions(ctx context.Context) ([]ListMachinePolicyVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listMachinePolicyVersions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMachinePolicyVersionsRow{}
+	for rows.Next() {
+		var i ListMachinePolicyVersionsRow
+		if err := rows.Scan(&i.ID, &i.PolicyVersion); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMachineServices = `-- name: ListMachineServices :many
 SELECT id, machine_id, name, protocol, port, public_route FROM machine_services WHERE machine_id = $1 ORDER BY name
 `
@@ -1150,6 +1180,26 @@ type SetHostKeysParams struct {
 
 func (q *Queries) SetHostKeys(ctx context.Context, arg SetHostKeysParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setHostKeys, arg.HostKeys, arg.HostKeysEnvelope, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setMachineAddresses = `-- name: SetMachineAddresses :execrows
+UPDATE machines SET addresses = $1, updated_at = now()
+WHERE id = $2 AND addresses IS DISTINCT FROM $1
+`
+
+type SetMachineAddressesParams struct {
+	Addresses []string
+	ID        uuid.UUID
+}
+
+// The daemon's own addresses from presence (PROTOCOL.md 6, P5). Written only when they change; the caller
+// queues machine.addresses_changed when a row was written.
+func (q *Queries) SetMachineAddresses(ctx context.Context, arg SetMachineAddressesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMachineAddresses, arg.Addresses, arg.ID)
 	if err != nil {
 		return 0, err
 	}

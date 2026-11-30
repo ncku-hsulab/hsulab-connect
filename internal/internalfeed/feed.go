@@ -9,16 +9,19 @@
 package internalfeed
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -162,6 +165,14 @@ func (h *handler) presence(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "presence write failed", http.StatusInternalServerError)
 			return
 		}
+		// The daemon's addresses are the direct candidates of its services. A change is written once and
+		// reported to Portal as machine.addresses_changed (P5), in the same transaction.
+		if it.Online && len(it.Addrs) > 0 {
+			if err := h.storeAddresses(r.Context(), id, it.Addrs); err != nil {
+				http.Error(w, "address write failed", http.StatusInternalServerError)
+				return
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -223,3 +234,39 @@ func decodeList[T any](r *http.Request, max int) ([]T, error) {
 	}
 	return out, nil
 }
+
+// storeAddresses records the usable IP addresses of a machine from presence and queues the P5 event when they
+// changed. Ports and unusable addresses are dropped; the service port is added when the event is built.
+func (h *handler) storeAddresses(ctx context.Context, id uuid.UUID, raw []string) error {
+	var addrs []string
+	seen := map[string]bool{}
+	for _, a := range raw {
+		ip, err := netip.ParseAddr(a)
+		if err != nil {
+			ap, perr := netip.ParseAddrPort(a)
+			if perr != nil {
+				continue
+			}
+			ip = ap.Addr()
+		}
+		ip = ip.Unmap()
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || seen[ip.String()] {
+			continue
+		}
+		seen[ip.String()] = true
+		addrs = append(addrs, ip.String())
+		if len(addrs) == maxMachineAddresses {
+			break
+		}
+	}
+	return h.st.InTx(ctx, func(q *db.Queries) error {
+		n, err := q.SetMachineAddresses(ctx, db.SetMachineAddressesParams{ID: id, Addresses: addrs})
+		if err != nil || n == 0 {
+			return err
+		}
+		return machineevents.EnqueueAddressesChanged(ctx, q, id)
+	})
+}
+
+// maxMachineAddresses bounds the addresses kept for a machine.
+const maxMachineAddresses = 16

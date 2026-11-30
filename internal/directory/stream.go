@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
+	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 	"github.com/ncku-hsulab/hsulab-connect/pkg/jcs"
@@ -454,6 +455,17 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		if err := emitRouteChanges(ctx, q, previousRoutes, *snap.MachineRoutes); err != nil {
 			return err
 		}
+		// A generation older than the stored one means Portal no longer knows Connect's state (unknown
+		// generation). Portal then rebuilds its routes from the full service set of every machine (P5).
+		if prev, err := q.GetDirectoryState(ctx); err == nil && env.Generation < prev.Generation {
+			n, err := machineevents.EnqueueServicesResync(ctx, q)
+			if err != nil {
+				return err
+			}
+			c.log.Warn("directory generation went back; services resynced", "machines", n)
+		} else if err != nil && !store.IsNoRows(err) {
+			return err
+		}
 		if err := q.UpsertDirectoryState(ctx, db.UpsertDirectoryStateParams{Generation: env.Generation, Digest: env.Digest}); err != nil {
 			return err
 		}
@@ -612,6 +624,7 @@ func emitRouteChanges(ctx context.Context, q *db.Queries, previous []db.Director
 		prev[r.RouteID] = r
 	}
 	seen := map[uuid.UUID]bool{}
+	attached := map[uuid.UUID]bool{}
 	ports := map[uuid.UUID]map[string]int{}
 	portOf := func(machine uuid.UUID, service string) (int, bool, error) {
 		if _, ok := ports[machine]; !ok {
@@ -652,6 +665,19 @@ func emitRouteChanges(ctx context.Context, q *db.Queries, previous []db.Director
 		if _, err := store.AppendFeed(ctx, q, "route_attach", &m, map[string]any{
 			"routeId": rid.String(), "service": rt.Service, "port": port,
 		}); err != nil {
+			return err
+		}
+		attached[mid] = true
+	}
+	// A newly attached route makes the machine's direct candidates useful now: one addresses_changed per
+	// machine, rather than waiting for the next address change (P5).
+	machines := make([]uuid.UUID, 0, len(attached))
+	for mid := range attached {
+		machines = append(machines, mid)
+	}
+	sort.Slice(machines, func(i, j int) bool { return machines[i].String() < machines[j].String() })
+	for _, mid := range machines {
+		if err := machineevents.EnqueueAddressesChanged(ctx, q, mid); err != nil {
 			return err
 		}
 	}
