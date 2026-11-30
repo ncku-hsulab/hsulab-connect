@@ -102,7 +102,7 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 	case "grant_notice":
 		// The notice must reach the owner by push and email through Portal P3, which has no topic
 		// for it yet. Until one exists the relay's copy is only counted here.
-		h.log.Info("grant notice received, not yet delivered", "machine", machineID.String())
+		h.log.Debug("grant notice received, not yet delivered", "machine", machineID.String())
 		return nil
 	case "account_removal_result":
 		// Terminal for the removal: a result only changes a queued removal (T-B3, PROTOCOL.md 12.1a).

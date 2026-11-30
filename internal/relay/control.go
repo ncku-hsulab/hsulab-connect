@@ -241,7 +241,7 @@ func (r *Relay) watchCarrier(ctx context.Context, c *carrier) {
 			_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Ping{Ping: &controlv1.Ping{Nonce: nonce}}})
 		case <-t.C:
 			if time.Since(c.idleSince()) > idleLimit {
-				r.log.Info("carrier idle, closing", "machine", c.machineID, "transport", string(c.kind))
+				r.log.Debug("carrier idle, closing", "machine", c.machineID, "transport", string(c.kind))
 				c.close()
 				return
 			}

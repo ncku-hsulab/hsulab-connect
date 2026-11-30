@@ -60,7 +60,16 @@ func (r *Relay) runFeed(ctx context.Context) {
 			delay = time.Second
 		}
 		r.metrics.feedErrors.Inc()
-		r.log.Warn("feed disconnected", "error", err.Error(), "after_seq", r.dir.lastFeedSeq(), "retry_in", delay.String())
+		// The feed is rotated on purpose every feedMaxAge: a clean end is debug. A failure starts one warn line and its
+		// repeats are debug, so an unreachable connect-api does not fill the logs.
+		switch {
+		case errors.Is(err, io.EOF):
+			r.log.Debug("feed rotated", "after_seq", r.dir.lastFeedSeq())
+		case r.feedFailures.Fail("feed", err.Error()):
+			r.log.Warn("feed disconnected", "error", err.Error(), "after_seq", r.dir.lastFeedSeq(), "retry_in", delay.String())
+		default:
+			r.log.Debug("feed still disconnected", "error", err.Error(), "retry_in", delay.String())
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -87,6 +96,9 @@ func (r *Relay) feedOnce(ctx context.Context) (bool, error) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("feed status %d", resp.StatusCode)
+	}
+	if r.feedFailures.Recover("feed") {
+		r.log.Info("feed connected again")
 	}
 	dec := json.NewDecoder(resp.Body)
 	progressed := false

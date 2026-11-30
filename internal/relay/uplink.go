@@ -170,13 +170,21 @@ func (u *uplink) post(ctx context.Context, channel, path string, body any, resto
 	err := u.send(ctx, path, body)
 	switch {
 	case err == nil:
+		if u.r.uplinkFailures.Recover(channel) {
+			u.r.log.Info("uplink recovered", "channel", channel)
+		}
 		return
 	case errors.Is(err, errPermanent):
 		u.r.log.Warn("uplink batch dropped", "channel", channel, "error", err.Error())
 		u.r.metrics.uplinkFailures.Inc(channel)
 	default:
 		u.r.metrics.uplinkFailures.Inc(channel)
-		u.r.log.Warn("uplink retry scheduled", "channel", channel, "error", err.Error())
+		// One line per failure run per channel; the retries that follow are debug.
+		if u.r.uplinkFailures.Fail(channel, err.Error()) {
+			u.r.log.Warn("uplink retry scheduled", "channel", channel, "error", err.Error())
+		} else {
+			u.r.log.Debug("uplink still failing", "channel", channel, "error", err.Error())
+		}
 		restore()
 	}
 }

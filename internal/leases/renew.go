@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/logstate"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
@@ -35,6 +36,8 @@ type Renewer struct {
 	log     *slog.Logger
 	now     func() time.Time
 	last    time.Time
+	// failures logs the start and the end of a failure run, not every retry.
+	failures logstate.Tracker
 }
 
 // NewRenewer creates the renewer. holders may be nil (nothing is renewed).
@@ -55,7 +58,13 @@ func (r *Renewer) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			if err := r.Renew(ctx); err != nil && ctx.Err() == nil {
-				r.log.Warn("lease renewal failed", "error", err.Error())
+				if r.failures.Fail("renew", err.Error()) {
+					r.log.Warn("lease renewal failed", "error", err.Error())
+				} else {
+					r.log.Debug("lease renewal still failing", "error", err.Error())
+				}
+			} else if err == nil && r.failures.Recover("renew") {
+				r.log.Info("lease renewal recovered")
 			}
 		}
 	}

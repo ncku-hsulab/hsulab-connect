@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/logstate"
 	"github.com/ncku-hsulab/hsulab-connect/internal/transportserver"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
@@ -31,15 +32,18 @@ const shutdownPoll = 100 * time.Millisecond
 
 // Relay is one running connect-relay. It is created with New and run with Serve.
 type Relay struct {
-	cfg     Config
-	log     *slog.Logger
-	certs   *transportserver.CertReloader
-	dir     *directory
-	hub     *hub
-	metrics *relayMetrics
-	meta    *metricsStore
-	uplink  *uplink
-	adm     *transportserver.Admission
+	cfg Config
+	log *slog.Logger
+	// feedFailures and uplinkFailures log the start and the end of a failure run, not every retry.
+	feedFailures   logstate.Tracker
+	uplinkFailures logstate.Tracker
+	certs          *transportserver.CertReloader
+	dir            *directory
+	hub            *hub
+	metrics        *relayMetrics
+	meta           *metricsStore
+	uplink         *uplink
+	adm            *transportserver.Admission
 	// uplinkMu guards the uplink queues. It is taken while hub.mu is held, never the other way.
 	uplinkMu sync.Mutex
 
@@ -379,6 +383,6 @@ func closeIfSet[T interface{ Close() error }](c T) {
 
 // audit queues a session event for connect-api and logs it without identifiers beyond the machine.
 func (r *Relay) audit(action, machineID, transport string) {
-	r.log.Info("audit", "action", action, "machine", machineID, "transport", transport)
+	r.log.Debug("audit", "action", action, "machine", machineID, "transport", transport)
 	r.uplink.audit(action, machineID, transport)
 }

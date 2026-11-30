@@ -187,63 +187,6 @@ func NewClient(st *store.Store, baseURL, token string, log *slog.Logger, now fun
 	return &Client{st: st, baseURL: baseURL, token: token, http: &http.Client{Timeout: 45 * time.Second}, log: log, now: now}
 }
 
-// Run holds the leader lock and polls until ctx is done. Non-leaders retry the lock every 5 s.
-func (c *Client) Run(ctx context.Context) {
-	for ctx.Err() == nil {
-		conn, err := c.st.Pool().Acquire(ctx)
-		if err != nil {
-			c.sleep(ctx, 5*time.Second)
-			continue
-		}
-		var locked bool
-		err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtext($1))", LeaderLockKey).Scan(&locked)
-		if err != nil || !locked {
-			conn.Release()
-			c.sleep(ctx, 5*time.Second)
-			continue
-		}
-		c.log.Info("directory leader acquired")
-		c.pollLoop(ctx)
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(hashtext($1))", LeaderLockKey)
-		conn.Release()
-	}
-}
-
-func (c *Client) pollLoop(ctx context.Context) {
-	backoff := time.Second
-	for ctx.Err() == nil {
-		err := c.PollOnce(ctx)
-		if err == nil {
-			backoff = time.Second
-			continue
-		}
-		var rl *RateLimitedError
-		switch {
-		case errors.Is(err, ErrConflict):
-			return
-		case errors.Is(err, ErrCredentialRejected):
-			c.log.Error("directory stream credential rejected; check the bridge credential", "code", "credential_rejected")
-			c.sleep(ctx, credentialRetry)
-		case errors.As(err, &rl):
-			c.log.Warn("directory poll rate limited", "retry_after_seconds", int(rl.After.Seconds()))
-			c.sleep(ctx, rl.After)
-		default:
-			c.log.Warn("directory poll failed", "error", err.Error())
-			c.sleep(ctx, backoff)
-			if backoff < time.Minute {
-				backoff *= 2
-			}
-		}
-	}
-}
-
-func (c *Client) sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 // PollOnce performs one long poll from the stored generation and applies the result.
 func (c *Client) PollOnce(ctx context.Context) error {
 	state, err := c.st.Queries().GetDirectoryState(ctx)

@@ -239,7 +239,7 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 	}
 	claims, err := s.verifier.Verify(r.Context(), strings.TrimPrefix(header, prefix))
 	if err != nil {
-		s.log.Info("token rejected", "reason", err.Error())
+		s.log.Debug("token rejected", "reason", err.Error())
 		return principal{}, unauthorized("token_invalid", "Invalid access token")
 	}
 	sub, err := uuid.Parse(claims.Subject)

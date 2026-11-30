@@ -1564,3 +1564,105 @@ waits in the outbox until that window ends, so an undo never reaches the request
 - **Tests.** `internal/api/deny_undo_test.go` (restore with the same `expiresAt`, 403 for the requester, idempotent
   repeat, 409 after the window, the notification sent once after the window, the final decision recorded once),
   `internal/notifybridge/delayed_test.go` (not due before its time; an undo removes only an unsent row).
+
+### 12.1a (continued) Implementation status (first run, 2026-11-30)
+
+Three production issues: the directory leader loop, the requester IP, and the D6 passkey root. Migration: none.
+
+**Directory leader loop (fixed).**
+- Cause: Portal answers 409 `poll_in_progress` while another long poll holds the credential. The leader treated 409 as
+  the end of its leadership, released the advisory lock and re-acquired it at once, so one replica logged
+  "directory leader acquired" every few milliseconds.
+- The leader now keeps the session lock. A 409 waits with jitter (3 s plus up to 1.5 s) and polls again. The session is
+  pinged every 15 s; a failed ping ends leadership with reason `session_lost`. Errors back off with jitter.
+- Logs: `directory leader acquired` once per transition; `directory leader lost` (warn, with reason) once; a failure is
+  warned once when its run starts, its repeats are debug, and `directory poll recovered` is info once.
+- Test: `internal/directory/leader_test.go` (`TestLeaderDoesNotSpin`: 2 s against a Portal that always says 409 gives at
+  most 2 polls and one "acquired" line).
+
+**Steady-state logging (data-retention rule).** Per-event and per-retry lines are now debug or transition-only:
+- relay: `feed disconnected` (a clean 25-minute rotation is debug; a real failure is one warn line, then `feed connected
+  again` once), `uplink retry scheduled` (one warn per failure run per channel, `uplink recovered` once), `audit` (debug,
+  one per session), `carrier idle, closing` (debug).
+- connect-api: `token rejected` (debug, per request), `grant notice received, not yet delivered` (debug),
+  `lease renewal failed` (transition, `lease renewal recovered` once).
+- Shared helper: `internal/logstate` (`Tracker.Fail`/`Recover`), tested in `logstate_test.go`.
+- Left as they are: one line per real rejected item (`report item rejected`, `machine event rejected by portal`), and
+  `request failed` for 5xx responses. These are rare and are the signal we want.
+
+**Requester IP (`requester_ip`): the code is correct; the value is the gateway.**
+- Live config (read-only, 2026-11-30): connect-api has `CONNECT_TRUSTED_PROXY_CIDRS=10.42.0.0/16`. That covers the pod
+  network, where Traefik runs (`traefik-6599494976-vcq5s`, 10.42.0.252). The needed value is already in the manifest. No change.
+- How connect-api chooses: the TCP peer is trusted only inside `CONNECT_TRUSTED_PROXY_CIDRS`. For a trusted peer it reads
+  `X-Forwarded-For` and takes the rightmost entry that is not trusted. A client cannot pick its own address this way. For an
+  untrusted peer it uses the peer.
+- The hop chain: WAN or LAN client → gateway `10.70.50.254` → apps-wan (`traefik-apps-wan` 10.70.50.101, klipper/kube-proxy)
+  → Traefik pod (10.42.0.252) → connect-api ClusterIP → pod.
+- Traefik's `apps-wan` entrypoint trusts forwarded headers only from Cloudflare ranges. For every other peer it overwrites
+  `X-Forwarded-For` with the TCP peer it saw. So Traefik wrote `10.70.50.254`, meaning the packet arrived from the gateway
+  with the gateway's address as its source. The original client address was lost before Traefik (NAT or masquerade on the
+  gateway). Connect's trust setting is not the cause, and trusting `.254` would not help.
+- Telling a genuine `.254` (LAN client via hairpin NAT) from a WAN client seen through SNAT: connect-api cannot tell them apart,
+  because both arrive from the gateway. Make a request from a phone on cellular data and read its `requesterIp` from a
+  request record. If it is also `10.70.50.254`, the gateway rewrites WAN sources too (SNAT). If it shows the public address, the
+  gateway forwards WAN sources unchanged, and `.254` is the hairpin path of LAN clients only.
+- Fix needed (outside this repository, owner: gateway/ingress): stop SNAT for DNAT'd WAN traffic to 10.70.50.101, or send PROXY
+  protocol from the gateway to the apps-wan entrypoint and add its address to that entrypoint's `proxyProtocol.trustedIPs`. Only
+  then can Connect get the real client. Connect needs no change, and `CONNECT_TRUSTED_PROXY_CIDRS` stays `10.42.0.0/16`.
+
+**D6 passkey root at sign-in.**
+
+One browser step (one Touch ID) creates the passkey root and links the CLI key. The step is one WebAuthn assertion over one
+device link. The passkey root is implicit: the root is trusted only through the link that the same passkey signs (PK-1). No
+second assertion and no separate root document are needed on this path.
+
+1. The CLI, signed in with its bearer token, sends `POST /api/v1/device-keys/pending` with `{publicKey, noiseKey, label}`
+   (`publicKey` is its raw Ed25519 key, `noiseKey` its X25519 key, both base64url). Connect returns `{code, words,
+   expiresAt}` (10 minutes). The CLI prints the code and the words.
+2. The browser opens `/security/signing/link/<code>`. The page calls `GET /api/v1/device-link-requests/{code}`. While the
+   status is `PENDING` the response has `draft: {payload, challenge, chainSeq, prevHash, userId, emptyChain}`. The page checks
+   `chainSeq` = 1, `prevHash` = "", `emptyChain` = true, and that `userId` is the signed-in user, then shows the words.
+3. The page reads the user's passkeys from Portal (`GET /api/v1/me/passkeys`: `credentialId` and COSE `publicKey`, base64url).
+   It picks the passkey, then calls `navigator.credentials.get` once with:
+   - `challenge`: the 32 raw bytes of base64url-decode(`draft.challenge`). That is SHA-256 of the JCS bytes below;
+   - `rpId`: `portal.hsulab.net`; `allowCredentials`: `[{type: "public-key", id: base64url-decode(credentialId)}]`;
+   - `userVerification`: `required` (UP and UV are both checked).
+4. Documents: exactly one, the device link `hsulab.device-link/1` with `kind` CLI, `chainSeq` 1 and `prevHash` "", as Connect
+   computed it in `draft.payload`. The page does not re-serialize it. It signs the bytes of `draft.payload` decoded.
+5. JCS bytes and challenge: `payload` = base64url(JCS(link)), exactly `draft.payload`. The WebAuthn challenge is
+   `challenge = base64url(SHA-256(JCS bytes))` = `draft.challenge`. The browser writes that same value into
+   `clientDataJSON.challenge`, so the check `challenge == base64url(SHA-256(payload))` holds.
+6. The page builds the envelope:
+   ```json
+   {
+     "payload": "<draft.payload>",
+     "signatures": [{
+       "type": "webauthn",
+       "keyId": "sha256:<hex of SHA-256(COSE public key bytes)>",
+       "authenticatorData": "<base64url of response.authenticatorData>",
+       "clientDataJSON": "<base64url of response.clientDataJSON>",
+       "signature": "<base64url of response.signature (DER)>"
+     }]
+   }
+   ```
+   `keyId` is `KeyIDFor(COSE)`, the hash of the passkey's COSE key. It is not the credential ID.
+7. The page then makes one request: `POST /api/v1/device-keys/pending/{code}/link` with
+   ```json
+   {"link": <envelope from step 6>, "passkeyRoot": {"credentialId": "<base64url>", "publicKey": "<base64url COSE key>"}}
+   ```
+   Connect stores the passkey as the chain root (chainSeq 0, kind PASSKEY) and the CLI key at chainSeq 1 in one transaction,
+   and queues `connect.chain_created` with `method: "passkey"`. The response is the linked device key.
+8. The CLI polls `GET /api/v1/device-link-requests/{code}` until `status` is `LINKED`. The CLI posts nothing on this path.
+
+Alternative, only if the page returns the envelope to the CLI instead of posting it: `POST /api/v1/device-keys` with the same
+`{passkeyRoot, link}` body. It is checked the same way (`createPasskeyRootLink`). The two endpoints are not both needed.
+
+What Connect checks, and the errors: the payload must equal the draft byte for byte (`link_mismatch`); exactly one signature
+(`signature_count`); the signature's `keyId` must be the passkey (`device_key_kind` and the chain checks); `type` must be
+`webauthn`; clientData `type` `webauthn.get`; `challenge` as in step 5; `origin` in the allowed list (`https://portal.hsulab.net`);
+`crossOrigin` false; rpIdHash equal to SHA-256(`portal.hsulab.net`); UP and UV set; the signature over
+`authenticatorData || SHA-256(clientDataJSON)`. A code is single use (`request_used`, 409); an expired one answers
+`request_expired` (410); a passkey-less account is refused (`passkey_not_registered`).
+
+Test: `TestPendingPasskeyRootFlow` (`internal/api/devicekeys_pending_test.go`) runs this exact sequence with a software passkey.
+No Connect change was needed for D6.
