@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing published release tag to deploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hsulab-connect-production-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: Validate published release for manual recovery
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          RECOVERY_REF: ${{ github.ref_name }}
+          RECOVERY_REF_TYPE: ${{ github.ref_type }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
+          [[ "$RECOVERY_REF" == 'main' || ( "$RECOVERY_REF_TYPE" == 'tag' && "$RECOVERY_REF" == "$VERSION" ) ]] || { echo "Dispatch recovery from main or the selected release tag." >&2; exit 1; }
+          result=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease --jq '[.tagName, .isDraft, .isPrerelease] | @tsv')
+          [[ "$result" == "$VERSION"$'\tfalse\tfalse' ]] || { echo "Manual recovery requires a published production release." >&2; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.version }}
+          persist-credentials: false
+      - name: Require successful main CI for this exact release commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$commit" --limit 1 --json headSha,status,conclusion --jq '.[0] | [.headSha, .status, .conclusion] | @tsv')
+          [[ "$result" == "$commit"$'\tcompleted\tsuccess' ]] || { echo "Release requires successful main CI for $commit." >&2; exit 1; }
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ghcr.io/ncku-hsulab/hsulab-connect@${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - name: Confirm the verified commit is checked out
+        env:
+          VERIFIED: ${{ needs.verify.outputs.commit }}
+        run: '[[ "$VERIFIED" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$VERIFIED" ]]'
+      - name: Validate version
+        env: { VERSION: "${{ github.event.release.tag_name || inputs.version }}" }
+        run: '[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        id: build
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/ncku-hsulab/hsulab-connect:${{ github.event.release.tag_name || inputs.version }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.verify.outputs.commit }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=hsulab-connect
+          cache-to: type=gha,mode=max,scope=hsulab-connect
+      - name: Reuse the published image for recovery
+        if: github.event_name == 'workflow_dispatch'
+        id: existing
+        env:
+          VERSION: ${{ inputs.version }}
+          VERIFIED: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          revision=$(docker buildx imagetools inspect "ghcr.io/ncku-hsulab/hsulab-connect:$VERSION" --format '{{json .Image}}' | jq -r 'if has("config") then .config.Labels else .["linux/amd64"].config.Labels end | .["org.opencontainers.image.revision"] // ""')
+          [[ "$revision" == "$VERIFIED" ]] || { echo "hsulab-connect:$VERSION was built from ${revision:-an unknown revision}, not the verified $VERIFIED." >&2; exit 1; }
+          digest=$(docker buildx imagetools inspect "ghcr.io/ncku-hsulab/hsulab-connect:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: [verify, image]
+    if: always() && needs.image.result == 'success' && vars.PRODUCTION_DEPLOY_ENABLED == 'true' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - name: Confirm the verified commit is checked out
+        env:
+          VERIFIED: ${{ needs.verify.outputs.commit }}
+        run: '[[ "$VERIFIED" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$VERIFIED" ]]'
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.8.16
+          install_args: flux2@2.9.6
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse to publish if the release tag moved after verification
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          VERIFIED: ${{ needs.verify.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
+          [[ "$current" == "$VERIFIED" ]] || { echo "Tag $VERSION now points to $current, not the verified $VERIFIED." >&2; exit 1; }
+      - name: Publish release metadata for Flux
+        env:
+          VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          IMAGE: ${{ needs.image.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same schema as hsulab-portal; Connect has no dashboard image (dashboard is empty).
+          release_id=$(printf '%s\n' "$VERSION" "$IMAGE" "" | sha256sum | cut -d ' ' -f 1)
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          jq -n --arg version "$VERSION" --arg image "$IMAGE" --arg actor "$GITHUB_ACTOR" --arg id "$release_id" --arg revision "$(git rev-parse HEAD)" \
+            '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"hsulab-connect-release",namespace:"hsulab-production"},data:{repo:"hsulab-connect",version:$version,image:$image,dashboard:"",actor:$actor,releaseID:$id,revision:$revision}}' > "$dir/release.yaml"
+          artifact="oci://ghcr.io/ncku-hsulab/hsulab-connect-release:$VERSION"
+          mise exec flux2@2.9.6 -- flux push artifact "$artifact" --path="$dir" --source="https://github.com/$GITHUB_REPOSITORY" --revision="$VERSION@sha1:$(git rev-parse HEAD)" \
+            --annotations="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          mise exec flux2@2.9.6 -- flux tag artifact "$artifact" --tag=stable
+          printf 'Published %s for Flux. Check the production Kustomization for deployment status.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
