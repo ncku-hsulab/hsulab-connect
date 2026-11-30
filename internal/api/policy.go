@@ -186,6 +186,10 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUI
 		}
 		return policy.MachinePolicy{}, rejectPolicy(err)
 	}
+	// A protective limit, not a quota: Portal takes at most 64 services per machine (P5 services_changed).
+	if len(doc.Services) > machineevents.MaxServicesPerEvent {
+		return policy.MachinePolicy{}, unprocessable("too_many_services", "a machine has at most 64 services")
+	}
 	canonical, err := env.Canonical()
 	if err != nil {
 		return policy.MachinePolicy{}, internalErr(err)

@@ -929,6 +929,21 @@ func (e PreviewEnrollment200JSONResponseBodyKind) Valid() bool {
 	}
 }
 
+// Defines values for Healthz200JSONResponseBodyOk.
+const (
+	Healthz200JSONResponseBodyOkTrue Healthz200JSONResponseBodyOk = true
+)
+
+// Valid indicates whether the value is a known member of the Healthz200JSONResponseBodyOk enum.
+func (e Healthz200JSONResponseBodyOk) Valid() bool {
+	switch e {
+	case Healthz200JSONResponseBodyOkTrue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListMachinesParamsScope.
 const (
 	All  ListMachinesParamsScope = "all"
@@ -949,13 +964,13 @@ func (e ListMachinesParamsScope) Valid() bool {
 
 // Defines values for CancelMachineCommand200JSONResponseBodyCanceled.
 const (
-	True CancelMachineCommand200JSONResponseBodyCanceled = true
+	CancelMachineCommand200JSONResponseBodyCanceledTrue CancelMachineCommand200JSONResponseBodyCanceled = true
 )
 
 // Valid indicates whether the value is a known member of the CancelMachineCommand200JSONResponseBodyCanceled enum.
 func (e CancelMachineCommand200JSONResponseBodyCanceled) Valid() bool {
 	switch e {
-	case True:
+	case CancelMachineCommand200JSONResponseBodyCanceledTrue:
 		return true
 	default:
 		return false
@@ -2302,6 +2317,9 @@ type PreviewEnrollment200JSONResponseBodyKind string
 type GetEnrollmentParams struct {
 	XEnrollmentSecret *string `json:"X-Enrollment-Secret,omitempty"`
 }
+
+// Healthz200JSONResponseBodyOk defines model for Healthz200JSONResponseBody.Ok.
+type Healthz200JSONResponseBodyOk bool
 
 // ListMachinesParams defines parameters for ListMachines.
 type ListMachinesParams struct {

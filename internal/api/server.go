@@ -114,6 +114,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) {
 	auth := s.authenticated
 
+	// Unauthenticated liveness for the Portal dashboard. It does not touch the database.
+	route("GET /healthz", s.healthz)
+
 	route("POST "+APIPrefix+"/enrollments", s.createEnrollment)
 	route("GET "+APIPrefix+"/enrollments/by-code/{userCode}", auth(s.previewEnrollment))
 	route("GET "+APIPrefix+"/enrollments/{id}", s.getEnrollmentAny)
@@ -445,4 +448,11 @@ func readRaw(r *http.Request) ([]byte, error) {
 func isUniqueViolation(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "23505"
+}
+
+// healthz handles GET /healthz on the public listener: 200 {"ok":true}, never cached, no database call. CORS is
+// the same as for every route (the Portal dashboard origin only).
+func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

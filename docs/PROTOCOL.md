@@ -1522,3 +1522,11 @@ Connect side of the route integration. Migration: none.
 - **Tests.** `internal/machineevents/services_test.go` (strict shape, validation, resync, addresses), `internal/api/services_event_test.go`,
   `internal/directory/services_test.go` (route attach and generation regression),
   `internal/internalfeed/addresses_test.go` (presence addresses).
+
+### 12.1a (continued) Implementation status (protective limits and health, 2026-11-30)
+
+- **Services per machine: 64 at upload.** A policy with more than 64 services is refused with 422 `too_many_services`
+  (nothing is stored). This is a protective limit, not a quota. The P5 event keeps its own guard for the same limit.
+- **`GET /healthz`** (root path, not under `/api/v1`) on the public listener. Unauthenticated, no database call.
+  Answers 200 `{"ok":true}` with `Cache-Control: no-store`. CORS is the same as for every route (the Portal dashboard
+  origin only). Documented in `api/openapi.yaml` with a path-level `servers` override.

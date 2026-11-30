@@ -52,6 +52,29 @@ tags:
     description: The caller's own service mount preferences.
 
 paths:
+  /healthz:
+    servers:
+      - url: https://connect.hsulab.net
+    get:
+      operationId: healthz
+      summary: "Liveness for the Portal dashboard. Unauthenticated, no database call."
+      description: |
+        Served at the root, not under `/api/v1`. Answers 200 `{"ok": true}` with `Cache-Control: no-store`.
+        The CORS policy is the one every route uses (the Portal dashboard origin only).
+      security: []
+      responses:
+        "200":
+          description: The service is up.
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: {type: boolean, enum: [true]}
   /enrollments:
     post:
       tags: [enrollment]

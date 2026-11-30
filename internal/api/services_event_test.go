@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -83,5 +84,44 @@ func TestServicesChangedOnAcceptedPolicyChange(t *testing.T) {
 	}
 	if n := len(events[0]["services"].([]any)); n != 2 {
 		t.Fatalf("full set has %d services, want 2", n)
+	}
+}
+
+// manyServices builds n valid, distinct services.
+func manyServices(n int) []policy.Service {
+	out := make([]policy.Service, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, policy.Service{Name: fmt.Sprintf("svc-%02d", i), Protocol: "TCP", Port: 1000 + i})
+	}
+	return out
+}
+
+// TestTooManyServicesRejectedAtUpload: 64 services are accepted; 65 are refused at upload with 422 too_many_services
+// and nothing is stored.
+func TestTooManyServicesRejectedAtUpload(t *testing.T) {
+	f := newFixture(t)
+	gpu := f.enrollMachine("owner", "gpu6", "PERSONAL")
+	before, _, _ := f.draftOf("owner", gpu)
+	expectProblem(t, f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = manyServices(65)
+	}), http.StatusUnprocessableEntity, "too_many_services")
+	if after, _, _ := f.draftOf("owner", gpu); after != before {
+		t.Fatalf("a refused policy changed the machine: next version %d, was %d", after, before)
+	}
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = manyServices(64)
+	}), http.StatusCreated, "64 services")
+}
+
+// TestHealthzIsUnauthenticatedAndUncached: GET /healthz answers 200 {"ok":true} with no-store and needs no token.
+func TestHealthzIsUnauthenticatedAndUncached(t *testing.T) {
+	f := newFixture(t)
+	r := f.call("GET", "/healthz", "", nil)
+	f.expect(r, http.StatusOK, "healthz")
+	if string(r.body) != `{"ok":true}` && string(r.body) != "{\"ok\":true}\n" {
+		t.Fatalf("body %q", r.body)
+	}
+	if got := r.header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q", got)
 	}
 }
