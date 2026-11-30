@@ -48,6 +48,13 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 		return
 	}
 	_ = ctrl.SetDeadline(time.Time{})
+	if r.shuttingDown() {
+		// The relay answers Hello with a retryable refusal instead of Welcome, so that the daemon
+		// retries after the hint and does not report a broken relay.
+		r.metrics.handshakeFail.Inc(goodbyeNotReady)
+		r.goodbyeRaw(c, goodbyeNotReady)
+		return
+	}
 	if hello.GetProtoVersion() != protoVersion {
 		r.metrics.handshakeFail.Inc(goodbyeProtoVersion)
 		r.goodbyeRaw(c, goodbyeProtoVersion)
@@ -106,7 +113,7 @@ func readHello(ctrl transport.Stream) (*controlv1.Hello, error) {
 
 // welcome answers Hello with the relay clock, LAN candidates and the stream ceiling.
 func (r *Relay) welcome(c *carrier) {
-	_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Welcome{Welcome: &controlv1.Welcome{
+	_ = c.welcome(&controlv1.Envelope{Body: &controlv1.Envelope_Welcome{Welcome: &controlv1.Welcome{
 		ProtoVersion:  protoVersion,
 		RelayTime:     timestamppb.New(time.Now()),
 		LanCandidates: r.cfg.LANCandidates,
@@ -184,7 +191,7 @@ func (r *Relay) goodbyeRaw(c *carrier, reason string) {
 		c.close()
 		return
 	}
-	_ = c.send(goodbyeEnvelope(reason))
+	_ = c.sendNow(goodbyeEnvelope(reason))
 	c.writeMu.Lock()
 	_ = c.ctrl.CloseWrite()
 	c.writeMu.Unlock()

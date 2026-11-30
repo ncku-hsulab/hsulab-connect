@@ -237,7 +237,19 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-// goodbyeEnvelope builds a Goodbye message.
+// goodbyeEnvelope builds a Goodbye message. Retryable reasons carry a short retry hint, so that a
+// client waits briefly instead of treating the refusal as a broken relay.
 func goodbyeEnvelope(reason string) *controlv1.Envelope {
-	return &controlv1.Envelope{Body: &controlv1.Envelope_Goodbye{Goodbye: &controlv1.Goodbye{Reason: reason}}}
+	return &controlv1.Envelope{Body: &controlv1.Envelope_Goodbye{Goodbye: &controlv1.Goodbye{
+		Reason: reason, RetryAfterMs: retryHintMS(reason),
+	}}}
+}
+
+// retryHintMS is the wait a client should use after a retryable Goodbye, or zero when the reason is final.
+func retryHintMS(reason string) uint32 {
+	switch reason {
+	case goodbyeNotReady, goodbyeShutdown:
+		return retryAfterMS
+	}
+	return 0
 }

@@ -325,8 +325,11 @@ message HostKeys {
 }
 
 message Goodbye {
-  // shutdown | replaced | policy_error | removed
+  // shutdown | replaced | policy_error | removed | not_ready (retryable)
   string reason = 1;
+  // Set on retryable refusals (not_ready, shutdown): the client waits this long before it reconnects.
+  // Zero means no hint. Added in PROTOCOL.md 12.1a (relay Welcome fix); older peers ignore it.
+  uint32 retry_after_ms = 2;
 }
 
 // StreamHeader opens every data stream toward the target machine.

@@ -700,7 +700,50 @@ func (r *Relay) applyReduction(head feedHead, raw []byte) []func() {
 	r.dir.setReduction(head.MachineID, rec)
 	machineID := head.MachineID
 	msg := &controlv1.Envelope{Body: &controlv1.Envelope_Reduction{Reduction: reductionMsg(rec)}}
-	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
+	return []func(){func() {
+		// The relay ends the affected data streams itself, without waiting for the daemon's cut (PROTOCOL.md 12.1a).
+		if match := r.reductionPipes(machineID, rec.kind, rec.target); match != nil {
+			r.hub.cutPipes(match, goodbyeReduced)
+		}
+		_ = r.hub.sendToMachine(machineID, msg)
+	}}
+}
+
+// reductionPipes returns which open data streams of a machine a reduction ends, or nil when the
+// reduction does not end any stream the relay can identify. The relay knows the machine, service,
+// route, requester and pseudo-grant of a stream, but not the SSH account; the daemon cuts per-account
+// sessions itself (remove_grantee_account) and the Portal-certificate and shared-server switches are
+// decided by the daemon's principals and account checks.
+func (r *Relay) reductionPipes(machineID, kind, target string) func(*pipe) bool {
+	switch kind {
+	case "disable_ssh":
+		return func(p *pipe) bool { return p.machineID == machineID && p.kind == controlv1.StreamHeader_KIND_SSH }
+	case "remove_service", "unpublish_route":
+		routes := routeIDsOfService(r.dir.routesOf(machineID), target)
+		return func(p *pipe) bool {
+			if p.machineID != machineID {
+				return false
+			}
+			if p.kind == controlv1.StreamHeader_KIND_HTTP_ROUTE {
+				return routes[p.routeID]
+			}
+			return kind == "remove_service" && p.kind == controlv1.StreamHeader_KIND_FORWARD && p.service == target
+		}
+	case "disable_admins":
+		return func(p *pipe) bool { return p.machineID == machineID && p.grantID == "admin" }
+	}
+	return nil
+}
+
+// routeIDsOfService returns the IDs of the routes that publish service.
+func routeIDsOfService(routes []routeRec, service string) map[string]bool {
+	ids := map[string]bool{}
+	for _, rt := range routes {
+		if rt.service == service {
+			ids[rt.id] = true
+		}
+	}
+	return ids
 }
 
 // reductionMsg converts a stored reduction to its control message.

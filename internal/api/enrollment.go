@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -173,6 +174,10 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 		PublicKey  string `json:"publicKey"`
 		NoiseKey   string `json:"noiseKey"`
 		JoinSecret string `json:"joinSecret"`
+		// Hostname and OS are optional and self-reported; they are shown to the approver next to the
+		// source address the server observed (PROTOCOL.md 12.1a, by-code requester).
+		Hostname string `json:"hostname"`
+		OS       string `json:"os"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		s.fail(w, err)
@@ -196,6 +201,10 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, unprocessable("noise_key", "noiseKey must be a 32-byte X25519 key"))
 		return
 	}
+	if !validRequester(body.Hostname, body.OS) {
+		s.fail(w, unprocessable("requester", "hostname must be a DNS name and os 1..64 printable characters"))
+		return
+	}
 	userCode, err := newUserCode()
 	if err != nil {
 		s.fail(w, internalErr(err))
@@ -208,7 +217,10 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 	}
 	enr, err := s.insertEnrollment(r.Context(), body.Name, body.Kind, pub, db.InsertMachineEnrollmentParams{
 		CodeHash: hexSHA256([]byte(normalizeUserCode(userCode))),
-	}, &methodAExtra{pollHash: hexSHA256([]byte(pollSecret)), noise: noise}, body.JoinSecret)
+	}, &methodAExtra{
+		pollHash: hexSHA256([]byte(pollSecret)), noise: noise,
+		requester: requesterInfo{hostname: body.Hostname, os: body.OS, ip: ip},
+	}, body.JoinSecret)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -223,6 +235,43 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 type methodAExtra struct {
 	pollHash string
 	noise    []byte
+	// requester is what the machine reported about itself, plus the address the server observed.
+	requester requesterInfo
+}
+
+// requesterInfo describes the machine that asks for an enrollment (method A). Hostname and OS are
+// self-reported and shown as such; IP is the address the server observed.
+type requesterInfo struct {
+	hostname string
+	os       string
+	ip       string
+}
+
+var (
+	requesterHostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	requesterOSRe       = regexp.MustCompile(`^[ -~]{1,64}$`)
+)
+
+// validRequester checks the self-reported hostname and OS. Empty values are allowed.
+func validRequester(hostname, osName string) bool {
+	if hostname != "" && !requesterHostnameRe.MatchString(hostname) {
+		return false
+	}
+	return osName == "" || requesterOSRe.MatchString(osName)
+}
+
+// nullableText stores an optional string: empty means NULL.
+func nullableText(s string) pgtype.Text {
+	return pgtype.Text{String: s, Valid: s != ""}
+}
+
+// requesterJSON is the requester block of the by-code preview.
+func requesterJSON(e db.MachineEnrollment) map[string]any {
+	return map[string]any{
+		"hostname": textOrNil(e.RequesterHostname),
+		"os":       textOrNil(e.RequesterOs),
+		"ip":       textOrNil(e.RequesterIp),
+	}
 }
 
 // validateEnrollmentFields checks the name, kind and machine key. It writes the problem and returns false.
@@ -294,6 +343,8 @@ func (s *Server) insertEnrollmentTx(ctx context.Context, q *db.Queries, name, ki
 		enr, err = q.InsertMachineEnrollmentMethodA(ctx, db.InsertMachineEnrollmentMethodAParams{
 			ID: id, CodeHash: base.CodeHash, PublicKey: pub, Name: name, Kind: kind, ExpiresAt: expires,
 			PollHash: pgtype.Text{String: a.pollHash, Valid: true}, NoiseKey: a.noise,
+			RequesterHostname: nullableText(a.requester.hostname), RequesterOs: nullableText(a.requester.os),
+			RequesterIp: nullableText(a.requester.ip),
 		})
 	}
 	if err != nil {
@@ -901,5 +952,6 @@ func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p pri
 			"payload":   policy.EncodeBase64URL(raw),
 			"challenge": policy.HashBase64URL(raw),
 		},
+		"requester": requesterJSON(enr),
 	})
 }

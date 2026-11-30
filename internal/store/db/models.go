@@ -233,6 +233,9 @@ type MachineEnrollment struct {
 	GenesisPolicy          []byte
 	SignerChainFingerprint pgtype.Text
 	JoinTokenID            uuid.NullUUID
+	RequesterHostname      pgtype.Text
+	RequesterOs            pgtype.Text
+	RequesterIp            pgtype.Text
 }
 
 type MachineGrant struct {

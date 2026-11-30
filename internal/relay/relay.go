@@ -315,6 +315,16 @@ func (r *Relay) shutdown() {
 	})
 }
 
+// shuttingDown reports whether shutdown has started. A session admitted then gets a retryable Goodbye.
+func (r *Relay) shuttingDown() bool {
+	select {
+	case <-r.closing:
+		return true
+	default:
+		return false
+	}
+}
+
 // Close releases the listeners without the graceful sequence. It is for tests and error paths.
 func (r *Relay) Close() {
 	r.shutdown()

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 	"github.com/ncku-hsulab/hsulab-connect/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/pkg/wordlist"
 )
 
 // RequestTTL is how long a pending request waits for an answer (24 h).
@@ -150,6 +152,11 @@ func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p princip
 			}
 			return unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
 		}
+		// The approver can only bind a grant to an Ed25519 device key (requesterDevice.publicKey), so
+		// passkeys, which never open data streams, cannot make requests.
+		if key.Kind == "PASSKEY" || len(key.PublicKey) != ed25519.PublicKeySize {
+			return unprocessable("device_key_unsupported", "requests are made from a CLI or machine device key")
+		}
 		pending, err := q.ListOutgoingAccessRequests(ctx, db.ListOutgoingAccessRequestsParams{RequesterUserID: p.UserID, MaxRows: 200})
 		if err != nil {
 			return internalErr(err)
@@ -177,7 +184,7 @@ func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p princip
 		if err := s.audit(ctx, q, p.UserID, &machineID, "request.created", req.ID.String(), map[string]any{"permissions": body.Permissions}); err != nil {
 			return err
 		}
-		return s.notifyApprovers(ctx, q, a.machine, req, p.UserID)
+		return s.notifyApprovers(ctx, q, a.machine, req, p.UserID, key)
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -241,7 +248,7 @@ func (s *Server) approverUserIDs(ctx context.Context, q *db.Queries, m db.Machin
 }
 
 // notifyApprovers queues one event per approver, each with its own deny action token (D4).
-func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machine, req db.MachineAccessRequest, requester uuid.UUID) error {
+func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machine, req db.MachineAccessRequest, requester uuid.UUID, device db.UserDeviceKey) error {
 	recipients, err := s.approverUserIDs(ctx, q, m)
 	if err != nil {
 		return err
@@ -267,6 +274,7 @@ func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machin
 				"requestId": req.ID.String(), "machineId": m.ID.String(), "machineName": m.Name,
 				"requesterUserId": requester.String(), "permissions": req.Permissions,
 				"durationSec": durationValue(req), "reason": req.Reason, "expiresAt": req.ExpiresAt.Time,
+				"requesterDevice": requesterDeviceJSON(device),
 			},
 			Actions: []notifybridge.Action{{
 				ID: "deny", Method: "POST", URL: s.cfg.PublicAPIBase + "/requests/" + req.ID.String() + "/deny", Token: token,
@@ -324,15 +332,36 @@ func (s *Server) requestItems(r *http.Request, rows []db.MachineAccessRequest) [
 	return out
 }
 
-// requestOut is the wire shape of an AccessRequest: requestJSON plus requesterDevice, the key ID and
-// label of the device the request names. The approver binds the grant to that key.
+// requesterDeviceJSON describes the device key a request names (PROTOCOL.md 12.1a, requesterDevice):
+// the key ID the grant's deviceKey must equal, the raw Ed25519 public key, the six-word fingerprint
+// of that key (the same encoding as machineWords), and the device's label, which the approver sees
+// next to the words. The approver's CLI and the dashboard compute the deviceKey binding from keyId
+// and publicKey.
+func requesterDeviceJSON(key db.UserDeviceKey) map[string]any {
+	return map[string]any{
+		"keyId":     policy.KeyIDFor(key.PublicKey),
+		"publicKey": policy.EncodeBase64URL(key.PublicKey),
+		"words":     joinWords(wordlist.Fingerprint(key.PublicKey)),
+		"label":     key.Label,
+	}
+}
+
+// requestOut is the wire shape of an AccessRequest: requestJSON plus the names, requesterDevice and
+// grantEndsAt. The approver binds the grant to the requester's device key.
 func (s *Server) requestOut(r *http.Request, row db.MachineAccessRequest) map[string]any {
 	ctx := r.Context()
 	q := s.st.Queries()
 	out := requestJSON(row)
 	out["requesterDevice"] = nil
 	if key, err := q.GetDeviceKey(ctx, row.DeviceKeyID); err == nil {
-		out["requesterDevice"] = map[string]any{"keyId": policy.KeyIDFor(key.PublicKey), "label": key.Label}
+		out["requesterDevice"] = requesterDeviceJSON(key)
+	}
+	// The grant's end time once approved; null while pending, denied, or for a permanent grant.
+	out["grantEndsAt"] = nil
+	if row.GrantID.Valid {
+		if g, err := q.GetGrant(ctx, row.GrantID.UUID); err == nil && g.ExpiresAt.Valid {
+			out["grantEndsAt"] = g.ExpiresAt.Time
+		}
 	}
 	// Names and the requester's chain root, so the approver can show who asks and the grant can pin the root.
 	out["requesterName"] = s.userName(ctx, q, row.RequesterUserID)
@@ -416,6 +445,9 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		if err != nil {
 			return internalErr(err)
 		}
+		if len(key.PublicKey) != ed25519.PublicKeySize {
+			return unprocessable("device_key_unsupported", "the request names a key that cannot hold a grant")
+		}
 		grants, err := q.ListGrantsForMachine(ctx, m.ID)
 		if err != nil {
 			return internalErr(err)
@@ -470,8 +502,15 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 // requester and the request's device key, carry exactly the requested permissions, use only
 // requested accounts, and expire no later than the requested duration allows.
 func matchRequestGrant(doc policy.MachinePolicy, req db.MachineAccessRequest, keyID string, before map[string]bool, now time.Time) (uuid.UUID, error) {
+	otherDevice := false
 	for _, g := range doc.Grants {
 		if before[g.ID] {
+			continue
+		}
+		if g.Grantee.Type == "user" && g.Grantee.ID == req.RequesterUserID.String() && g.DeviceKey != keyID {
+			// The approval names a device other than the one the request carries. The approver's
+			// signature covers that binding, so the approval is refused as a whole.
+			otherDevice = true
 			continue
 		}
 		if g.Grantee.Type != "user" || g.Grantee.ID != req.RequesterUserID.String() || g.DeviceKey != keyID {
@@ -499,6 +538,9 @@ func matchRequestGrant(doc policy.MachinePolicy, req db.MachineAccessRequest, ke
 			return uuid.Nil, unprocessable("document_invalid", "grant id")
 		}
 		return id, nil
+	}
+	if otherDevice {
+		return uuid.Nil, unprocessable("device_key_mismatch", "the approval binds a device key other than requesterDevice.keyId")
 	}
 	return uuid.Nil, unprocessable("grant_missing", "the policy adds no grant for this request")
 }

@@ -2674,8 +2674,11 @@ func (x *HostKeys) GetSignedDocument() []byte {
 
 type Goodbye struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// shutdown | replaced | policy_error | removed
-	Reason        string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// shutdown | replaced | policy_error | removed | not_ready (retryable)
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// Set on retryable refusals (not_ready, shutdown): the client waits this long before it reconnects.
+	// Zero means no hint. Added in PROTOCOL.md 12.1a (relay Welcome fix); older peers ignore it.
+	RetryAfterMs  uint32 `protobuf:"varint,2,opt,name=retry_after_ms,json=retryAfterMs,proto3" json:"retry_after_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2715,6 +2718,13 @@ func (x *Goodbye) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *Goodbye) GetRetryAfterMs() uint32 {
+	if x != nil {
+		return x.RetryAfterMs
+	}
+	return 0
 }
 
 // StreamHeader opens every data stream toward the target machine.
@@ -3846,9 +3856,10 @@ const file_hsulab_connect_v1_control_proto_rawDesc = "" +
 	"\aHostKey\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x02 \x01(\tR\tpublicKey\"!\n" +
+	"public_key\x18\x02 \x01(\tR\tpublicKey\"G\n" +
 	"\aGoodbye\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"\xf5\x02\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12$\n" +
+	"\x0eretry_after_ms\x18\x02 \x01(\rR\fretryAfterMs\"\xf5\x02\n" +
 	"\fStreamHeader\x128\n" +
 	"\x04kind\x18\x01 \x01(\x0e2$.hsulab.connect.v1.StreamHeader.KindR\x04kind\x12\x19\n" +
 	"\broute_id\x18\x02 \x01(\tR\arouteId\x12\x18\n" +

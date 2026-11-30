@@ -133,7 +133,7 @@ func (h *hub) goodbyeAll(reason string) {
 	for _, c := range victims {
 		h.r.metrics.goodbyes.Inc(reason)
 		if c.ctrl != nil {
-			_ = c.send(goodbyeEnvelope(reason))
+			_ = c.sendNow(goodbyeEnvelope(reason))
 		}
 	}
 }

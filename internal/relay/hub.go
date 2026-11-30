@@ -20,10 +20,15 @@ const (
 	goodbyeUserDisabled = "user_disabled"
 	goodbyeReplaced     = "replaced"
 	goodbyeShutdown     = "shutdown"
+	goodbyeNotReady     = "not_ready"
+	goodbyeReduced      = "reduced"
 	goodbyeProtoVersion = "proto_version"
 	goodbyeHelloInvalid = "hello_invalid"
 	goodbyeMachineMatch = "machine_mismatch"
 )
+
+// retryAfterMS is the retry hint sent with retryable Goodbye reasons (not_ready, shutdown).
+const retryAfterMS = 1000
 
 // writeTimeout bounds one control frame write. A peer that stops reading is closed.
 const writeTimeout = 10 * time.Second
@@ -55,6 +60,11 @@ type carrier struct {
 
 	ctrl    transport.Stream
 	writeMu sync.Mutex
+	// welcomed is set once Welcome is the first frame on the control stream. Frames that other
+	// goroutines send before that (a feed item for the machine, say) wait in held and go out right
+	// after Welcome, so the daemon never reads anything before it. Guarded by writeMu.
+	welcomed bool
+	held     []*controlv1.Envelope
 	// lastRecv is the UnixNano time of the last inbound frame, read by the watchdog.
 	lastRecv atomic.Int64
 
@@ -74,13 +84,54 @@ func newCarrier(sess transport.Session) *carrier {
 	return c
 }
 
-// send writes one control frame. A write that blocks longer than writeTimeout closes the carrier.
+// send writes one control frame, or holds it until Welcome has gone out. A write that blocks longer
+// than writeTimeout closes the carrier.
 func (c *carrier) send(env *controlv1.Envelope) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.ctrl == nil {
 		return errors.New("relay: carrier has no control stream")
 	}
+	if !c.welcomed {
+		c.held = append(c.held, env)
+		return nil
+	}
+	return c.writeLocked(env)
+}
+
+// sendNow writes one frame at once, before Welcome too. It is for Goodbye, which ends a carrier that
+// was never admitted, and for Welcome itself.
+func (c *carrier) sendNow(env *controlv1.Envelope) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.ctrl == nil {
+		return errors.New("relay: carrier has no control stream")
+	}
+	return c.writeLocked(env)
+}
+
+// welcome writes Welcome as the first frame and then the frames held while it was pending, in order.
+func (c *carrier) welcome(env *controlv1.Envelope) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.ctrl == nil {
+		return errors.New("relay: carrier has no control stream")
+	}
+	if err := c.writeLocked(env); err != nil {
+		return err
+	}
+	c.welcomed = true
+	for _, h := range c.held {
+		if err := c.writeLocked(h); err != nil {
+			return err
+		}
+	}
+	c.held = nil
+	return nil
+}
+
+// writeLocked writes one frame. The caller holds writeMu.
+func (c *carrier) writeLocked(env *controlv1.Envelope) error {
 	t := time.AfterFunc(writeTimeout, func() { c.close() })
 	defer t.Stop()
 	return writeFrame(c.ctrl, env)

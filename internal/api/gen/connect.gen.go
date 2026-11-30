@@ -1070,24 +1070,37 @@ type AccessRequest struct {
 	DecidedAt *time.Time `json:"decidedAt"`
 
 	// DecidedByName The approver's or denier's display name, once decided.
-	DecidedByName *string                    `json:"decidedByName"`
-	DeviceKeyId   *openapi_types.UUID        `json:"deviceKeyId,omitempty"`
-	DurationSec   *int                       `json:"durationSec"`
-	ExpiresAt     time.Time                  `json:"expiresAt"`
-	GrantId       *openapi_types.UUID        `json:"grantId"`
-	Id            openapi_types.UUID         `json:"id"`
-	MachineId     openapi_types.UUID         `json:"machineId"`
-	MachineName   *string                    `json:"machineName,omitempty"`
-	Permissions   []AccessRequestPermissions `json:"permissions"`
-	Reason        string                     `json:"reason"`
+	DecidedByName *string             `json:"decidedByName"`
+	DeviceKeyId   *openapi_types.UUID `json:"deviceKeyId,omitempty"`
+	DurationSec   *int                `json:"durationSec"`
+	ExpiresAt     time.Time           `json:"expiresAt"`
+
+	// GrantEndsAt End of the grant an approved request created. Null while pending or denied, and for a grant that never expires.
+	GrantEndsAt *time.Time                 `json:"grantEndsAt"`
+	GrantId     *openapi_types.UUID        `json:"grantId"`
+	Id          openapi_types.UUID         `json:"id"`
+	MachineId   openapi_types.UUID         `json:"machineId"`
+	MachineName *string                    `json:"machineName,omitempty"`
+	Permissions []AccessRequestPermissions `json:"permissions"`
+	Reason      string                     `json:"reason"`
 
 	// RequesterChainRootKeyId The requester's chain root key ID: the grant the approval adds pins this root (grantee.chainRootKeyId).
 	RequesterChainRootKeyId *string `json:"requesterChainRootKeyId"`
 
-	// RequesterDevice The requesting device, for the approver to compare.
+	// RequesterDevice The device key the request names (PROTOCOL.md 12.1a). The approver's grant must bind exactly
+	// this key: `keyId` is the grant's `deviceKey`. `publicKey` is the raw Ed25519 key, and `words`
+	// its six-word fingerprint (the same encoding as machine words). Null only if the key was removed.
 	RequesterDevice *struct {
-		KeyId *string `json:"keyId,omitempty"`
-		Label *string `json:"label,omitempty"`
+		KeyId string `json:"keyId"`
+
+		// Label The device's name (user device label), shown to the approver next to the words.
+		Label string `json:"label"`
+
+		// PublicKey base64url raw Ed25519 public key (32 bytes).
+		PublicKey string `json:"publicKey"`
+
+		// Words Six EFF words joined by spaces.
+		Words string `json:"words"`
 	} `json:"requesterDevice"`
 
 	// RequesterName The requester's display name (username when none).
@@ -1268,6 +1281,9 @@ type CreateDeviceKeyRequestKind string
 
 // CreateEnrollmentRequest defines model for CreateEnrollmentRequest.
 type CreateEnrollmentRequest struct {
+	// Hostname Method A only, optional. The machine's self-reported DNS name (1..253 characters). Shown on the by-code preview as reported, next to the observed source address.
+	Hostname *string `json:"hostname,omitempty"`
+
 	// JoinSecret The secret of a LAB join token. Redeems it and pins its administrator signer set at approval.
 	JoinSecret *string                     `json:"joinSecret,omitempty"`
 	Kind       CreateEnrollmentRequestKind `json:"kind"`
@@ -1275,6 +1291,9 @@ type CreateEnrollmentRequest struct {
 
 	// NoiseKey base64url X25519 static key of the machine (32 bytes). Required for method A (no token).
 	NoiseKey *string `json:"noiseKey,omitempty"`
+
+	// Os Method A only, optional. The machine's self-reported OS (1..64 printable ASCII characters).
+	Os *string `json:"os,omitempty"`
 
 	// PublicKey base64url Ed25519 machine public key (32 bytes). The private key never leaves the machine.
 	PublicKey string `json:"publicKey"`

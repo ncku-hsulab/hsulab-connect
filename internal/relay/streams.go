@@ -226,9 +226,14 @@ func (r *Relay) runPipe(p *pipe) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		n, _ := copyStream(t, p.client)
+		n, err := copyStream(t, p.client)
 		reqToTarget = nonNegative(n)
 		r.metrics.bytes.Add("requester_to_target", reqToTarget)
+		if err != nil {
+			// The requester reset. Nothing can be delivered any more, so the stream ends now.
+			p.cut("requester_reset")
+			return
+		}
 		closeWrite(t)
 	}()
 	go func() {
@@ -236,7 +241,11 @@ func (r *Relay) runPipe(p *pipe) {
 		n, _ := copyStream(p.client, t)
 		targetToReq = nonNegative(n)
 		r.metrics.bytes.Add("target_to_requester", targetToReq)
+		// The target closed or reset. Everything it sent is already written to the requester, so the
+		// requester gets its FIN and the stream ends in both directions at once, rather than waiting
+		// for the requester to close (PROTOCOL.md 12.1a, disable_ssh latency).
 		closeWrite(p.client)
+		p.cut("target_closed")
 	}()
 	wg.Wait()
 	r.hub.releasePipe(p)

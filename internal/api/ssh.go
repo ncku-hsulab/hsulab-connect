@@ -84,10 +84,6 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		s.fail(w, &problemError{status: http.StatusServiceUnavailable, code: "ssh_unavailable", title: "SSH CA unavailable"})
 		return
 	}
-	if err := s.rateLimited("ssh:"+p.UserID.String(), 20, time.Hour); err != nil {
-		s.fail(w, err)
-		return
-	}
 	ctx := r.Context()
 	q := s.st.Queries()
 	m, err := q.GetMachine(ctx, machineID)
@@ -114,13 +110,19 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		s.fail(w, err)
 		return
 	}
+	// "Not offered" is a state, not a signing request: it is answered before the rate limit, so that
+	// a client asking on every ssh call (ssh cert --ensure) never uses up its certificate quota.
 	if !doc.SSH.PortalCert || !doc.SSH.Enabled {
-		s.fail(w, unprocessable("portal_cert_disabled", "Portal-certificate login is off on this machine"))
+		s.fail(w, conflict("portal_cert_not_offered", "Portal-certificate login is not offered on this machine"))
 		return
 	}
 	accounts, grantID := principalsFor(p, doc, grants, a.owner, s.now())
 	if len(accounts) == 0 {
 		s.fail(w, unprocessable("no_principals", "no local account is allowed for this caller"))
+		return
+	}
+	if err := s.rateLimited("ssh:"+p.UserID.String(), 20, time.Hour); err != nil {
+		s.fail(w, err)
 		return
 	}
 	deviceKey := "none"

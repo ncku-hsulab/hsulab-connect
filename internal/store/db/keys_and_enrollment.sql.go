@@ -131,7 +131,7 @@ func (q *Queries) GetJoinTokenByHash(ctx context.Context, tokenHash string) (Joi
 }
 
 const getMachineEnrollment = `-- name: GetMachineEnrollment :one
-SELECT id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id FROM machine_enrollments WHERE id = $1
+SELECT id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id, requester_hostname, requester_os, requester_ip FROM machine_enrollments WHERE id = $1
 `
 
 func (q *Queries) GetMachineEnrollment(ctx context.Context, id uuid.UUID) (MachineEnrollment, error) {
@@ -155,12 +155,15 @@ func (q *Queries) GetMachineEnrollment(ctx context.Context, id uuid.UUID) (Machi
 		&i.GenesisPolicy,
 		&i.SignerChainFingerprint,
 		&i.JoinTokenID,
+		&i.RequesterHostname,
+		&i.RequesterOs,
+		&i.RequesterIp,
 	)
 	return i, err
 }
 
 const getMachineEnrollmentByCodeHash = `-- name: GetMachineEnrollmentByCodeHash :one
-SELECT id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id FROM machine_enrollments WHERE code_hash = $1
+SELECT id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id, requester_hostname, requester_os, requester_ip FROM machine_enrollments WHERE code_hash = $1
 `
 
 func (q *Queries) GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash string) (MachineEnrollment, error) {
@@ -184,6 +187,9 @@ func (q *Queries) GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash s
 		&i.GenesisPolicy,
 		&i.SignerChainFingerprint,
 		&i.JoinTokenID,
+		&i.RequesterHostname,
+		&i.RequesterOs,
+		&i.RequesterIp,
 	)
 	return i, err
 }
@@ -356,7 +362,7 @@ func (q *Queries) InsertJoinToken(ctx context.Context, arg InsertJoinTokenParams
 const insertMachineEnrollment = `-- name: InsertMachineEnrollment :one
 INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id
+RETURNING id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id, requester_hostname, requester_os, requester_ip
 `
 
 type InsertMachineEnrollmentParams struct {
@@ -398,25 +404,33 @@ func (q *Queries) InsertMachineEnrollment(ctx context.Context, arg InsertMachine
 		&i.GenesisPolicy,
 		&i.SignerChainFingerprint,
 		&i.JoinTokenID,
+		&i.RequesterHostname,
+		&i.RequesterOs,
+		&i.RequesterIp,
 	)
 	return i, err
 }
 
 const insertMachineEnrollmentMethodA = `-- name: InsertMachineEnrollmentMethodA :one
-INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at, method, poll_hash, noise_key)
-VALUES ($1, NULL, $2, $3, $4, $5, $6, 'A', $7, $8)
-RETURNING id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id
+INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at, method, poll_hash, noise_key,
+    requester_hostname, requester_os, requester_ip)
+VALUES ($1, NULL, $2, $3, $4, $5, $6, 'A', $7, $8,
+    $9, $10, $11)
+RETURNING id, user_id, code_hash, public_key, name, kind, expires_at, consumed_at, machine_id, created_at, method, poll_hash, noise_key, approved_by_user_id, genesis_policy, signer_chain_fingerprint, join_token_id, requester_hostname, requester_os, requester_ip
 `
 
 type InsertMachineEnrollmentMethodAParams struct {
-	ID        uuid.UUID
-	CodeHash  string
-	PublicKey []byte
-	Name      string
-	Kind      string
-	ExpiresAt pgtype.Timestamptz
-	PollHash  pgtype.Text
-	NoiseKey  []byte
+	ID                uuid.UUID
+	CodeHash          string
+	PublicKey         []byte
+	Name              string
+	Kind              string
+	ExpiresAt         pgtype.Timestamptz
+	PollHash          pgtype.Text
+	NoiseKey          []byte
+	RequesterHostname pgtype.Text
+	RequesterOs       pgtype.Text
+	RequesterIp       pgtype.Text
 }
 
 // Method A (device code on the machine): no user yet, poll secret hash and Noise key stored.
@@ -430,6 +444,9 @@ func (q *Queries) InsertMachineEnrollmentMethodA(ctx context.Context, arg Insert
 		arg.ExpiresAt,
 		arg.PollHash,
 		arg.NoiseKey,
+		arg.RequesterHostname,
+		arg.RequesterOs,
+		arg.RequesterIp,
 	)
 	var i MachineEnrollment
 	err := row.Scan(
@@ -450,6 +467,9 @@ func (q *Queries) InsertMachineEnrollmentMethodA(ctx context.Context, arg Insert
 		&i.GenesisPolicy,
 		&i.SignerChainFingerprint,
 		&i.JoinTokenID,
+		&i.RequesterHostname,
+		&i.RequesterOs,
+		&i.RequesterIp,
 	)
 	return i, err
 }

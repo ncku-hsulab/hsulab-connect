@@ -93,6 +93,8 @@ func (h *handler) feed(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	enc := json.NewEncoder(w)
 	for {
+		// Taken before the read: a commit that lands after the read closes it, so the wait below returns.
+		committed := h.st.Changed()
 		items, err := h.st.Queries().ListFeedItemsAfter(r.Context(), db.ListFeedItemsAfterParams{AfterSeq: after, MaxRows: feedBatch})
 		if err != nil {
 			if r.Context().Err() == nil {
@@ -120,6 +122,7 @@ func (h *handler) feed(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-committed:
 		case <-ticker.C:
 		}
 	}

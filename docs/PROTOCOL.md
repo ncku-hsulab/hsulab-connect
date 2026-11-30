@@ -1299,3 +1299,120 @@ Open:
 #### T-B6 follow-up (coordinator, 2026-11-30): persisted directory status and approval chains
 - **`needsPortalKeyRepin` is now persisted.** The daemon's `directory_status {trusted, kid}` report stores `machines.directory_trusted` (default true) and `machines.directory_kid` (migration `00013_directory_status`). `needsPortalKeyRepin = !directory_trusted` on the machine list and detail. This replaces the earlier interim `false`. Until a machine reports, it reads false.
 - **Approvals attach the whole owner chain.** Every approval document (policy versions, enrollment approval bundles, grant approvals from requests) carries `chains` containing the complete owner chain, sorted by `chainSeq` ascending, not only the links of the signing key. T-B5 found this while building the approval bundle. The dashboard follows the same rule. A verifier checks the chain from root to signer, so a partial list fails with the chain-proof error.
+
+### 12.1a (continued) Implementation status (BE-1, 2026-11-30)
+
+Backend pass for the CLI and dashboard workers. Implemented in this repository with tests; `mise run check` green.
+Migration `00014_enrollment_requester`. Everything below is the contract the consumers use. The CLI and daemon are
+not in this repository.
+
+**Open items resolved here**
+
+- **How an approver learns the requester's device key.** Resolved. Every access request carries the device it names,
+  as `requesterDevice` (read model, `GET /requests`, the approve and deny responses, and the `connect.access_request`
+  notification). The approver computes the grant's `deviceKey` from `requesterDevice.keyId`. Approval still checks the
+  binding on the server (see "Approval binding" below).
+- **`relay did not answer Hello with Welcome` after a relay restart.** Cause found and fixed on the relay. A carrier was
+  made active under the hub lock, and a feed item for the machine (a revocation, a reduction, an account removal) could be
+  written to its control stream before `Welcome`. The daemon read that frame first and reported the generic error. Now
+  `Welcome` is always the first frame. Frames sent by other goroutines before Welcome are held and go out right after it,
+  in order (`internal/relay/hub.go`, `welcome`/`send`). A relay that is shutting down answers Hello with a retryable
+  `Goodbye{reason: "not_ready", retryAfterMs: 1000}` instead of a full session. Covered by `internal/relay/welcome_gate_test.go`.
+- **`hsulab ssh cert --ensure` 429 on every ssh call.** Server side resolved. See "Portal certificate not offered" below.
+- **`disable_ssh` open-session cut.** Server-side delay reduced. See "Cut latency" below; the remainder is client-side.
+- **`api/openapi.yaml` does not describe the new paths.** The route contract test (`openapi_test.go`) passes, so every
+  registered path is described. The new and changed fields of this pass are added (see "Contract changes").
+
+**Requester device (`requesterDevice`, approved)**
+
+- Shape, exactly (decision of the main agent, 2026-11-30: `label` is kept so the approver sees the device name):
+  ```
+  requesterDevice: {
+    keyId:     "sha256:<hex>",          // KeyIDFor(raw Ed25519 public key); the grant's deviceKey must equal it
+    publicKey: "<base64url>",           // raw Ed25519 public key, 32 bytes
+    words:     "<w1 w2 w3 w4 w5 w6>",   // wordlist.Fingerprint(publicKey), six EFF words joined by spaces
+    label:     "<device name>"         // the device's label (user_device_keys.label), 1..80 characters
+  }
+  ```
+  Null only if the key row is gone. The CLI shows `label` as the device name and `words` next to it.
+- Where it appears: `GET /requests?role=incoming|outgoing` items, `POST /requests` (201), `POST /requests/{id}/approve`,
+  `POST /requests/{id}/deny`, `POST /requests/{id}/cancel`, and the `connect.access_request` notify payload as
+  `data.requesterDevice` (same shape). The notify payload is the one the Portal bridge delivers on topic `access_request`.
+- Requests are made only from a CLI or MACHINE device key. A passkey (or any key that is not 32-byte Ed25519) is refused at
+  creation with 422 `device_key_unsupported`, because the approver cannot bind a grant to it.
+
+**Approval binding (approved, verified on the server)**
+
+- `POST /requests/{id}/approve` accepts only a signed policy version that adds a grant to the requester (grantee type user,
+  ID the requester, pinned chain root) whose `deviceKey` equals `requesterDevice.keyId` exactly.
+- A new grant for the requester that names another device key is refused with 422 `device_key_mismatch`. The approval is
+  refused as a whole, nothing is stored.
+- No matching grant: 422 `grant_missing`. Permissions, accounts and expiry rules are unchanged (`grant_mismatch`).
+
+**Grant end (approved)**
+
+- `grantEndsAt` on every access request: the approved grant's end time (RFC 3339), or null while pending, denied or
+  cancelled, and null for a grant that never expires.
+
+**Requester by-code (interpreted, see note)**
+
+- The request asked for requester hostname, OS and source IP on the by-code read. The only by-code read that names a requester
+  is the method A enrollment preview, `GET /enrollments/by-code/{userCode}` (the machine that asks to enroll). Access requests
+  have no by-code route, and this pass does not add one. **Note for the main agent:** if the by-code read meant an access
+  request, that route does not exist yet and needs an approval.
+- Stored at creation of a method A enrollment (`POST /enrollments` without a token): `hostname` and `os` from the body (both
+  optional; hostname a DNS name of at most 253 characters, os 1 to 64 printable ASCII characters, otherwise 422 `requester`),
+  and `ip` as the server observed it (`clientIP`: X-Forwarded-For only from a trusted proxy).
+- Shown on `GET /enrollments/by-code/{userCode}`: `requester: {hostname, os, ip}`, each string or null. Hostname and OS are
+  self-reported and not verified; `ip` is the observed address.
+
+**Account removal queue (T-B2 item 4, already durable)**
+
+- Nothing dropped on offline. The queue is `machine_account_removals` (Connect DB, migrations 00008 and 00012), with the feed item and
+  the snapshot. A removal posted while the machine is offline is stored with `status: "queued"` (`POST` returns 202 with
+  `online: false`), relayed on the next Welcome, and expires 24 h after `issuedAt`. `GET /machines/{id}/account-removals/{removalId}`
+  reports `queued`, and `expired` past the window. Tests: `TestAccountRemovalStatusIsQueued`, e2e "account removal" checks.
+- Therefore no new migration was added for this item.
+
+**Cut latency (`disable_ssh`)**
+
+- Server side, three changes:
+  1. The feed stream of connect-api wakes on each commit made through `store.InTx` (`Store.Changed`), instead of after its 500 ms
+     poll. The poll stays as the fallback for writes outside a transaction.
+  2. The relay ends the affected data streams itself when a reduction lands, before the daemon's cut: `disable_ssh` (SSH pipes of
+     the machine), `remove_service` (FORWARD pipes and HTTP routes of that service), `unpublish_route` (HTTP route pipes of that
+     service), `disable_admins` (pipes on the admin pseudo-grant). Reason `reduced`.
+  3. A pipe whose target closes or resets ends in both directions at once (FIN to the requester, then close). Before, the relay
+     waited for the requester to close its side, which kept the session open until the requester's proxy exited.
+- Not cut by the relay, on purpose: `remove_grantee_account` (pipes do not record the SSH account; the daemon cuts that account),
+  `disable_portal_cert` (SSH tunnel and own keys keep working, per I2), `disable_shared_server` (accounts only).
+- Remaining client side, for the CLI and daemon worker: (a) the daemon's own cut after it reads `Reduction` (its work); (b) the
+  `hsulab ssh` proxy must exit when its stream returns EOF or a reset, without waiting for stdin; (c) ssh exits after the proxy
+  closes. Target: under 2 s from the reduction being accepted. The server share is now about the feed wake (ms) plus the relay's
+  immediate cut.
+- Tests: the e2e "disable_ssh reduction cuts the open session within 2 s" check (run-level, see E2E report below).
+
+**Portal certificate not offered (`ssh cert --ensure`)**
+
+- `POST /ssh/certificates` answers **409** `portal_cert_not_offered` when Portal-certificate login is off on the machine (the
+  signed policy, or a reduction, turned it off). The earlier 422 `portal_cert_disabled` is gone.
+- That answer comes before the signing rate limit (20 per user per hour). Only a successful signing consumes it. A client that
+  asks on every ssh call therefore never sees 429 for this case.
+- The CLI must treat 409 `portal_cert_not_offered` as "not offered" and stay quiet. This is a contract change for the CLI worker.
+- Authorization still comes first: a caller without SSH on the machine gets 403 `ssh_not_granted` as before.
+
+**Contract changes for consumers (all additive or renamed as stated above)**
+
+- `POST /enrollments` (method A body): `hostname`, `os` (optional).
+- `GET /enrollments/by-code/{userCode}`: `requester`.
+- `AccessRequest`: `requesterDevice` (shape above), `grantEndsAt`.
+- `POST /ssh/certificates`: 409 `portal_cert_not_offered`, documented in `api/openapi.yaml`.
+- Relay control protocol: `Goodbye.retry_after_ms` (uint32, field 2). Set for `not_ready` and `shutdown` (1000 ms); zero otherwise.
+  New reason `not_ready`. New stream end reason `reduced` (internal, in logs only).
+
+**Tests**
+
+- `internal/api/requester_test.go`: `TestRequesterDeviceIsBoundAndVerified` (read model with label, notify payload, mismatch refused,
+  `grantEndsAt`), `TestByCodeShowsRequesterAndCertNotOfferedIsFree` (by-code requester; 25 calls answer 409, none 429).
+- `internal/relay/welcome_gate_test.go`: Welcome is the first frame; goodbye before Welcome is written with the hint.
+- `go mod tidy` is clean: `gopkg.in/yaml.v3` is a direct requirement (used by `openapi_test.go`); nothing to change.

@@ -72,8 +72,10 @@ DELETE FROM join_tokens WHERE expires_at < @cutoff;
 
 -- name: InsertMachineEnrollmentMethodA :one
 -- Method A (device code on the machine): no user yet, poll secret hash and Noise key stored.
-INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at, method, poll_hash, noise_key)
-VALUES (@id, NULL, @code_hash, @public_key, @name, @kind, @expires_at, 'A', @poll_hash, @noise_key)
+INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at, method, poll_hash, noise_key,
+    requester_hostname, requester_os, requester_ip)
+VALUES (@id, NULL, @code_hash, @public_key, @name, @kind, @expires_at, 'A', @poll_hash, @noise_key,
+    sqlc.narg('requester_hostname'), sqlc.narg('requester_os'), sqlc.narg('requester_ip'))
 RETURNING *;
 
 -- name: StoreEnrollmentApproval :execrows

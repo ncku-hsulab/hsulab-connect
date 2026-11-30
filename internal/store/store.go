@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,32 @@ const StatementTimeout = "5000"
 // Store is the connection pool plus the typed query set.
 type Store struct {
 	pool *pgxpool.Pool
+
+	// wakeMu guards wake. wake is closed after each committed transaction made through InTx, so
+	// that the feed stream of this process wakes at once instead of waiting for its poll.
+	wakeMu sync.Mutex
+	wake   chan struct{}
+}
+
+// Changed returns a channel that is closed when the next transaction of this process commits. A
+// reader takes the channel before it reads, then waits on it, so no commit is missed.
+func (s *Store) Changed() <-chan struct{} {
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	if s.wake == nil {
+		s.wake = make(chan struct{})
+	}
+	return s.wake
+}
+
+// signalCommit wakes everyone waiting on Changed.
+func (s *Store) signalCommit() {
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	if s.wake != nil {
+		close(s.wake)
+		s.wake = nil
+	}
 }
 
 // Open connects to the database. maxConns must be between 1 and MaxPoolConns.
@@ -72,7 +99,11 @@ func (s *Store) InTx(ctx context.Context, fn func(q *db.Queries) error) error {
 	if err := fn(db.New(tx)); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.signalCommit()
+	return nil
 }
 
 // Migrate applies all pending goose migrations from dir (db/migrations in this repository).

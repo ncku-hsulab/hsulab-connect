@@ -415,8 +415,10 @@ if [ "$enroll_a_ok" = 1 ]; then
   C cp "$out/ctx/e2e.test" laptop-c:/tmp/e2e.test >/dev/null 2>&1
   OWNER_C_KEYID=$(connc sh -c 'cd /tmp && E2E_DEVICE_KEYID=1 ./e2e.test -test.run TestE2EDeviceKeyID -test.v' 2>/dev/null | sed -n 's/^E2E_DEVICE_KEYID_VALUE=//p' | head -n 1)
   check "owner-c's device key ID is known to the harness" bash -c "[ -n '$OWNER_C_KEYID' ]"
-  check "owner-b sees owner-c's request with owner-c's device label" \
-    alice sh -c "hsulab machine requests list -o json | jq -e --arg r '$REQ_ID' '.[] | select(.id==\$r and .device==\"laptop-c\" and .status==\"PENDING\")'"
+  # The approver's view of the request, read from the API as owner-b: the device label and words of the
+  # requesterDevice, and the key ID the grant must bind (PROTOCOL.md 12.1a, BE-1). The CLI column follows later.
+  check "owner-b sees owner-c's request with owner-c's device label and words (API read)" \
+    alice sh -c "t=\$(hsulab api -X POST -f resource=https://connect.hsulab.net /api/v1/me/connect-token | jq -r .access_token) && curl -fsS -H \"Authorization: Bearer \$t\" 'http://connect-api:8080/api/v1/requests?role=incoming' | jq -e --arg r '$REQ_ID' --arg k '$OWNER_C_KEYID' '.items[] | select(.id==\$r and .status==\"PENDING\" and .requesterDevice.keyId==\$k and (.requesterDevice.label|length>0) and (.requesterDevice.words|split(\" \")|length==6))'"
   check "owner-b approves owner-c's request: machine requests approve (signed policy adds the grant)" \
     alice hsulab machine requests approve "$REQ_ID" --yes
   ownerc_root_b_ok() { connc_ssh root@machine-b.ssh.hsulab.internal hostname 2>/dev/null | grep -qx machine-b; }
