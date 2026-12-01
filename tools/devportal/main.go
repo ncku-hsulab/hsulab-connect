@@ -112,6 +112,7 @@ func main() {
 	mux.HandleFunc("POST /api/v1/connect-bridge/machine-events", s.sink("machine-events"))
 	mux.HandleFunc("POST /api/v1/me/connect-token", s.connectToken)
 	mux.HandleFunc("GET /api/v1/me", s.me)
+	mux.HandleFunc("GET /api/v1/me/passkeys", s.passkeys)
 	mux.HandleFunc("GET /api/v1/cli/config", s.cliConfig)
 	mux.HandleFunc("GET /.well-known/openid-configuration", s.openIDConfig)
 	mux.HandleFunc("POST /oauth/device/code", s.deviceCode)
@@ -499,6 +500,27 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "admin": u.Admin, "roles": []string{}})
+}
+
+// passkeys answers GET /api/v1/me/passkeys in the shape of the Portal's Passkey list (apps/api, passkey-routes.ts):
+// an array of passkeys of the signed-in user. Only owner-a has one (HasPasskey); the others get an empty list.
+// The values are fixed dev material, not a real WebAuthn credential.
+func (s *server) passkeys(w http.ResponseWriter, r *http.Request) {
+	u, ok := bearerUser(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	out := []map[string]any{}
+	if u.HasPasskey {
+		// Dev fixtures, not credentials: nothing signs with these values.
+		out = append(out, map[string]any{ //nolint:gosec // G101: fixed dev fixture, not a secret
+			"id": "0a500000-0000-4000-8000-00000000000a", "nickname": "dev passkey", "provider": nil,
+			"deviceType": "multiDevice", "backedUp": true, "createdAt": "2026-01-01T00:00:00Z", "lastUsedAt": nil,
+			"credentialId": "ZGV2LXBhc3NrZXktb3duZXItYQ", "publicKey": "ZGV2LXBhc3NrZXktcHVibGljLWtleS1vd25lci1h",
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // --- DEV ONLY control endpoints used by scripts/e2e ---

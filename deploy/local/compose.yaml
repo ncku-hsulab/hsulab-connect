@@ -4,7 +4,9 @@
 # Names: portal.hsulab.net is the devportal (the Portal stand-in), connect-api and connect-relay
 # are the real binaries, relay.hsulab.test is the relay's public name. Certificates come from the
 # local CA in out/pki. Machine and laptop containers trust that CA.
-name: hsulab-e2e
+# The project name is per run (E2E_PROJECT). Image tags use it too: Docker tags are global, so a copy of this
+# harness that builds the same tag would silently replace the CA and binaries another run uses.
+name: ${E2E_PROJECT:-hsulab-e2e}
 
 x-connect-env: &connect-env
   env_file: [./out/secrets.env]
@@ -53,7 +55,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/local/images/devportal.Dockerfile
-    image: hsulab-devportal:e2e-local
+    image: ${E2E_PROJECT:-hsulab-e2e}-devportal:local
     environment:
       DEVPORTAL_LISTEN: ":443"
       DEVPORTAL_STATE_DIR: /state
@@ -66,6 +68,8 @@ services:
     networks:
       e2e:
         aliases: [portal.hsulab.net]
+      collide:
+        aliases: [portal.hsulab.net]
 
   # connect-api runs the real `hsulab-connect api` role. Its migrations run on start.
   connect-api:
@@ -73,7 +77,7 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: hsulab-connect:e2e-local
+    image: ${E2E_PROJECT:-hsulab-e2e}-connect:local
     command: ["api"]
     depends_on:
       postgres: {condition: service_healthy}
@@ -81,10 +85,12 @@ services:
     networks:
       e2e:
         aliases: [connect.hsulab.test]
+      collide:
+        aliases: [connect.hsulab.test]
 
   # connect-relay runs the real `hsulab-connect relay` role.
   connect-relay:
-    image: hsulab-connect:e2e-local
+    image: ${E2E_PROJECT:-hsulab-e2e}-connect:local
     pull_policy: never
     command: ["relay"]
     environment:
@@ -109,10 +115,12 @@ services:
     networks:
       e2e:
         aliases: [relay.hsulab.test, relay.hsulab.net]
+      collide:
+        aliases: [relay.hsulab.test, relay.hsulab.net]
 
   # The node image is built by the e2e script (images/node.Dockerfile), so compose only runs it.
   machine-a:
-    image: hsulab-e2e-node:local
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
     pull_policy: never
     hostname: machine-a
     environment: {ROLE: machine}
@@ -122,7 +130,7 @@ services:
     networks: [e2e]
 
   machine-b:
-    image: hsulab-e2e-node:local
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
     pull_policy: never
     hostname: machine-b
     environment: {ROLE: machine}
@@ -133,7 +141,7 @@ services:
 
   # machine-c is enrolled as a LAB machine by an administrator (the LAB check in e2e.sh).
   machine-c:
-    image: hsulab-e2e-node:local
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
     pull_policy: never
     hostname: machine-c
     environment: {ROLE: machine}
@@ -143,7 +151,7 @@ services:
     networks: [e2e]
 
   laptop:
-    image: hsulab-e2e-node:local
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
     pull_policy: never
     hostname: laptop
     environment: {ROLE: laptop}
@@ -155,7 +163,7 @@ services:
   # A second laptop without a daemon: owner-c's CLI runs here, so its tunnels take the direct path
   # (the relay by its production name, relay.hsulab.net) and do not reuse alice's daemon.
   laptop-c:
-    image: hsulab-e2e-node:local
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
     pull_policy: never
     hostname: laptop-c
     environment: {ROLE: laptop}
@@ -164,8 +172,49 @@ services:
     depends_on: [devportal, connect-relay]
     networks: [e2e]
 
+  # Guided `machine add` (no flags) on Linux, as non-root users (images/node.Dockerfile). DISPLAY makes a browser
+  # count as available, so the guided menu offers "this computer". guided-op: operator, passwordless sudo.
+  # guided-collide: hostname machine-a, so the default name is taken by owner-b's machine. guided-pw: pwuser, whose
+  # sudo asks for a password, so Ctrl-C can be sent at that prompt.
+  guided-op:
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
+    pull_policy: never
+    hostname: guided-op
+    environment: {ROLE: machine, DISPLAY: ":99"}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
+  guided-collide:
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
+    pull_policy: never
+    hostname: machine-a
+    environment: {ROLE: machine, DISPLAY: ":99"}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    # Docker registers a container's hostname as a DNS name on every network it joins. guided-collide is
+    # named machine-a, so it lives on its own network: on e2e, `ssh root@machine-a` would round-robin
+    # between two machines (install, identity and genesis landing on different hosts).
+    networks: [collide]
+
+  guided-pw:
+    image: ${E2E_PROJECT:-hsulab-e2e}-node:local
+    pull_policy: never
+    hostname: guided-pw
+    environment: {ROLE: machine, DISPLAY: ":99"}
+    volumes: [./out/ssh:/e2e/ssh:ro]
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    depends_on: [devportal, connect-relay]
+    networks: [e2e]
+
+# Both networks are internal: containers have no route out of Docker. A missing alias then fails closed
+# (name does not resolve or cannot connect) instead of reaching production. Images are built before `up`,
+# so nothing at runtime needs the Internet.
 networks:
-  e2e: {}
+  e2e: {internal: true}
+  collide: {internal: true}
 
 volumes:
   devportal-state: {}

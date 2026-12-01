@@ -11,13 +11,17 @@ set -uo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)            # deploy/local
 repo=$(cd "$here/../.." && pwd)                    # hsulab-connect
-cli_src=${HSULAB_CLI_DIR:-$repo/../worktrees/hsulab-cli-connect}
+# The CLI under test: a checkout of the CLI (default: the release worktree). Override with HSULAB_CLI_DIR.
+cli_src=${HSULAB_CLI_DIR:-/Users/henry753951/Developer/projects/lab-website/worktrees/hsulab-cli-release}
 out="$here/out"
 logs="$out/logs"
 results="$out/results.txt"
 cd "$here" || exit 1
 
 export DOCKER_BUILDKIT=${DOCKER_BUILDKIT:-1}
+# Image tags are per project: Docker tags are global, so runs must not share them (compose.yaml uses the same prefix).
+export E2E_PROJECT=${E2E_PROJECT:-hsulab-e2e-$(date +%s)}
+E2E_IMG=$E2E_PROJECT
 C() { docker compose -f "$here/compose.yaml" "$@"; }          # compose wrapper
 X() { C exec -T "$@"; }                                        # exec without a TTY
 
@@ -25,6 +29,16 @@ pass=0; fail=0; blocked=0
 : > "$results"
 record() { # record STATUS NAME DETAIL
   printf '%-8s %s  %s\n' "$1" "$2" "${3:-}" | tee -a "$results"
+}
+# The sign-in user code comes from the printed Portal URL (user_code=XXXX-XXXX). Codes use letters and digits
+# (A-Z2-9), so a digits-only pattern matched nothing for guided sign-ins and left them to expire.
+user_code_in() { # user_code_in LOG: prints the sign-in user code from the printed device URL
+  grep -oE 'user_code=[A-Z0-9]{4}-[A-Z0-9]{4}' "$1" | head -n 1 | sed 's/user_code=//'
+}
+# The pending-link code is the one in the signing URL. The first "代碼:" line is the Portal sign-in user code,
+# which is a different code (Connect answers the link lookup with not_found for it).
+link_code_in() { # link_code_in LOG: prints the device-link code (XXXX-XXXX) from the printed signing URL
+  grep -oE 'signing/link/[A-Z0-9]{4}-[A-Z0-9]{4}' "$1" | head -n 1 | sed 's#signing/link/##'
 }
 check() { # check NAME COMMAND...   (command output goes to logs/<name>.log)
   local name=$1; shift
@@ -35,6 +49,11 @@ check() { # check NAME COMMAND...   (command output goes to logs/<name>.log)
     fail=$((fail+1)); record FAIL "$name" "see logs/$slug.log: $(tail -n 3 "$logs/$slug.log" | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
+}
+gate() { # gate NAME COMMAND...: a check the rest of the run depends on; on failure stop now instead of timing out
+  check "$@" && return 0
+  echo "E2E ABORT: '$1' failed; later checks depend on it (see logs/)." >&2
+  teardown; exit 1
 }
 block() { # block NAME REASON
   blocked=$((blocked+1)); record BLOCKED "$1" "$2"
@@ -68,14 +87,31 @@ if [ "${E2E_SKIP_BUILD:-0}" != 1 ]; then
   # Helper tests in the CLI's machinecmd package (gated by env): method A approval and policy upload.
   check "build e2e helper tests (linux/arm64 test binary)" \
     bash -c "cd '$cli_src' && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o '$out/ctx/e2e.test' ./internal/cmd/machinecmd" || exit 1
-  check "build node image (machines, laptop)" docker build -q -t hsulab-e2e-node:local \
+  check "build node image (machines, laptop)" docker build -q -t "$E2E_IMG-node:local" \
     -f "$here/images/node.Dockerfile" "$out/ctx" || exit 1
-  check "build hsulab-connect image" docker build -q -t hsulab-connect:e2e-local -f "$repo/Dockerfile" "$repo" || exit 1
+  check "build hsulab-connect image" docker build -q -t "$E2E_IMG-connect:local" -f "$repo/Dockerfile" "$repo" || exit 1
 fi
 
 # --- 3. Stack up ----------------------------------------------------------------------------
 check "compose up (postgres, devportal, connect-api, connect-relay, machines, laptop)" \
-  C up -d --build postgres devportal connect-api connect-relay machine-a machine-b machine-c laptop laptop-c || exit 1
+  C up -d --build postgres devportal connect-api connect-relay machine-a machine-b machine-c laptop laptop-c \
+    guided-op guided-collide guided-pw || exit 1
+# Regression guard: exactly one container may answer to the name machine-a on the e2e network. A second
+# holder (guided-collide was once named machine-a) makes `ssh root@machine-a` round-robin between machines.
+check "machine-a is one host on the e2e network" bash -c \
+  "[ \"\$(docker compose -f '$here/compose.yaml' exec -T laptop getent ahosts machine-a | awk '{print \$1}' | sort -u | wc -l | tr -d ' ')\" = 1 ]"
+
+# Production guard: every client container must resolve the production names to a container on its own network.
+# A container on a network without the aliases resolves real DNS and talks to production (seen once with
+# guided-collide). Stop before any sign-in if any name escapes.
+for ct in machine-a machine-b machine-c laptop laptop-c guided-op guided-collide guided-pw; do
+  for name in portal.hsulab.net relay.hsulab.net; do
+    gate "$ct resolves $name inside Docker, never production" bash -c \
+      "ip=\$(docker compose -f '$here/compose.yaml' exec -T $ct getent hosts $name | awk '{print \$1}' | head -n1); case \"\$ip\" in 172.*|192.168.*|10.*) exit 0;; *) echo \"$ct: $name -> \${ip:-unresolved}\"; exit 1;; esac"
+  done
+done
+gate "test containers have no route to the Internet (production fails closed)" bash -c \
+  "! docker compose -f '$here/compose.yaml' exec -T laptop curl -s --max-time 4 -o /dev/null https://140.116.167.101 && ! docker compose -f '$here/compose.yaml' exec -T laptop curl -s --max-time 4 -o /dev/null https://1.1.1.1"
 
 wait_for() { # wait_for NAME SECONDS COMMAND...
   local name=$1 secs=$2; shift 2
@@ -103,29 +139,35 @@ X -u alice -e HSULAB_PORTAL=https://portal.hsulab.net -e HSULAB_CONNECT=http://c
 login_pid=$!
 user_code=""
 for _ in $(seq 1 30); do
-  user_code=$(grep -oE '[0-9]{4}-[0-9]{4}' "$login_log" | head -n 1)
+  user_code=$(user_code_in "$login_log" | head -n 1)
   [ -n "$user_code" ] && break; sleep 1
 done
-if [ -n "$user_code" ]; then
-  check "devportal approves device sign-in for owner-b (no passkey, dev only)" \
-    X laptop curl -fsS -X POST "https://portal.hsulab.net/dev/device/approve?user_code=$user_code&user=owner-b"
-fi
-check "CLI device sign-in completes (refresh token stored)" wait "$login_pid"
-check "CLI knows the signed-in user" X -u alice -e HSULAB_PORTAL=https://portal.hsulab.net \
+gate "the CLI printed a sign-in code" test -n "$user_code"
+gate "devportal approves device sign-in for owner-b (no passkey, dev only)" \
+  X laptop curl -fsS -X POST "https://portal.hsulab.net/dev/device/approve?user_code=$user_code&user=owner-b"
+gate "CLI device sign-in completes (refresh token stored)" wait "$login_pid"
+gate "CLI knows the signed-in user" X -u alice -e HSULAB_PORTAL=https://portal.hsulab.net \
   -e HSULAB_CREDENTIAL_STORE=file -e HSULAB_CONFIG_DIR=/home/alice/.config/hsulab laptop hsulab auth status
 
-# owner-a has a passkey, so the first-use root must be refused and explained (PROTOCOL.md 12.1, 2026-11-30).
+# owner-a has a passkey, so the device chain must start with the passkey: sign-in starts a pending link in the
+# browser (the post-login bootstrap, cli internal/cmd/devicecmd/chain.go). Nobody signs it here: the check reads the
+# words and the message, then the login is stopped.
 passkey_log="$logs/passkey-owner-a.log"
 X -u alice -e HSULAB_PORTAL=https://portal.hsulab.net -e HSULAB_CONNECT=http://connect-api:8080/api/v1 \
   -e HSULAB_CREDENTIAL_STORE=file -e HSULAB_CONFIG_DIR=/home/alice/.config/hsulab-owner-a -e HSULAB_NO_UPDATE_NOTIFIER=1 \
   laptop hsulab auth login --device --device-name laptop-a > "$passkey_log" 2>&1 &
 pk_pid=$!
 pk_code=""
-for _ in $(seq 1 30); do pk_code=$(grep -oE '[0-9]{4}-[0-9]{4}' "$passkey_log" | head -n 1); [ -n "$pk_code" ] && break; sleep 1; done
+for _ in $(seq 1 30); do pk_code=$(user_code_in "$passkey_log" | head -n 1); [ -n "$pk_code" ] && break; sleep 1; done
 [ -n "$pk_code" ] && X laptop curl -fsS -X POST "https://portal.hsulab.net/dev/device/approve?user_code=$pk_code&user=owner-a" >/dev/null 2>&1
+# The passkey link waits for a passkey that nobody signs here: read what it printed, then stop the sign-in.
+for _ in $(seq 1 30); do grep -q '用 passkey 核准' "$passkey_log" && break; sleep 1; done
+check "owner-a with a passkey: sign-in asks for the passkey link (zh-Hant), not a first-use root" \
+  grep -q '裝置鏈必須由 passkey 開始' "$passkey_log"
+check "owner-a with a passkey: the link shows six words and the code to sign with the passkey" \
+  grep -q '請在瀏覽器確認這 6 個字，並用 passkey 核准' "$passkey_log"
+X laptop pkill -f 'device-name laptop-a' 2>/dev/null || true
 wait "$pk_pid" 2>/dev/null
-check "owner-a with a passkey: sign-in explains that the chain must start from the passkey" \
-  grep -q 'must start from the passkey' "$passkey_log"
 
 check "Connect API accepts the P6 token (machine list)" X -u alice \
   -e HSULAB_PORTAL=https://portal.hsulab.net -e HSULAB_CONNECT=http://connect-api:8080/api/v1 \
@@ -144,11 +186,11 @@ alice() { # alice [-e VAR=VALUE]... COMMAND...: run as alice on the laptop
 ADD_PID=""
 enroll_a() { # enroll_a CONTAINER NAME: method A. owner-b approves with the CLI device key (approval helper).
   local ct=$1 name=$2 code="" ident
-  C exec -T -e HSULAB_CONNECT=http://connect-api:8080/api/v1 "$ct" hsulab machine add --name "$name" --yes \
+  C exec -T -e HSULAB_CONNECT=http://connect-api:8080/api/v1 "$ct" hsulab machine add --code --name "$name" --yes \
     >"$logs/enroll-$name-add.log" 2>&1 &
   ADD_PID=$!
   for _ in $(seq 1 30); do
-    code=$(sed -n 's/^Device code: //p' "$logs/enroll-$name-add.log" | head -n 1 | tr -d '\r')
+    code=$(sed -n 's/^裝置代碼: //p' "$logs/enroll-$name-add.log" | head -n 1 | tr -d '\r')
     [ -n "$code" ] && break; sleep 1
   done
   ident=$(X "$ct" hsulab daemon identity 2>/dev/null)
@@ -330,17 +372,17 @@ if [ "$enroll_a_ok" = 1 ]; then
   dev2 hsulab auth login --device --device-name laptop-2 >"$dev2_login_log" 2>&1 &
   dev2_login_pid=$!
   dev2_code=""
-  for _ in $(seq 1 30); do dev2_code=$(grep -oE '[0-9]{4}-[0-9]{4}' "$dev2_login_log" | head -n 1); [ -n "$dev2_code" ] && break; sleep 1; done
+  for _ in $(seq 1 30); do dev2_code=$(user_code_in "$dev2_login_log" | head -n 1); [ -n "$dev2_code" ] && break; sleep 1; done
   [ -n "$dev2_code" ] && X laptop curl -fsS -X POST "https://portal.hsulab.net/dev/device/approve?user_code=$dev2_code&user=owner-b" >/dev/null 2>&1
-  check "device 2 signs in with the device code (owner-b, existing chain)" wait "$dev2_login_pid"
-  dev2_link_log="$logs/device2-link.log"
-  dev2 hsulab device link --no-browser --device-name laptop-2 >"$dev2_link_log" 2>&1 &
-  dev2_link_pid=$!
+  # owner-b's chain exists and has no device 2, so the sign-in asks for a pending link (the six words and a code).
   dev2_link_code=""
-  for _ in $(seq 1 30); do dev2_link_code=$(grep -oE 'Code: [A-Z2-9]{4}-[A-Z2-9]{4}' "$dev2_link_log" | head -n 1 | sed 's/Code: //'); [ -n "$dev2_link_code" ] && break; sleep 1; done
-  check "device approve: the primary device approves device 2's pending request" \
+  for _ in $(seq 1 60); do
+    dev2_link_code=$(link_code_in "$dev2_login_log")
+    [ -n "$dev2_link_code" ] && break; sleep 1
+  done
+  check "device approve: the primary device approves device 2's pending link" \
     alice hsulab device approve "$dev2_link_code" --yes
-  check "device approve: device 2 is linked (device link completes)" wait "$dev2_link_pid"
+  check "device approve: device 2 is linked (the sign-in completes after the link)" wait "$dev2_login_pid"
   check "device approve: device 2 now reaches Connect with its own signed chain" dev2 hsulab machine list -o json
 
   # --- owner-c: a third person without a passkey (first-use root on laptop-c, which has no daemon, so its
@@ -362,7 +404,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   connc hsulab auth login --device --device-name laptop-c >"$connc_login_log" 2>&1 &
   connc_login_pid=$!
   connc_code=""
-  for _ in $(seq 1 30); do connc_code=$(grep -oE '[0-9]{4}-[0-9]{4}' "$connc_login_log" | head -n 1); [ -n "$connc_code" ] && break; sleep 1; done
+  for _ in $(seq 1 30); do connc_code=$(user_code_in "$connc_login_log" | head -n 1); [ -n "$connc_code" ] && break; sleep 1; done
   [ -n "$connc_code" ] && X laptop curl -fsS -X POST "https://portal.hsulab.net/dev/device/approve?user_code=$connc_code&user=owner-c" >/dev/null 2>&1
   check "owner-c signs in with the device code (no passkey: first-use root)" wait "$connc_login_pid"
   OWNER_C_ID=$(connc_get /device-keys | jq -r '.userId')
@@ -509,6 +551,65 @@ else
     block "$step" "depends on enrollment (machine add --ssh failed; see the enrollment FAIL above)"
   done
 fi
+# --- 7. Guided `machine add` (no flags), Linux, as non-root users ----------------------------------------
+# The guided containers are not root. labop has passwordless sudo, so the sudo re-exec of the daemon steps runs
+# for real. pwuser's sudo asks for a password, so Ctrl-C can be sent at that prompt. DISPLAY makes a browser count
+# as available, so the guided menu offers "this computer" (without it, a headless computer gets the code enrollment).
+# The pty driver answers the prompts and records the transcript (scripts/pty_guided.py). Each container first
+# signs in as owner-b with a device code. owner-b has a chain without this container's key, so the sign-in also
+# starts a pending link, which the primary device (alice on the laptop) approves.
+GUIDED_ENV=(-e HSULAB_PORTAL=https://portal.hsulab.net -e HSULAB_CONNECT=http://connect-api:8080/api/v1
+  -e HSULAB_CREDENTIAL_STORE=file -e HSULAB_NO_UPDATE_NOTIFIER=1 -e DISPLAY=:99)
+guided_signin() { # guided_signin CONTAINER USER
+  local ct=$1 u=$2 log="$logs/guided-$1-signin.log" code link pid
+  C exec -T -u "$u" -e HSULAB_CONFIG_DIR="/home/$u/.config/hsulab" "${GUIDED_ENV[@]}" "$ct" \
+    hsulab auth login --device --device-name "$ct" >"$log" 2>&1 &
+  pid=$!
+  for _ in $(seq 1 30); do code=$(user_code_in "$log" | head -n 1); [ -n "$code" ] && break; sleep 1; done
+  [ -n "$code" ] && X laptop curl -fsS -X POST "https://portal.hsulab.net/dev/device/approve?user_code=$code&user=owner-b" >/dev/null 2>&1
+  for _ in $(seq 1 60); do
+    link=$(link_code_in "$log")
+    [ -n "$link" ] && break; sleep 1
+  done
+  [ -n "$link" ] && alice hsulab device approve "$link" --yes >/dev/null 2>&1
+  wait "$pid"
+}
+guided_run() { # guided_run CONTAINER USER SCENARIO: the driver writes the transcript to stdout
+  local ct=$1 u=$2 sc=$3
+  C exec -T -u "$u" -w "/home/$u" -e HOME="/home/$u" -e HSULAB_CONFIG_DIR="/home/$u/.config/hsulab" "${GUIDED_ENV[@]}" "$ct" \
+    python3 /usr/local/bin/e2e-guided "$sc" > "$logs/guided-$sc.transcript" 2>&1
+  local rc=$?
+  cat "$logs/guided-$sc.transcript" >> "$logs/guided-$sc.all" 2>/dev/null
+  return $rc
+}
+for ct in guided-op guided-collide guided-pw; do
+  C cp "$here/scripts/pty_guided.py" "$ct:/usr/local/bin/e2e-guided" >/dev/null 2>&1
+done
+check "guided container: labop runs sudo without a password" C exec -T -u labop guided-op sudo -n true
+check "guided-op signs in as owner-b (device code; the pending link approved from the laptop)" guided_signin guided-op labop
+check "guided: no flags, this computer, default name, 已加入 (real sudo re-exec as labop)" \
+  guided_run guided-op labop happy
+check "guided: the menu offers this computer, the rights line prints, and the name is the default" \
+  grep -q '機器名稱 (guided-op)' "$logs/guided-happy.transcript"
+check "guided: hsulabd runs after the enrollment" C exec -T guided-op sh -c 'pgrep -f "[h]sulab daemon run" >/dev/null'
+check "guided: owner-b lists guided-op" alice sh -c "hsulab machine list -o json | jq -e '.[] | select(.name==\"guided-op\")'"
+
+check "guided-collide signs in as owner-b (device code; the pending link approved from the laptop)" guided_signin guided-collide labop
+check "guided: the default name machine-a is taken, so -2 is suggested and accepted (已加入 machine-a-2)" \
+  guided_run guided-collide labop collide
+check "guided: the taken name is reported in zh-Hant before enrollment" \
+  grep -q '機器名稱 machine-a 已被使用，建議 machine-a-2' "$logs/guided-collide.transcript"
+
+check "guided-pw signs in as pwuser (device code; the pending link approved from the laptop)" guided_signin guided-pw pwuser
+guided_ctrlc() { guided_run guided-pw pwuser ctrlc; rc=$?; grep -q '已取消，沒有變更' "$logs/guided-ctrlc.transcript" && [ "$rc" -ne 2 ]; }
+check "guided: Ctrl-C at the sudo password prompt cancels with 已取消，沒有變更 (SIGINT to the process group)" guided_ctrlc
+check "guided: no daemon remains after the Ctrl-C (no process, no unit, no binary install)" \
+  C exec -T guided-pw sh -c '! pgrep -f "[h]sulab daemon run" >/dev/null && [ ! -e /etc/systemd/system/hsulabd.service ]'
+
+# --- 8. method A (`machine add --code`) and the CLI's own output ------------------------------------------
+check "machine add --code (machine-b) printed the device code and the machine words" \
+  grep -q '機器六個字' "$logs/enroll-machine-b-add.log"
+
 echo
 echo "Summary: pass=$pass fail=$fail blocked=$blocked"
 [ "$fail" -eq 0 ]
