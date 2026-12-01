@@ -239,4 +239,4 @@ WHERE id = @id AND addresses IS DISTINCT FROM @addresses;
 
 -- name: ListMachinePolicyVersions :many
 -- Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
-SELECT id, policy_version FROM machines WHERE policy_version > 0 ORDER BY id;
+SELECT id, policy_version, owner_user_id FROM machines WHERE policy_version > 0 ORDER BY id;

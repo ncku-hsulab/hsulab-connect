@@ -89,7 +89,9 @@ if [ "${E2E_SKIP_BUILD:-0}" != 1 ]; then
     bash -c "cd '$cli_src' && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o '$out/ctx/e2e.test' ./internal/cmd/machinecmd" || exit 1
   check "build node image (machines, laptop)" docker build -q -t "$E2E_IMG-node:local" \
     -f "$here/images/node.Dockerfile" "$out/ctx" || exit 1
-  check "build hsulab-connect image" docker build -q -t "$E2E_IMG-connect:local" -f "$repo/Dockerfile" "$repo" || exit 1
+  # The protocol module is a temporary local replace (go.mod), so its sibling checkout is a named build context.
+  protocol_src=$(cd "$repo/../hsulab-connect-protocol" && pwd) || exit 1
+  check "build hsulab-connect image" docker build -q -t "$E2E_IMG-connect:local" --build-context "protocol=$protocol_src" -f "$repo/Dockerfile" "$repo" || exit 1
 fi
 
 # --- 3. Stack up ----------------------------------------------------------------------------

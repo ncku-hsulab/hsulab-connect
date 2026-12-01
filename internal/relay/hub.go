@@ -33,8 +33,27 @@ const retryAfterMS = 1000
 // writeTimeout bounds one control frame write. A peer that stops reading is closed.
 const writeTimeout = 10 * time.Second
 
-// errStreamLimit is returned when a target machine already has MaxStreamsPerMachine streams.
-var errStreamLimit = errors.New("relay: stream limit reached for machine")
+// Budget errors name the first protective budget a stream would exceed (PROTOCOL.md 8.8, F). Each maps to its own
+// refusal code, so the metrics show which budget was hit.
+var (
+	errStreamLimit       = errors.New("relay: stream limit reached for machine")
+	errUserStreamLimit   = errors.New("relay: stream limit reached for user on machine")
+	errDeviceStreamLimit = errors.New("relay: stream limit reached for device on machine")
+	errPublicStreamLimit = errors.New("relay: public route stream limit reached for machine")
+)
+
+// refusalOfBudget returns the refusal code of a budget error.
+func refusalOfBudget(err error) string {
+	switch {
+	case errors.Is(err, errUserStreamLimit):
+		return refuseUserStreamLimit
+	case errors.Is(err, errDeviceStreamLimit):
+		return refuseDeviceStreamLimit
+	case errors.Is(err, errPublicStreamLimit):
+		return refusePublicStreamLimit
+	}
+	return refuseStreamLimit
+}
 
 // clientKind separates daemons (machine key) from CLIs (device key).
 type clientKind int
@@ -182,6 +201,8 @@ type hub struct {
 	carriers         map[*carrier]struct{}
 	pipes            map[*pipe]struct{}
 	streamsByMachine map[string]int
+	// budgets counts the streams of each protective budget (budgetsOf names them).
+	budgets map[string]int
 }
 
 func newHub(r *Relay) *hub {
@@ -191,6 +212,7 @@ func newHub(r *Relay) *hub {
 		carriers:         make(map[*carrier]struct{}),
 		pipes:            make(map[*pipe]struct{}),
 		streamsByMachine: make(map[string]int),
+		budgets:          make(map[string]int),
 	}
 }
 
@@ -366,17 +388,51 @@ func (h *hub) machineLocked(id string) *machineSession {
 	return ms
 }
 
-// reservePipe counts a data stream toward its target machine and enforces the ceiling.
+// budget is one protective budget of a target: its key and its ceiling.
+type budget struct {
+	key string
+	max int
+	err error
+}
+
+// budgetsOf returns the budgets a data stream counts against. The machine total always applies. A public route
+// stream counts against the public budget only (it has no requester user or device). Any other stream counts
+// against its requester user and its requester device, when it has them.
+func (h *hub) budgetsOf(p *pipe) []budget {
+	cfg := h.r.cfg
+	out := []budget{{key: "machine|" + p.machineID, max: cfg.MaxStreamsPerMachine, err: errStreamLimit}}
+	if p.kind == controlv1.StreamHeader_KIND_HTTP_ROUTE {
+		return append(out, budget{key: "public|" + p.machineID, max: cfg.MaxPublicStreamsPerMachine, err: errPublicStreamLimit})
+	}
+	if p.userID != "" {
+		out = append(out, budget{key: "user|" + p.machineID + "|" + p.userID, max: cfg.MaxStreamsPerUserPerMachine, err: errUserStreamLimit})
+	}
+	if p.keyID != "" {
+		out = append(out, budget{key: "device|" + p.machineID + "|" + p.keyID, max: cfg.MaxStreamsPerDevicePerMachine, err: errDeviceStreamLimit})
+	}
+	return out
+}
+
+// reservePipe counts a data stream toward every budget it belongs to and refuses it when one is full.
 func (h *hub) reservePipe(p *pipe) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.streamsByMachine[p.machineID] >= h.r.cfg.MaxStreamsPerMachine {
-		return errStreamLimit
+	budgets := h.budgetsOf(p)
+	for _, b := range budgets {
+		if h.budgetCount(b.key) >= b.max {
+			return b.err
+		}
+	}
+	for _, b := range budgets {
+		h.budgets[b.key]++
 	}
 	h.streamsByMachine[p.machineID]++
 	h.pipes[p] = struct{}{}
 	return nil
 }
+
+// budgetCount is the number of streams counted against a budget key.
+func (h *hub) budgetCount(key string) int { return h.budgets[key] }
 
 // releasePipe removes a finished data stream.
 func (h *hub) releasePipe(p *pipe) {
@@ -389,6 +445,12 @@ func (h *hub) releasePipe(p *pipe) {
 	h.streamsByMachine[p.machineID]--
 	if h.streamsByMachine[p.machineID] <= 0 {
 		delete(h.streamsByMachine, p.machineID)
+	}
+	for _, b := range h.budgetsOf(p) {
+		h.budgets[b.key]--
+		if h.budgets[b.key] <= 0 {
+			delete(h.budgets, b.key)
+		}
 	}
 }
 

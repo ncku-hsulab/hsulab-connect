@@ -284,18 +284,22 @@ func startRelayOn(t *testing.T, feed *fakeFeed, mutate func(*Config)) *testRelay
 	t.Helper()
 	pki := newTestPKI(t)
 	cfg := Config{
-		QUICAddr:             "127.0.0.1:0",
-		TLSAddr:              "127.0.0.1:0",
-		TraefikAddr:          "127.0.0.1:0",
-		InternalAddr:         "127.0.0.1:0",
-		MetricsAddr:          "127.0.0.1:0",
-		CertFile:             pki.certFile,
-		KeyFile:              pki.keyFile,
-		FeedURL:              feed.srv.URL,
-		MaxStreamsPerMachine: 4096,
-		ShutdownGrace:        2 * time.Second,
-		LogLevel:             "debug",
-		InsecureInternal:     true,
+		QUICAddr:                      "127.0.0.1:0",
+		TLSAddr:                       "127.0.0.1:0",
+		TraefikAddr:                   "127.0.0.1:0",
+		InternalAddr:                  "127.0.0.1:0",
+		MetricsAddr:                   "127.0.0.1:0",
+		CertFile:                      pki.certFile,
+		KeyFile:                       pki.keyFile,
+		FeedURL:                       feed.srv.URL,
+		MaxStreamsPerMachine:          4096,
+		MaxStreamsPerUserPerMachine:   256,
+		MaxStreamsPerDevicePerMachine: 64,
+		MaxPublicStreamsPerMachine:    256,
+		ProofTimeout:                  2 * time.Second,
+		ShutdownGrace:                 2 * time.Second,
+		LogLevel:                      "debug",
+		InsecureInternal:              true,
 	}
 	base := time.Now()
 	var ticks atomic.Int64

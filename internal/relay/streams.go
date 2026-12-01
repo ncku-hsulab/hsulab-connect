@@ -22,15 +22,18 @@ type endpoint interface {
 
 // Refusal codes for streams that the relay closes without data (stable, logged and counted).
 const (
-	refuseHeader         = "header_invalid"
-	refuseKind           = "kind_not_allowed"
-	refuseRevokedKey     = "requester_revoked"
-	refuseGrantRevoked   = "grant_revoked"
-	refuseTargetUnknown  = "target_unknown"
-	refuseTargetOffline  = "target_offline"
-	refuseServiceUnknown = "service_unknown"
-	refuseStreamLimit    = "stream_limit"
-	refuseTargetOpen     = "target_open_failed"
+	refuseHeader            = "header_invalid"
+	refuseKind              = "kind_not_allowed"
+	refuseRevokedKey        = "requester_revoked"
+	refuseGrantRevoked      = "grant_revoked"
+	refuseTargetUnknown     = "target_unknown"
+	refuseTargetOffline     = "target_offline"
+	refuseServiceUnknown    = "service_unknown"
+	refuseStreamLimit       = "stream_limit"
+	refuseUserStreamLimit   = "user_stream_limit"
+	refuseDeviceStreamLimit = "device_stream_limit"
+	refusePublicStreamLimit = "public_stream_limit"
+	refuseTargetOpen        = "target_open_failed"
 )
 
 // errNoTarget is returned when no carrier of the target machine can open a stream.
@@ -174,7 +177,7 @@ func (r *Relay) checkRequest(c *carrier, machineID, service, grantID string, kin
 // splice until either side ends. client is closed on any failure before the splice starts.
 func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.StreamHeader, openFailCode string) {
 	if err := r.hub.reservePipe(p); err != nil {
-		r.refuse(refuseStreamLimit)
+		r.refuse(refusalOfBudget(err))
 		p.cut("limit")
 		return
 	}

@@ -34,16 +34,41 @@ func revokedGrantIDs(grants []db.MachineGrant) map[string]struct{} {
 	return out
 }
 
-// revokedKeysOf maps the key IDs of the revoked entries in one user's chain to their
-// revokedAtChainSeq (the chain length at revocation).
-func revokedKeysOf(rows []db.UserDeviceKey) map[string]uint64 {
-	out := map[string]uint64{}
+// revokedKeysOf maps the key IDs of the revoked entries in one user's chain to their revocation position:
+// the chain length at revocation and the canonical chain head at that length (PROTOCOL.md 12.1a).
+func revokedKeysOf(rows []db.UserDeviceKey) (map[string]policy.RevokedKey, error) {
+	out := map[string]policy.RevokedKey{}
 	for _, k := range rows {
-		if k.RevokedAt.Valid {
-			out[policy.KeyIDFor(k.PublicKey)] = uint64(k.RevokedAtChainSeq.Int32) //nolint:gosec // chain positions are small non-negative counters
+		if !k.RevokedAt.Valid {
+			continue
+		}
+		seq := k.RevokedAtChainSeq.Int32
+		head, err := headAtChainSeq(rows, seq)
+		if err != nil {
+			return nil, err
+		}
+		out[policy.KeyIDFor(k.PublicKey)] = policy.RevokedKey{ChainSeq: uint64(seq), HeadHash: head} //nolint:gosec // chain positions are small non-negative counters
+	}
+	return out, nil
+}
+
+// headAtChainSeq returns the canonical chain head at chain length n: the hash of the stored link at n-1.
+// The stored links are append-only and replay from the root (chainOf), so the head is fixed by the rows.
+func headAtChainSeq(rows []db.UserDeviceKey, n int32) (string, error) {
+	for _, r := range rows {
+		if r.ChainSeq == n-1 {
+			env, err := policy.DecodeEnvelope(r.LinkEnvelope)
+			if err != nil {
+				return "", internalErr(err)
+			}
+			head, err := policy.LinkHeadHash(env)
+			if err != nil {
+				return "", internalErr(err)
+			}
+			return head, nil
 		}
 	}
-	return out
+	return "", internalErr(fmt.Errorf("device chain has no link at position %d", n-1))
 }
 
 // chainRootKeyID returns the key ID of the chain root (chain_seq 0) among a user's chain rows.
@@ -78,8 +103,8 @@ func checkGranteeRoot(ctx context.Context, q *db.Queries, g policy.Grantee) erro
 
 // revokedSignerKeys returns the revoked device keys of every pinned signer chain, with their
 // revokedAtChainSeq. The verifier refuses new signatures by them and chain links from that position.
-func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (map[string]uint64, error) {
-	out := map[string]uint64{}
+func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (map[string]policy.RevokedKey, error) {
+	out := map[string]policy.RevokedKey{}
 	for _, sg := range signers {
 		uid, err := uuid.Parse(sg.UserID)
 		if err != nil {
@@ -89,7 +114,11 @@ func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.Sign
 		if err != nil {
 			return nil, internalErr(err)
 		}
-		for id, at := range revokedKeysOf(rows) {
+		revoked, err := revokedKeysOf(rows)
+		if err != nil {
+			return nil, err
+		}
+		for id, at := range revoked {
 			out[id] = at
 		}
 	}
@@ -186,6 +215,14 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUI
 		}
 		return policy.MachinePolicy{}, rejectPolicy(err)
 	}
+	// A reset-lock version (signed by the machine key) replaces the signers. Connect accepts it only when the new signers
+	// are the machine's owner (PERSONAL) or current administrators (LAB), so a local reset cannot hand a machine to
+	// another account (PROTOCOL.md 12.1, G).
+	if st.SignedByMachineKey(env) {
+		if err := s.checkResetSigners(ctx, q, m, doc.Signers); err != nil {
+			return policy.MachinePolicy{}, err
+		}
+	}
 	// A protective limit, not a quota: Portal takes at most 64 services per machine (P5 services_changed).
 	if len(doc.Services) > machineevents.MaxServicesPerEvent {
 		return policy.MachinePolicy{}, unprocessable("too_many_services", "a machine has at most 64 services")
@@ -225,10 +262,15 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUI
 	if err := s.mirrorPolicy(ctx, q, actor, machineID, doc, grants, requestGrants, next.Version, env.Signatures[0].KeyID, replaced); err != nil {
 		return policy.MachinePolicy{}, err
 	}
+	// The route port is the signed service port (PROTOCOL.md 8.5). A policy that changes a port announces the routes of
+	// that service again, so the relay and the daemon never keep the old port.
+	if err := s.reannounceChangedPorts(ctx, q, machineID, before, doc.Services); err != nil {
+		return policy.MachinePolicy{}, err
+	}
 	// Portal learns the service set and the publicRoute flags of every accepted change (P5, services_changed).
 	if after := serviceStatesOf(doc.Services); !machineevents.SameServices(machineevents.ServiceStates(before), after) {
 		// A set Portal cannot take (over 64 services) is logged and not sent. It must not block the accepted policy.
-		err := machineevents.EnqueueServicesChanged(ctx, q, machineID, int64(next.Version), after) //nolint:gosec // versions are small counters
+		err := machineevents.EnqueueServicesChanged(ctx, q, machineID, m.OwnerUserID, int64(next.Version), after) //nolint:gosec // versions are small counters
 		if errors.Is(err, machineevents.ErrServicesInvalid) {
 			s.log.Error("services not sent to portal", "code", "services_invalid", "machine", machineID.String(), "error", err.Error())
 		} else if err != nil {
@@ -535,6 +577,56 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 		links = append(links, env)
 	}
 	return policy.ChainProof{Links: links}, true
+}
+
+// checkResetSigners requires every signer of a reset-lock version to be the owner of the machine (PERSONAL), or an
+// active administrator (LAB, where the genesis signers are the administrators too, enrollment.go genesisSigners).
+func (s *Server) checkResetSigners(ctx context.Context, q *db.Queries, m db.Machine, signers []policy.SignerChain) error {
+	allowed := map[string]bool{}
+	if m.Kind == kindLab {
+		admins, err := q.ListActiveAdminUsers(ctx)
+		if err != nil {
+			return internalErr(err)
+		}
+		for _, u := range admins {
+			allowed[u.ID.String()] = true
+		}
+	} else {
+		allowed[m.OwnerUserID.String()] = true
+	}
+	for _, sg := range signers {
+		if !allowed[sg.UserID] {
+			return unprocessable("reset_signer_not_owner", "a local reset may only name the owner (or, for a lab, an administrator) as signer")
+		}
+	}
+	return nil
+}
+
+// reannounceChangedPorts queues a route_attach for every route of a service whose port the new policy changed (or
+// that the policy adds). The item carries the signed port, and the relay sends it to the daemon as a RouteAttach.
+func (s *Server) reannounceChangedPorts(ctx context.Context, q *db.Queries, machineID uuid.UUID, before []db.MachineService, services []policy.Service) error {
+	old := map[string]int{}
+	for _, b := range before {
+		old[b.Name] = int(b.Port)
+	}
+	for _, svc := range services {
+		if prev, ok := old[svc.Name]; ok && prev == svc.Port {
+			continue
+		}
+		routes, err := q.ListRoutesForService(ctx, db.ListRoutesForServiceParams{MachineID: machineID, Service: svc.Name})
+		if err != nil {
+			return internalErr(err)
+		}
+		for _, rt := range routes {
+			mid := machineID
+			if _, err := store.AppendFeed(ctx, q, "route_attach", &mid, map[string]any{
+				"routeId": rt.RouteID.String(), "service": rt.Service, "port": svc.Port,
+			}); err != nil {
+				return internalErr(err)
+			}
+		}
+	}
+	return nil
 }
 
 // serviceStatesOf converts the services of a verified policy document for the P5 events.

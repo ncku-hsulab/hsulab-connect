@@ -181,6 +181,8 @@ type Querier interface {
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
 	ListRouteStateForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineRouteState, error)
+	// Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).
+	ListRoutesForService(ctx context.Context, arg ListRoutesForServiceParams) ([]ListRoutesForServiceRow, error)
 	ListServiceMountsForUser(ctx context.Context, userID uuid.UUID) ([]UserServiceMount, error)
 	// Maps key IDs (hex SHA-256 of the public key) to the owning users of active chain entries.
 	ListUserIDsByKeyHashes(ctx context.Context, keyHashes []string) ([]uuid.UUID, error)

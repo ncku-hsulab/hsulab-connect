@@ -1,6 +1,7 @@
 // Package machineevents sends machine events to Portal (P5): machine.addresses_changed,
 // machine.removed and service.removed. Events are durable in the outbox. The sender coalesces to
-// at most one event per machine per 60 s and at most 60 requests per minute in total.
+// at most one event per machine per 60 s. The requests per minute are counted in two budgets: services_changed has
+// 1000 per minute of its own (Portal's P5 budget for that event), and all other events share 60 per minute.
 package machineevents
 
 import (
@@ -18,9 +19,12 @@ import (
 // Limits from P5.
 const (
 	PerMachineInterval = 60 * time.Second
-	PortalPerMinute    = 60
-	machinePath        = "/api/v1/connect-bridge/machine-events"
-	credentialRetry    = 10 * time.Minute
+	// PortalPerMinute is the budget of the events other than services_changed.
+	PortalPerMinute = 60
+	// ServicesChangedPerMinute is Portal's separate budget for machine.services_changed (P5, 2026-12-02).
+	ServicesChangedPerMinute = 1000
+	machinePath              = "/api/v1/connect-bridge/machine-events"
+	credentialRetry          = 10 * time.Minute
 )
 
 // Dispatcher sends due machine events.
@@ -33,6 +37,7 @@ type Dispatcher struct {
 	lastByMachine map[string]time.Time
 	windowStart   time.Time
 	windowCount   int
+	svcWindow     int
 }
 
 // NewDispatcher creates the sender. now may be nil.
@@ -65,9 +70,7 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	if now.Sub(d.windowStart) >= time.Minute {
 		d.windowStart = now
 		d.windowCount = 0
-	}
-	if d.windowCount >= PortalPerMinute {
-		return nil
+		d.svcWindow = 0
 	}
 	rows, err := d.st.Queries().ListDueBridgeOutbox(ctx, db.ListDueBridgeOutboxParams{Channel: "machine_event", MaxRows: 50})
 	if err != nil {
@@ -84,11 +87,41 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 		if last, ok := d.lastByMachine[key]; ok && now.Sub(last) < PerMachineInterval {
 			continue
 		}
+		if !d.admit(row) {
+			continue
+		}
 		d.lastByMachine[key] = now
-		d.windowCount++
 		return d.send(ctx, row)
 	}
 	return nil
+}
+
+// admit takes one request from the budget of the row's event type. services_changed and the other events have
+// separate budgets; a row over its budget waits for the next minute and does not block the other budget.
+func (d *Dispatcher) admit(row db.BridgeOutbox) bool {
+	if payloadType(row.Payload) == TypeServicesChanged {
+		if d.svcWindow >= ServicesChangedPerMinute {
+			return false
+		}
+		d.svcWindow++
+		return true
+	}
+	if d.windowCount >= PortalPerMinute {
+		return false
+	}
+	d.windowCount++
+	return true
+}
+
+// payloadType returns the "type" member of an outbox payload, or "" when it cannot be read.
+func payloadType(payload []byte) string {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(payload, &head) != nil {
+		return ""
+	}
+	return head.Type
 }
 
 // send posts one event. Portal answers one event per request (P5):

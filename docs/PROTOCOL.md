@@ -281,9 +281,11 @@ extra members at any level. `machine.addresses_changed` keeps its `service` key,
   (not when only a port changes), on Connect start for every machine with an accepted policy, and when the Portal
   directory's generation goes back (unknown to Connect). Portal refuses a route on a service unless `publicRoute` is true.
   ```json
-  {"type":"machine.services_changed","machineId":"6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f","policyVersion":7,"services":[{"name":"jupyter","publicRoute":true},{"name":"ssh","publicRoute":false}]}
+  {"type":"machine.services_changed","machineId":"6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f","ownerUserId":"0b6e8a2c-1d3f-4e5a-9b7c-8d9e0f1a2b3c","policyVersion":7,"services":[{"name":"jupyter","publicRoute":true},{"name":"ssh","publicRoute":false}]}
   ```
-  - Members: exactly `type`, `machineId`, `policyVersion`, `services`. Each service: exactly `name` and `publicRoute`.
+  - Members: exactly `type`, `machineId`, `ownerUserId`, `policyVersion`, `services`. Each service: exactly `name` and `publicRoute`.
+  - `ownerUserId` (UUID, 2026-12-02, review item C) is the machine's owner as the machine record holds it. Portal
+    checks that the actor of a route change is the owner or an administrator. It is the field name Portal reads.
   - `policyVersion` is a positive integer. `services` has at most 64 entries, sorted by `name`, and may be empty.
     `name` is a DNS label and unique in the set. A set that breaks these rules is logged (`services_invalid`) and not
     sent: Connect cannot send it, and it must not block the accepted policy.
@@ -457,7 +459,11 @@ design keys are Ed25519 (Q4).
 |---|---|---|
 | connect-relay | requests 100m/128 Mi, limits 2 CPU/1 Gi, PriorityClass below Portal and Traefik | K8s (infra) |
 | connect-api | requests 50m/128 Mi, limits 1 CPU/512 Mi | K8s (infra) |
-| Concurrent data streams per machine | 4,096 | relay |
+| Concurrent data streams per machine | 4,096 | relay (`MAX_STREAMS`) |
+| Streams per requester user, per machine | 256 | relay (`MAX_STREAMS_PER_USER`), 12.1a |
+| Streams per requester device, per machine | 64 | relay (`MAX_STREAMS_PER_DEVICE`), 12.1a |
+| Public route streams per machine (anonymous, separate budget) | 256 | relay (`MAX_PUBLIC_STREAMS`), 12.1a |
+| Directory proof wait at the relay | 2 s | relay (`PROOF_TIMEOUT`), 12.1a |
 | Control connections | one per machine; newest replaces the old | relay |
 | New connections per source IP | 10/s; failed mTLS blocks 60 s | relay |
 | Idle timeouts | forwards none (TCP keepalive); UDP flow 60 s | relay |
@@ -630,7 +636,7 @@ to grants bound to that key.
     - Method A rate limits key on that IP.
   - **Expiry notifications** (`access_expiring` 1 h before expiry, `grant_ended`) are an S1b follow-up.
 - **S0b follow-ups (main agent, 2026-11-29).**
-  - **Revocation and enrolled devices.** Links signed by a revoked key stay valid when their `chainSeq` is lower than the revocation's recorded `revokedAtChainSeq`; the chain is append-only and ordered.
+  - **Revocation and enrolled devices.** Links signed by a revoked key stay valid when their `chainSeq` is lower than the revocation's recorded `revokedAtChainSeq`, and only on the canonical chain (12.1a, "Revocation binds the canonical head"); the chain is append-only and ordered.
     - After revocation, no new link by that key is accepted.
     - The device-removal flow lists the devices this device approved and offers 「一併移除它加入的裝置」. That option is on by default when 遺失／被盜 is chosen, matching rev. 3 for grants.
     - The revocation feed item carries `revokedAtChainSeq`.
@@ -1724,3 +1730,72 @@ queued first. `TestChainEventsStayOrderedPerUser` (in `internal/notifybridge/cha
 
 **Tests.** `internal/api/chain_created_test.go` (one per path, plus the reset with the flag on and off, and the order of reset and
 created). The harness gained `newFixtureOpts` for configuration changes.
+
+### 12.1a Implementation status (security review, 2026-12-02)
+
+Decisions from the review of 2026-12-01 (items A to H), implemented in `hsulab-connect-protocol` v0.2.0 and this repo.
+Each item names its tests. Breaking changes are not migrated: production has no chains to carry over.
+
+**Revocation binds the canonical head (A).** A revoked device key is now a position, not a length. The revocation item
+carries:
+
+- `revokedAtChainSeq` (uint64): the chain length at revocation (unchanged).
+- `revokedAtHeadHash` (string, base64url SHA-256): the canonical chain head at that length, which is the hash of the
+  stored link at `revokedAtChainSeq - 1` (`policy.LinkHeadHash`). Connect computes it from the stored rows, and the
+  feed item and `control.proto` `Revocation.revoked_at_head_hash` (field 6) carry it.
+
+`replayState` (`pkg/policy/chain.go`) applies three rules to a chain proof:
+
+1. A link signed by a revoked key at a length at or above `revokedAtChainSeq` is refused with `signer_revoked`.
+2. A link signed by a revoked key below that length is accepted only when the proof replays through the canonical head:
+   the chain head must equal `revokedAtHeadHash` when the length equals `revokedAtChainSeq`. The hash chain fixes every
+   earlier link, so a fork signed by the key cannot match. Otherwise the proof is refused with `revoked_signer_fork`.
+3. A proof that stops before `revokedAtChainSeq` cannot show that its links by the key are canonical, so it is refused
+   the same way. Connect and the daemon send the signer's full chain (up to 32 links), which always reaches the position.
+
+Vectors: `testdata/vectors/policy-chain.json` case "revoked key signs a link on a fork of the chain" (expects
+`revoked_signer_fork`), and "device linked before its root was revoked stays valid". The head check in the server:
+`TestRevokedKeysCarryCanonicalHead` (`internal/api/revocation_head_test.go`).
+
+**Passkey roots must be registered (B).** P1 `users[]` carries `passkeyKeyIds` (string array). Each entry is
+`sha256:<lowercase hex SHA-256 of the COSE_Key bytes as stored>`, the same key ID that `passkeyRoot` carries. Every
+signing-capable passkey (COSE alg -7 ES256 or -8 EdDSA) is listed, and the list is covered by the P1 signature. An empty
+array means no signing passkey. A missing field is an empty list (fail closed). Connect stores the list in
+`directory_users.passkey_key_ids` (migration 00017) and checks it on `POST /device-keys` with `passkeyRoot`,
+`POST /device-keys` with `chainRoot`, and `POST /device-keys/pending/{code}/link` with `passkeyRoot`. A passkey that is
+not listed for the caller gets `422 passkey_not_registered`. Tests: `TestPasskeyRootNeedsRegisteredKey` and the
+fixtures in `devicekeys_passkey_test.go`. Devportal serves the list for owner-a.
+
+**Route ownership signal (C).** `machine.services_changed` gains `ownerUserId` (section 6.1).
+
+**Port changes re-announce routes (D).** A newly accepted policy that changes the port of a service (or adds it)
+queues `route_attach` with the signed port for every route of that service (`reannounceChangedPorts`). The daemon takes
+the port from its signed policy (`svc.Port`), and the relay forwards the port it receives. Test:
+`TestPortChangeReannouncesRoutes`.
+
+**Public-route connections are per request (E).** The Traefik listener serves each request on its own: the route header
+is resolved per request, keep-alives are off, and a plain request goes to its target as one HTTP/1.1 request on its own
+stream with `Connection: close`. An upgrade is spliced on a hijacked connection that never returns to the request loop.
+No connection can carry a second request for another route. Test: `TestRouteConnectionNeverReachesAnotherRoute`.
+
+**Protective stream budgets and proof deadline (F).** Besides the machine total (`MAX_STREAMS`, 4,096), one target has a
+budget per requester user (256), per requester device (64), and a separate budget for anonymous public-route requests
+(256). Refusals are counted as `user_stream_limit`, `device_stream_limit`, `public_stream_limit` (and `stream_limit`
+for the total). The relay waits 2 s for the directory proof (`PROOF_TIMEOUT`). These are protective limits, not quotas.
+Test: `TestStreamBudgetsAreSeparate`, `TestDeviceBudget`.
+
+**Reset-lock signers belong to the owner (G).** A version signed by the machine key (a local reset) is accepted only when
+every new signer is the machine's owner (PERSONAL). On a LAB machine, every signer must be an active administrator, as
+the LAB genesis already requires. Otherwise `422 reset_signer_not_owner`, and nothing is stored. The PERSONAL genesis
+is the owner by construction (the approver becomes the owner), so it has no separate check. Test:
+`TestLocalResetSignersMustBeOwner`.
+
+**Sanitized server errors (H).** A 5xx response carries no detail and no raw error. It carries a `correlationId` (16 hex
+characters), and the log line carries the same ID, the stable code and the Go type of the cause. Test:
+`TestServerErrorsAreSanitized`.
+
+**Rate limiter eviction (H).** The per-key windows of the limiter are swept at most once a minute. A key with no request
+left in its window is removed. Test: `TestLimiterEvictsIdleKeys`.
+
+**Deny by action token (H).** The recipient of a deny token must still be the owner, or an administrator of a LAB machine,
+when the token is used. The check reads the recipient's current directory row.

@@ -449,6 +449,9 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 // implicit root is rootEnv. It stores the root at chainSeq 0 and the CLI key at chainSeq 1 and queues the chain
 // notice. The caller's transaction holds the chain lock.
 func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p principal, rootEnv policy.Envelope, cid, pub []byte, env policy.Envelope) (db.UserDeviceKey, error) {
+	if err := requirePasskeyRegistered(p, pub); err != nil {
+		return db.UserDeviceKey{}, err
+	}
 	rootRaw, err := rootEnv.Canonical()
 	if err != nil {
 		return db.UserDeviceKey{}, internalErr(err)

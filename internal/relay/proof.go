@@ -16,7 +16,6 @@ import (
 // snapshot and its key set. The relay reads the last envelope connect-api verified and forwards the
 // bytes unchanged. The daemon verifies the Portal signature itself; the relay is not trusted for it.
 const (
-	proofTimeout  = 5 * time.Second
 	proofMaxBytes = 1 << 20
 	// proofSigLen is the length of an Ed25519 signature.
 	proofSigLen = 64
@@ -34,7 +33,11 @@ type directoryProofDoc struct {
 // slow connect-api never delays other messages on the carrier.
 func (r *Relay) serveDirectoryProof(c *carrier) {
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), proofTimeout)
+		timeout := r.cfg.ProofTimeout
+		if timeout <= 0 {
+			timeout = 2 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		doc, err := r.fetchDirectoryProof(ctx)
 		if err != nil {

@@ -616,12 +616,13 @@ func (q *Queries) ListAllMachines(ctx context.Context) ([]Machine, error) {
 }
 
 const listMachinePolicyVersions = `-- name: ListMachinePolicyVersions :many
-SELECT id, policy_version FROM machines WHERE policy_version > 0 ORDER BY id
+SELECT id, policy_version, owner_user_id FROM machines WHERE policy_version > 0 ORDER BY id
 `
 
 type ListMachinePolicyVersionsRow struct {
 	ID            uuid.UUID
 	PolicyVersion int64
+	OwnerUserID   uuid.UUID
 }
 
 // Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
@@ -634,7 +635,7 @@ func (q *Queries) ListMachinePolicyVersions(ctx context.Context) ([]ListMachineP
 	items := []ListMachinePolicyVersionsRow{}
 	for rows.Next() {
 		var i ListMachinePolicyVersionsRow
-		if err := rows.Scan(&i.ID, &i.PolicyVersion); err != nil {
+		if err := rows.Scan(&i.ID, &i.PolicyVersion, &i.OwnerUserID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1079,7 +1080,7 @@ func (q *Queries) RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalA
 }
 
 const searchActiveDirectoryUsers = `-- name: SearchActiveDirectoryUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey FROM directory_users
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids FROM directory_users
 WHERE status = 'ACTIVE'
   AND (username ILIKE $1 OR name ILIKE $1)
 ORDER BY username
@@ -1112,6 +1113,7 @@ func (q *Queries) SearchActiveDirectoryUsers(ctx context.Context, arg SearchActi
 			&i.UpdatedAt,
 			&i.Admin,
 			&i.HasPasskey,
+			&i.PasskeyKeyIds,
 		); err != nil {
 			return nil, err
 		}

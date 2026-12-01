@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -653,20 +654,26 @@ func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID
 	var out db.MachineAccessRequest
 	err := s.st.InTx(ctx, func(q *db.Queries) error {
 		var actor uuid.UUID
+		// signerAdmin is the administrator flag of the deciding account, read now (not from the token).
+		var signerAdmin bool
 		if p != nil {
 			actor = p.UserID
+			signerAdmin = p.Admin
 		} else {
 			du, err := q.GetDirectoryUser(ctx, recipient)
 			if err != nil || du.Status != statusActive {
 				return unauthorized("token_invalid", "recipient is not active")
 			}
 			actor = recipient
+			signerAdmin = du.Admin
 		}
 		req, m, err := s.loadRequestForDecision(q, r, id)
 		if err != nil {
 			return err
 		}
-		if p != nil && m.OwnerUserID != actor && (!p.Admin || m.Kind != kindLab) {
+		// The same signer rule applies at use time: the owner, or an administrator of a lab machine. A recipient who
+		// lost that role since the token was issued cannot deny with it.
+		if m.OwnerUserID != actor && (!signerAdmin || m.Kind != kindLab) {
 			return forbidden("not_a_signer")
 		}
 		if req.Status != "PENDING" {
@@ -884,7 +891,7 @@ func (s *Server) RunDenialFinalizer(ctx context.Context) {
 			return
 		case <-t.C:
 			if _, err := s.FinalizeDenials(ctx); err != nil && ctx.Err() == nil {
-				s.log.Error("denial finalize failed", "error", err.Error())
+				s.log.Error("denial finalize failed", "cause", fmt.Sprintf("%T", err))
 			}
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -629,4 +630,64 @@ func TestCommandDeliveryAndAck(t *testing.T) {
 		CommandResult: &controlv1.CommandResult{Id: "cmd-1", Ok: true},
 	}})
 	waitFor(t, 3*time.Second, "command finished", func() bool { return len(r.hub.pendingCommands(mid)) == 0 })
+}
+
+// TestRouteConnectionNeverReachesAnotherRoute: two requests for different public routes, sent on one Traefik connection,
+// must never reach the wrong machine. The first target answers with a keep-alive response and keeps its stream open, so
+// any later bytes from the same connection would show up on it. Neither the first target nor the second one may receive
+// the second request (PROTOCOL.md 8.x, route connections).
+func TestRouteConnectionNeverReachesAnotherRoute(t *testing.T) {
+	r := startRelay(t, nil)
+	machA := newClientIdentity(t, 0x4c, r.pki.roots)
+	midA := uuidOf(20)
+	dA := setupMachine(t, r, machA, midA, ownerA, []byte("path-route-a-0000"), publicService("web", 8080))
+	r.feed.add("route_attach", midA, map[string]any{"routeId": "route-web-a", "service": "web", "port": 8080})
+	machB := newClientIdentity(t, 0x4d, r.pki.roots)
+	midB := uuidOf(21)
+	dB := setupMachine(t, r, machB, midB, ownerA, []byte("path-route-b-0000"), publicService("app", 8081))
+	r.feed.add("route_attach", midB, map[string]any{"routeId": "route-app-b", "service": "app", "port": 8081})
+	waitFor(t, 5*time.Second, "both routes known", func() bool {
+		_, _, _, ok1 := r.dir.routeTarget("route-web-a")
+		_, _, _, ok2 := r.dir.routeTarget("route-app-b")
+		return ok1 && ok2
+	})
+
+	var reqsToB, bytesAfterFirstOnA atomic.Int64
+	acceptTargetStreams(t, dB.sess, func(h *controlv1.StreamHeader, s transport.Stream) {
+		reqsToB.Add(1)
+		_ = s.Close()
+	})
+	acceptTargetStreams(t, dA.sess, func(h *controlv1.StreamHeader, s transport.Stream) {
+		br := bufio.NewReader(s)
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		// Keep-alive answer: the target does not close, so the stream stays open for whatever follows.
+		_, _ = s.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nA"))
+		_ = s.SetDeadline(time.Now().Add(time.Second))
+		n, _ := io.Copy(io.Discard, br)
+		bytesAfterFirstOnA.Add(n)
+		_ = s.Close()
+	})
+
+	conn := dialTraefik(t, r)
+	_, _ = conn.Write([]byte(
+		"GET /a HTTP/1.1\r\nHost: a.example\r\nX-HsuLab-Route: route-web-a\r\n\r\n" +
+			"GET /b HTTP/1.1\r\nHost: b.example\r\nX-HsuLab-Route: route-app-b\r\n\r\n"))
+	resp, _ := io.ReadAll(conn)
+	if strings.Count(string(resp), "HTTP/1.1 200") > 1 {
+		t.Fatalf("two responses on one connection: %q", resp)
+	}
+	if !strings.HasSuffix(string(resp), "A") {
+		t.Fatalf("first request not answered by its own route: %q", resp)
+	}
+	if n := bytesAfterFirstOnA.Load(); n != 0 {
+		t.Fatalf("the first machine received %d bytes after its first request", n)
+	}
+	if n := reqsToB.Load(); n != 0 {
+		t.Fatalf("the second machine received %d streams from a connection that named route-web-a", n)
+	}
 }

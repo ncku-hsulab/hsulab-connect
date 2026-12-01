@@ -281,6 +281,7 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		KeyID             string `json:"keyId"`
 		UserID            string `json:"userId"`
 		RevokedAtChainSeq uint64 `json:"revokedAtChainSeq"`
+		RevokedAtHeadHash string `json:"revokedAtHeadHash"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
@@ -306,6 +307,7 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		}
 		rec := revocationRec{
 			seq: head.Seq, kind: "device_key", grantID: p.GrantID, subjectID: p.KeyID, revokedAtChainSeq: p.RevokedAtChainSeq,
+			revokedAtHeadHash: p.RevokedAtHeadHash,
 		}
 		r.dir.recordRevocation(machineID, rec)
 		keyID, grant := p.KeyID, p.GrantID
@@ -364,6 +366,7 @@ func revocationMsg(rec revocationRec) *controlv1.Revocation {
 	return &controlv1.Revocation{
 		Seq: rec.seq, Kind: rec.kind, GrantId: rec.grantID, SubjectId: rec.subjectID,
 		RevokedAtChainSeq: rec.revokedAtChainSeq,
+		RevokedAtHeadHash: rec.revokedAtHeadHash,
 	}
 }
 

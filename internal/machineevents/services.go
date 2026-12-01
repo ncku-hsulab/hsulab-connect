@@ -74,8 +74,10 @@ func normalize(s []ServiceState) []ServiceState {
 }
 
 // ServicesChangedPayload is the full service set of a machine, sorted by name, from the policy at version.
-// Portal builds its state from the complete set, so resending it is harmless. Only these members are sent.
-func ServicesChangedPayload(machineID uuid.UUID, version int64, services []ServiceState) map[string]any {
+// ownerUserId is the machine's owner: Portal checks that the actor of a route change is the owner or an admin
+// (PROTOCOL.md 6.1). Portal builds its state from the complete set, so resending it is harmless. Only these
+// members are sent.
+func ServicesChangedPayload(machineID, ownerUserID uuid.UUID, version int64, services []ServiceState) map[string]any {
 	items := make([]map[string]any, 0, len(services))
 	for _, s := range normalize(services) {
 		items = append(items, map[string]any{"name": s.Name, "publicRoute": s.PublicRoute})
@@ -83,6 +85,7 @@ func ServicesChangedPayload(machineID uuid.UUID, version int64, services []Servi
 	return map[string]any{
 		"type":          TypeServicesChanged,
 		"machineId":     machineID.String(),
+		"ownerUserId":   ownerUserID.String(),
 		"policyVersion": version,
 		"services":      items,
 	}
@@ -90,7 +93,7 @@ func ServicesChangedPayload(machineID uuid.UUID, version int64, services []Servi
 
 // EnqueueServicesChanged queues the full service set of a machine, replacing pending copies of the same
 // event for that machine (the event is full state, so only the newest matters).
-func EnqueueServicesChanged(ctx context.Context, q *db.Queries, machineID uuid.UUID, version int64, services []ServiceState) error {
+func EnqueueServicesChanged(ctx context.Context, q *db.Queries, machineID, ownerUserID uuid.UUID, version int64, services []ServiceState) error {
 	if version < 1 {
 		return fmt.Errorf("%w: policyVersion %d", ErrServicesInvalid, version)
 	}
@@ -100,7 +103,7 @@ func EnqueueServicesChanged(ctx context.Context, q *db.Queries, machineID uuid.U
 	if _, err := q.SupersedePendingMachineEvents(ctx, db.SupersedePendingMachineEventsParams{MachineID: machineID, EventType: TypeServicesChanged}); err != nil {
 		return err
 	}
-	return notifybridge.EnqueueMachineEvent(ctx, q, machineID, ServicesChangedPayload(machineID, version, services), time.Time{})
+	return notifybridge.EnqueueMachineEvent(ctx, q, machineID, ServicesChangedPayload(machineID, ownerUserID, version, services), time.Time{})
 }
 
 // EnqueueServicesResync queues the full service set of every machine with an accepted policy. It runs when
@@ -116,7 +119,7 @@ func EnqueueServicesResync(ctx context.Context, q *db.Queries) (int, error) {
 		if err != nil {
 			return queued, err
 		}
-		err = EnqueueServicesChanged(ctx, q, m.ID, m.PolicyVersion, serviceStates(svcs))
+		err = EnqueueServicesChanged(ctx, q, m.ID, m.OwnerUserID, m.PolicyVersion, serviceStates(svcs))
 		if errors.Is(err, ErrServicesInvalid) {
 			// Stored services come from accepted policies, so this should not happen. One bad machine must not
 			// stop the resync of the others or the directory apply that calls it.

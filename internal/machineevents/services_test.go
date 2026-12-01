@@ -174,15 +174,16 @@ func TestAddressesChangedCarriesDirectCandidates(t *testing.T) {
 // validation Portal applies (positive version, DNS-label names, unique, at most 64).
 func TestServicesChangedShapeIsStrict(t *testing.T) {
 	machine := uuid.New()
-	p := machineevents.ServicesChangedPayload(machine, 7, []machineevents.ServiceState{{Name: "ssh"}, {Name: "jupyter", PublicRoute: true}})
-	if len(p) != 4 {
-		t.Fatalf("top-level members %v, want exactly type, machineId, policyVersion, services", p)
+	owner := uuid.New()
+	p := machineevents.ServicesChangedPayload(machine, owner, 7, []machineevents.ServiceState{{Name: "ssh"}, {Name: "jupyter", PublicRoute: true}})
+	if len(p) != 5 {
+		t.Fatalf("top-level members %v, want exactly type, machineId, ownerUserId, policyVersion, services", p)
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"machineId":"` + machine.String() + `","policyVersion":7,"services":[{"name":"jupyter","publicRoute":true},{"name":"ssh","publicRoute":false}],"type":"machine.services_changed"}`
+	want := `{"machineId":"` + machine.String() + `","ownerUserId":"` + owner.String() + `","policyVersion":7,"services":[{"name":"jupyter","publicRoute":true},{"name":"ssh","publicRoute":false}],"type":"machine.services_changed"}`
 	if string(raw) != want {
 		t.Fatalf("body\n%s\nwant\n%s", raw, want)
 	}

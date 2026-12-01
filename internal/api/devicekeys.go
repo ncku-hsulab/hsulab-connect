@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 	"unicode"
 
@@ -239,6 +240,16 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 	writeJSON(w, http.StatusCreated, out)
 }
 
+// requirePasskeyRegistered refuses a passkey that Portal does not list as a signing-capable passkey of the
+// caller (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). A key ID is sha256: plus the hex SHA-256 of the COSE_Key
+// bytes, as stored. A missing list is empty, so nothing is accepted until Portal sends it.
+func requirePasskeyRegistered(p principal, cose []byte) error {
+	if slices.Contains(p.PasskeyKeyIDs, policy.KeyIDFor(cose)) {
+		return nil
+	}
+	return unprocessable("passkey_not_registered", "this passkey is not registered to the account for signing")
+}
+
 // present reports whether a raw JSON member is set (absent and null both count as not set).
 func present(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
@@ -266,6 +277,10 @@ func (s *Server) createPasskeyRootLink(w http.ResponseWriter, r *http.Request, p
 	pub, err := policy.DecodeBase64URL(root.PublicKey)
 	if err != nil {
 		s.fail(w, unprocessable("key_invalid", "passkeyRoot.publicKey must be base64url"))
+		return
+	}
+	if err := requirePasskeyRegistered(p, pub); err != nil {
+		s.fail(w, err)
 		return
 	}
 	rootEnv, err := policy.PasskeyRootDescriptor(p.UserID.String(), cid, pub)
@@ -343,6 +358,13 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 		doc, _, err := policy.NewDeviceChain(p.UserID.String()).AcceptRoot(env, s.policyVerifier())
 		if err != nil {
 			return rejectPolicy(err)
+		}
+		cose, err := policy.DecodeBase64URL(doc.PublicKey)
+		if err != nil {
+			return unprocessable("key_invalid", "chain root publicKey must be base64url")
+		}
+		if err := requirePasskeyRegistered(p, cose); err != nil {
+			return err
 		}
 		issued := doc.IssuedAt.Time
 		if s.now().Sub(issued) > recentVerification || issued.After(s.now().Add(5*time.Minute)) {
@@ -511,9 +533,14 @@ func (s *Server) revokeKeyTx(ctx context.Context, q *db.Queries, actor uuid.UUID
 		return nil, 0, internalErr(err)
 	}
 	keyID := policy.KeyIDFor(revoked.PublicKey)
-	// Q15: the key is inactive everywhere, so it goes on the global feed once.
+	head, err := headAtChainSeq(rows, int32(seq)) //nolint:gosec // chain lengths are small
+	if err != nil {
+		return nil, 0, err
+	}
+	// Q15: the key is inactive everywhere, so it goes on the global feed once. The head is the canonical chain
+	// head at revokedAtChainSeq, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
 	if _, err := store.AppendFeed(ctx, q, "revocation", nil, map[string]any{
-		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "lost": opts.Lost,
+		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "revokedAtHeadHash": head, "lost": opts.Lost,
 	}); err != nil {
 		return nil, 0, internalErr(err)
 	}

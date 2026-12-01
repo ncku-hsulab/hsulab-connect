@@ -7,6 +7,11 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 )
 
@@ -123,5 +128,41 @@ func TestHealthzIsUnauthenticatedAndUncached(t *testing.T) {
 	}
 	if got := r.header.Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q", got)
+	}
+}
+
+// TestPortChangeReannouncesRoutes: a policy that changes a service port queues a route_attach with the new port for each
+// route of that service, so no route keeps the old port (PROTOCOL.md 8.5, D). An unchanged port queues nothing.
+func TestPortChangeReannouncesRoutes(t *testing.T) {
+	f := newFixture(t)
+	gpu := f.enrollMachine("owner", "gpu7", "PERSONAL")
+	routeID := uuid.New()
+	if err := f.st.Queries().UpsertMachineRoute(t.Context(), db.UpsertMachineRouteParams{
+		RouteID: routeID, MachineID: gpu, Host: "gpu7.apps.hsulab.test", Service: "jupyter", Mode: "AUTO",
+		Lease: pgtype.Text{}, Revision: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	countAttach := func(port int) int {
+		var n int
+		if err := f.st.Pool().QueryRow(t.Context(),
+			"SELECT count(*) FROM feed_items WHERE kind = 'route_attach' AND machine_id = $1 AND payload->>'routeId' = $2 AND (payload->>'port')::int = $3",
+			gpu, routeID.String(), port).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Same port (8888 in the genesis harness): no re-announce.
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = []policy.Service{{Name: "jupyter", Protocol: "HTTP", Port: 8888, PublicRoute: true}}
+	}), http.StatusCreated, "same port")
+	if n := countAttach(8888); n != 0 {
+		t.Fatalf("unchanged port re-announced %d times", n)
+	}
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policy.MachinePolicy) {
+		p.Services = []policy.Service{{Name: "jupyter", Protocol: "HTTP", Port: 9999, PublicRoute: true}}
+	}), http.StatusCreated, "port change")
+	if n := countAttach(9999); n != 1 {
+		t.Fatalf("route_attach with the new port: %d, want 1", n)
 	}
 }

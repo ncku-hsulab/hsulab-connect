@@ -141,8 +141,13 @@ func (f *pkFixture) addUser(name string, withPasskey bool) *pkUser {
 	if withPasskey {
 		u.passkey = newTestPasskey(f.t)
 	}
+	// Portal lists the user's signing passkey in P1 (passkeyKeyIds). The fixture mirrors that list.
+	var passkeys []string
+	if withPasskey {
+		passkeys = []string{policy.KeyIDFor(u.passkey.cose)}
+	}
 	if err := f.st.Queries().UpsertDirectoryUser(f.t.Context(), db.UpsertDirectoryUserParams{
-		ID: u.id, Username: name, Status: "ACTIVE", RoleIds: []uuid.UUID{}, HasPasskey: withPasskey,
+		ID: u.id, Username: name, Status: "ACTIVE", RoleIds: []uuid.UUID{}, HasPasskey: withPasskey, PasskeyKeyIds: passkeys,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -493,4 +498,27 @@ func TestChainRootDocumentRefusals(t *testing.T) {
 	forged := policy.Envelope{Payload: policy.EncodeBase64URL(doc), Signatures: []policy.Signature{other.assert(t, doc, 0, "", "")}}
 	status, body = f.do(http.MethodPost, "/api/v1/device-keys", u, map[string]any{"chainRoot": forged})
 	f.expectCode(status, body, http.StatusUnprocessableEntity, "signer_not_in_previous_set")
+}
+
+// TestPasskeyRootNeedsRegisteredKey: a passkey that Portal does not list in passkeyKeyIds cannot root a chain, even
+// when the account has a passkey and the assertion verifies (PROTOCOL.md 12.1a, B). The refusal stores nothing.
+func TestPasskeyRootNeedsRegisteredKey(t *testing.T) {
+	f := newPKFixture(t)
+	cli := newCLIKey(t)
+	u := f.addUser("unlisted-passkey", true)
+	// P1 lists another passkey for the user, not the one that signs.
+	other := newTestPasskey(t)
+	if err := f.st.Queries().UpsertDirectoryUser(f.t.Context(), db.UpsertDirectoryUserParams{
+		ID: u.id, Username: u.name, Status: "ACTIVE", RoleIds: []uuid.UUID{}, HasPasskey: true,
+		PasskeyKeyIds: []string{policy.KeyIDFor(other.cose)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload := linkPayload(t, u, cli, 1, "", "laptop")
+	status, body := f.do(http.MethodPost, "/api/v1/device-keys", u,
+		passkeyRootBody(t, u, cli, payload, u.passkey.assert(t, payload, 0, "", "")))
+	f.expectCode(status, body, http.StatusUnprocessableEntity, "passkey_not_registered")
+	if rows := f.chainEvents(u); len(rows) != 0 {
+		t.Fatalf("a refused passkey root stored chain events: %v", rows)
+	}
 }

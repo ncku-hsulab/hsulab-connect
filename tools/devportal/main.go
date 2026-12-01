@@ -204,6 +204,23 @@ func (s *server) loadKeys() error {
 // jwkThumb is the key ID of a P1/P2 Ed25519 key.
 func jwkThumb(pub ed25519.PublicKey) string { return policy.KeyIDFor(pub) }
 
+// devPasskeyPublicKey is owner-a's dev passkey public key (base64url). Nothing signs with it: it only lets the harness
+// check the P1 passkeyKeyIds rule (PROTOCOL.md 12.1a) against the key that /api/v1/me/passkeys lists.
+const devPasskeyPublicKey = "ZGV2LXBhc3NrZXktcHVibGljLWtleS1vd25lci1h" //nolint:gosec // G101: fixed dev fixture, not a secret
+
+// passkeyKeyIDsOf lists the signing passkeys of a dev user as Portal does in P1 passkeyKeyIds: sha256:<hex SHA-256 of
+// the stored key bytes>. A user without a passkey has an empty list.
+func passkeyKeyIDsOf(u devUser) []string {
+	if !u.HasPasskey {
+		return []string{}
+	}
+	raw, err := policy.DecodeBase64URL(devPasskeyPublicKey)
+	if err != nil {
+		return []string{}
+	}
+	return []string{policy.KeyIDFor(raw)}
+}
+
 // rebuild signs the current P1 snapshot. It runs on start and after every dev mutation.
 func (s *server) rebuild() error {
 	users := make([]map[string]any, 0, len(devUsers))
@@ -215,6 +232,7 @@ func (s *server) rebuild() error {
 		users = append(users, map[string]any{
 			"id": u.ID, "username": u.Username, "email": nil, "name": nil, "picture": nil,
 			"status": status, "roles": []string{}, "admin": u.Admin, "hasPasskey": u.HasPasskey,
+			"passkeyKeyIds": passkeyKeyIDsOf(u),
 		})
 	}
 	routes := make([]devRoute, 0, len(s.routes))
@@ -517,7 +535,7 @@ func (s *server) passkeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{ //nolint:gosec // G101: fixed dev fixture, not a secret
 			"id": "0a500000-0000-4000-8000-00000000000a", "nickname": "dev passkey", "provider": nil,
 			"deviceType": "multiDevice", "backedUp": true, "createdAt": "2026-01-01T00:00:00Z", "lastUsedAt": nil,
-			"credentialId": "ZGV2LXBhc3NrZXktb3duZXItYQ", "publicKey": "ZGV2LXBhc3NrZXktcHVibGljLWtleS1vd25lci1h",
+			"credentialId": "ZGV2LXBhc3NrZXktb3duZXItYQ", "publicKey": devPasskeyPublicKey,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

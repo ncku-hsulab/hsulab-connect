@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -211,6 +213,9 @@ type principal struct {
 	// HasPasskey is Portal's passkey flag for the caller (users[].hasPasskey). A user with a passkey may
 	// not start a chain by first use (PROTOCOL.md 12.1, 2026-11-30).
 	HasPasskey bool
+	// PasskeyKeyIDs are the signing-capable passkeys of the caller in the latest verified P1 snapshot. A chain root
+	// must be one of them (PROTOCOL.md 12.1a).
+	PasskeyKeyIDs []string
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p principal)
@@ -266,7 +271,10 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 	if du.Status != "ACTIVE" {
 		return principal{}, &problemError{status: http.StatusForbidden, code: "user_disabled", title: "User is disabled"}
 	}
-	return principal{UserID: sub, Username: du.Username, Admin: claims.Admin, RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, HasPasskey: du.HasPasskey}, nil
+	return principal{
+		UserID: sub, Username: du.Username, Admin: claims.Admin, RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime,
+		HasPasskey: du.HasPasskey, PasskeyKeyIDs: du.PasskeyKeyIds,
+	}, nil
 }
 
 // problemError is an error that maps directly to an RFC 9457 response.
@@ -279,6 +287,9 @@ type problemError struct {
 	extra map[string]any
 	// retryAfter in seconds, set on 429.
 	retryAfter int
+	// cause is the underlying error of a 5xx. It is never sent to the client or written to the log: the log gets its
+	// Go type and a correlation ID (H, sanitized server errors).
+	cause error
 }
 
 func (e *problemError) Error() string { return e.code }
@@ -308,7 +319,16 @@ func unprocessable(code, detail string) error {
 }
 
 func internalErr(err error) error {
-	return &problemError{status: http.StatusInternalServerError, code: "internal", title: "Internal error", detail: err.Error()}
+	return &problemError{status: http.StatusInternalServerError, code: "internal", title: "Internal error", cause: err}
+}
+
+// newCorrelationID returns a random ID that ties a 5xx response to its log line.
+func newCorrelationID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "unavailable"
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func writeProblem(w http.ResponseWriter, e *problemError) {
@@ -336,17 +356,25 @@ func writeProblem(w http.ResponseWriter, e *problemError) {
 }
 
 // fail writes err: problemError values keep their status, anything else becomes a 500.
+// fail writes the problem for err. A 5xx carries no detail and no raw error: the response and the log share a
+// correlationId, and the log records only the stable code and the Go type of the cause.
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	var pe *problemError
-	if errors.As(err, &pe) {
-		if pe.status >= 500 {
-			s.log.Error("request failed", "code", pe.code, "detail", pe.detail)
-		}
+	if !errors.As(err, &pe) {
+		pe = &problemError{status: http.StatusInternalServerError, code: "internal", title: "Internal error", cause: err}
+	}
+	if pe.status < 500 {
 		writeProblem(w, pe)
 		return
 	}
-	s.log.Error("request failed", "error", err.Error())
-	writeProblem(w, &problemError{status: http.StatusInternalServerError, code: "internal", title: "Internal error"})
+	id := newCorrelationID()
+	s.log.Error("request failed", "code", pe.code, "correlationId", id, "cause", fmt.Sprintf("%T", pe.cause))
+	out := *pe
+	out.extra = map[string]any{"correlationId": id}
+	for k, v := range pe.extra {
+		out.extra[k] = v
+	}
+	writeProblem(w, &out)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -402,34 +430,71 @@ func (s *Server) rateLimited(key string, max int, window time.Duration) error {
 	return &problemError{status: http.StatusTooManyRequests, code: "rate_limited", title: "Too many requests", retryAfter: retry}
 }
 
-// limiter is a fixed-window counter per key, protecting the write endpoints.
+// limiter is a fixed-window counter per key, protecting the write endpoints. Keys whose window has passed are
+// evicted by a sweep (at most once per limiterSweepEvery), so one entry per caller cannot grow without bound.
 type limiter struct {
-	mu   sync.Mutex
-	now  func() time.Time
-	seen map[string][]time.Time
+	mu        sync.Mutex
+	now       func() time.Time
+	seen      map[string]*limitEntry
+	lastSweep time.Time
 }
 
+// limitEntry holds the request times of one key within its window.
+type limitEntry struct {
+	times  []time.Time
+	window time.Duration
+}
+
+// limiterSweepEvery bounds how often the limiter scans its keys.
+const limiterSweepEvery = time.Minute
+
 func newLimiter(now func() time.Time) *limiter {
-	return &limiter{now: now, seen: map[string][]time.Time{}}
+	return &limiter{now: now, seen: map[string]*limitEntry{}}
+}
+
+// prune drops the times that fall outside the entry's window and reports whether any remain.
+func (e *limitEntry) prune(now time.Time) bool {
+	kept := e.times[:0]
+	for _, t := range e.times {
+		if now.Sub(t) < e.window {
+			kept = append(kept, t)
+		}
+	}
+	e.times = kept
+	return len(kept) > 0
 }
 
 func (l *limiter) allow(key string, max int, window time.Duration) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	kept := l.seen[key][:0]
-	for _, t := range l.seen[key] {
-		if now.Sub(t) < window {
-			kept = append(kept, t)
-		}
+	l.sweepLocked(now)
+	e, ok := l.seen[key]
+	if !ok {
+		e = &limitEntry{}
+		l.seen[key] = e
 	}
-	if len(kept) >= max {
-		l.seen[key] = kept
-		retry := int(kept[0].Add(window).Sub(now).Seconds()) + 1
+	e.window = window
+	e.prune(now)
+	if len(e.times) >= max {
+		retry := int(e.times[0].Add(window).Sub(now).Seconds()) + 1
 		return false, retry
 	}
-	l.seen[key] = append(kept, now)
+	e.times = append(e.times, now)
 	return true, 0
+}
+
+// sweepLocked removes every key with no request left in its window. The caller holds l.mu.
+func (l *limiter) sweepLocked(now time.Time) {
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < limiterSweepEvery {
+		return
+	}
+	l.lastSweep = now
+	for k, e := range l.seen {
+		if !e.prune(now) {
+			delete(l.seen, k)
+		}
+	}
 }
 
 // readRaw reads a bounded request body without decoding it.

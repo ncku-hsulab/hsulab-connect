@@ -54,6 +54,8 @@ services:
   devportal:
     build:
       context: ../..
+      additional_contexts:
+        protocol: ../../../hsulab-connect-protocol
       dockerfile: deploy/local/images/devportal.Dockerfile
     image: ${E2E_PROJECT:-hsulab-e2e}-devportal:local
     environment:
@@ -76,6 +78,8 @@ services:
     <<: *connect-env
     build:
       context: ../..
+      additional_contexts:
+        protocol: ../../../hsulab-connect-protocol
       dockerfile: Dockerfile
     image: ${E2E_PROJECT:-hsulab-e2e}-connect:local
     command: ["api"]

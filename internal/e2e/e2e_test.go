@@ -143,9 +143,14 @@ func newFixture(t *testing.T) *fixture {
 		KeyFile:              keyFile,
 		FeedURL:              f.feed.URL,
 		MaxStreamsPerMachine: 4096,
-		ShutdownGrace:        2 * time.Second,
-		LogLevel:             "info",
-		InsecureInternal:     true,
+		// The production protective budgets (config.go DefaultConfig).
+		MaxStreamsPerUserPerMachine:   256,
+		MaxStreamsPerDevicePerMachine: 64,
+		MaxPublicStreamsPerMachine:    256,
+		ProofTimeout:                  2 * time.Second,
+		ShutdownGrace:                 2 * time.Second,
+		LogLevel:                      "info",
+		InsecureInternal:              true,
 	}
 
 	f.daemonA = f.newDaemon(t, "box-a", keyA, f.machineA, transport.KindQUIC)

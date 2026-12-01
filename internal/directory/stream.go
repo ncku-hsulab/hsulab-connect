@@ -66,6 +66,9 @@ func (e *RateLimitedError) Error() string { return "directory stream: rate limit
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// passkeyKeyIDPattern is a passkey key ID as Portal lists it: sha256: and the lowercase hex digest.
+var passkeyKeyIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // user, role, session and route are the projected rows. Field names match the wire format.
 type user struct {
 	ID       string   `json:"id"`
@@ -81,6 +84,9 @@ type user struct {
 	// HasPasskey is Portal's passkey flag (PROTOCOL.md 12.1, 2026-11-30). Absent means true: a user
 	// counts as having a passkey until Portal sends the field, which refuses the first-use root.
 	HasPasskey *bool `json:"hasPasskey"`
+	// PasskeyKeyIDs lists the signing-capable passkeys of the user (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). Each
+	// is sha256:<hex SHA-256 of the COSE_Key bytes>. Absent means none: a chain root needs a listed passkey.
+	PasskeyKeyIDs []string `json:"passkeyKeyIds"`
 }
 
 type role struct {
@@ -518,9 +524,16 @@ func (c *Client) upsertUser(ctx context.Context, q *db.Queries, u user) error {
 	}
 	admin := *u.Admin && u.Status == "ACTIVE"
 	hasPasskey := u.HasPasskey == nil || *u.HasPasskey
+	passkeys := make([]string, 0, len(u.PasskeyKeyIDs))
+	for _, kid := range u.PasskeyKeyIDs {
+		if !passkeyKeyIDPattern.MatchString(kid) {
+			return fmt.Errorf("user %s: passkeyKeyIds entry is not a key ID", u.ID)
+		}
+		passkeys = append(passkeys, kid)
+	}
 	return q.UpsertDirectoryUser(ctx, db.UpsertDirectoryUserParams{
 		ID: id, Username: u.Username, Email: textPtr(u.Email), Name: textPtr(u.Name), Picture: textPtr(u.Picture),
-		Status: u.Status, RoleIds: roles, Admin: admin, HasPasskey: hasPasskey,
+		Status: u.Status, RoleIds: roles, Admin: admin, HasPasskey: hasPasskey, PasskeyKeyIds: passkeys,
 	})
 }
 

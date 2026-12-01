@@ -170,7 +170,7 @@ func (q *Queries) GetDirectoryState(ctx context.Context) (DirectoryState, error)
 }
 
 const getDirectoryUser = `-- name: GetDirectoryUser :one
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey FROM directory_users WHERE id = $1
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids FROM directory_users WHERE id = $1
 `
 
 func (q *Queries) GetDirectoryUser(ctx context.Context, id uuid.UUID) (DirectoryUser, error) {
@@ -187,6 +187,7 @@ func (q *Queries) GetDirectoryUser(ctx context.Context, id uuid.UUID) (Directory
 		&i.UpdatedAt,
 		&i.Admin,
 		&i.HasPasskey,
+		&i.PasskeyKeyIds,
 	)
 	return i, err
 }
@@ -424,7 +425,7 @@ func (q *Queries) ListDirectoryRoles(ctx context.Context) ([]DirectoryRole, erro
 }
 
 const listDirectoryUsers = `-- name: ListDirectoryUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey FROM directory_users ORDER BY id
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids FROM directory_users ORDER BY id
 `
 
 func (q *Queries) ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error) {
@@ -447,6 +448,7 @@ func (q *Queries) ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, erro
 			&i.UpdatedAt,
 			&i.Admin,
 			&i.HasPasskey,
+			&i.PasskeyKeyIds,
 		); err != nil {
 			return nil, err
 		}
@@ -569,6 +571,48 @@ func (q *Queries) ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSe
 	return items, nil
 }
 
+const listRoutesForService = `-- name: ListRoutesForService :many
+SELECT route_id, machine_id, service, host FROM directory_machine_routes WHERE machine_id = $1 AND service = $2 ORDER BY route_id
+`
+
+type ListRoutesForServiceParams struct {
+	MachineID uuid.UUID
+	Service   string
+}
+
+type ListRoutesForServiceRow struct {
+	RouteID   uuid.UUID
+	MachineID uuid.UUID
+	Service   string
+	Host      string
+}
+
+// Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).
+func (q *Queries) ListRoutesForService(ctx context.Context, arg ListRoutesForServiceParams) ([]ListRoutesForServiceRow, error) {
+	rows, err := q.db.Query(ctx, listRoutesForService, arg.MachineID, arg.Service)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRoutesForServiceRow{}
+	for rows.Next() {
+		var i ListRoutesForServiceRow
+		if err := rows.Scan(
+			&i.RouteID,
+			&i.MachineID,
+			&i.Service,
+			&i.Host,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const maxFeedSeq = `-- name: MaxFeedSeq :one
 SELECT COALESCE(MAX(seq), 0)::bigint AS seq FROM feed_items
 `
@@ -646,8 +690,8 @@ func (q *Queries) UpsertDirectoryState(ctx context.Context, arg UpsertDirectoryS
 }
 
 const upsertDirectoryUser = `-- name: UpsertDirectoryUser :exec
-INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, passkey_key_ids, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::text[], '{}'), now())
 ON CONFLICT (id) DO UPDATE SET
     username = EXCLUDED.username,
     email = EXCLUDED.email,
@@ -657,19 +701,21 @@ ON CONFLICT (id) DO UPDATE SET
     role_ids = EXCLUDED.role_ids,
     admin = EXCLUDED.admin,
     has_passkey = EXCLUDED.has_passkey,
+    passkey_key_ids = EXCLUDED.passkey_key_ids,
     updated_at = now()
 `
 
 type UpsertDirectoryUserParams struct {
-	ID         uuid.UUID
-	Username   string
-	Email      pgtype.Text
-	Name       pgtype.Text
-	Picture    pgtype.Text
-	Status     string
-	RoleIds    []uuid.UUID
-	Admin      bool
-	HasPasskey bool
+	ID            uuid.UUID
+	Username      string
+	Email         pgtype.Text
+	Name          pgtype.Text
+	Picture       pgtype.Text
+	Status        string
+	RoleIds       []uuid.UUID
+	Admin         bool
+	HasPasskey    bool
+	PasskeyKeyIds []string
 }
 
 func (q *Queries) UpsertDirectoryUser(ctx context.Context, arg UpsertDirectoryUserParams) error {
@@ -683,6 +729,7 @@ func (q *Queries) UpsertDirectoryUser(ctx context.Context, arg UpsertDirectoryUs
 		arg.RoleIds,
 		arg.Admin,
 		arg.HasPasskey,
+		arg.PasskeyKeyIds,
 	)
 	return err
 }

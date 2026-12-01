@@ -2,8 +2,8 @@
 SELECT * FROM directory_users WHERE id = @id;
 
 -- name: UpsertDirectoryUser :exec
-INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, updated_at)
-VALUES (@id, @username, @email, @name, @picture, @status, @role_ids, @admin, @has_passkey, now())
+INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, passkey_key_ids, updated_at)
+VALUES (@id, @username, @email, @name, @picture, @status, @role_ids, @admin, @has_passkey, COALESCE(@passkey_key_ids::text[], '{}'), now())
 ON CONFLICT (id) DO UPDATE SET
     username = EXCLUDED.username,
     email = EXCLUDED.email,
@@ -13,6 +13,7 @@ ON CONFLICT (id) DO UPDATE SET
     role_ids = EXCLUDED.role_ids,
     admin = EXCLUDED.admin,
     has_passkey = EXCLUDED.has_passkey,
+    passkey_key_ids = EXCLUDED.passkey_key_ids,
     updated_at = now();
 
 -- name: DeleteDirectoryUser :execrows
@@ -140,3 +141,7 @@ SELECT * FROM feed_items WHERE kind = 'revocation' ORDER BY seq;
 
 -- name: MaxFeedSeq :one
 SELECT COALESCE(MAX(seq), 0)::bigint AS seq FROM feed_items;
+
+-- name: ListRoutesForService :many
+-- Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).
+SELECT route_id, machine_id, service, host FROM directory_machine_routes WHERE machine_id = @machine_id AND service = @service ORDER BY route_id;

@@ -21,7 +21,8 @@ func TestLocalResetGrantAddedToOwnerAndNewSigners(t *testing.T) {
 	doc.Version = uint64(version)
 	doc.PrevHash = head
 	doc.IssuedAt = policy.NewTimestamp(time.Now())
-	doc.Signers = []policy.SignerChain{chainOf(f.users["admin"])}
+	// A PERSONAL reset names the owner's new chain root (PROTOCOL.md 12.1, G): any other signer is refused.
+	doc.Signers = []policy.SignerChain{chainOf(f.users["owner"])}
 	doc.Grants = append(doc.Grants, grantDoc(f.users["grantee"].id.String(), "user", policy.KeyIDFor(f.users["grantee"].pub)))
 	payload, err := jcs.Marshal(doc)
 	if err != nil {
@@ -35,7 +36,7 @@ func TestLocalResetGrantAddedToOwnerAndNewSigners(t *testing.T) {
 	f.expect(f.call("POST", "/api/v1/machines/"+gpu.String()+"/policy", "owner", policy.NewEnvelope(payload, sig)), http.StatusCreated, "local reset")
 
 	ctx := t.Context()
-	for _, who := range []string{"owner", "admin"} {
+	for _, who := range []string{"owner"} {
 		var count int
 		if err := f.st.Pool().QueryRow(ctx,
 			"SELECT count(*) FROM bridge_outbox WHERE payload->>'topic' = 'connect.grant_added' AND payload->>'recipient' = $1 AND payload->'data'->>'machineName' = 'gpu1'",
@@ -88,11 +89,11 @@ func TestLocalResetNoticesReplacedSigners(t *testing.T) {
 		}
 		f.expect(f.call("POST", "/api/v1/machines/"+gpu.String()+"/policy", "owner", policy.NewEnvelope(payload, sig)), http.StatusCreated, "local reset")
 	}
-	sign([]policy.SignerChain{chainOf(f.users["member"])}, nil)
+	sign([]policy.SignerChain{chainOf(f.users["owner"])}, nil)
 	g := grantDoc(f.users["grantee"].id.String(), "user", policy.KeyIDFor(f.users["grantee"].pub))
-	sign([]policy.SignerChain{chainOf(f.users["admin"])}, &g)
+	sign([]policy.SignerChain{chainOf(f.users["owner"])}, &g)
 
-	for _, who := range []string{"owner", "admin", "member"} {
+	for _, who := range []string{"owner"} {
 		var count int
 		if err := f.st.Pool().QueryRow(t.Context(),
 			"SELECT count(*) FROM bridge_outbox WHERE payload->>'topic' = 'connect.grant_added' AND payload->>'recipient' = $1 AND payload->'data'->>'machineName' = 'gpu1'",
@@ -102,5 +103,31 @@ func TestLocalResetNoticesReplacedSigners(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("grant_added rows for %s: %d, want 1", who, count)
 		}
+	}
+}
+
+// TestLocalResetSignersMustBeOwner: a reset-lock version on a PERSONAL machine that names another account as signer
+// is refused with 422 reset_signer_not_owner, and nothing is stored (PROTOCOL.md 12.1, G).
+func TestLocalResetSignersMustBeOwner(t *testing.T) {
+	f := newFixture(t)
+	gpu, machinePriv := f.enrollMachineKey("owner", "gpu8", "PERSONAL")
+	version, head, doc := f.draftOf("owner", gpu)
+	doc.Version = uint64(version)
+	doc.PrevHash = head
+	doc.IssuedAt = policy.NewTimestamp(time.Now())
+	doc.Signers = []policy.SignerChain{chainOf(f.users["admin"])}
+	payload, err := jcs.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machinePub := machinePriv.Public().(ed25519.PublicKey)
+	sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(machinePub), Type: policy.KeyTypeEd25519, Public: machinePub}, machinePriv, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectProblem(t, f.call("POST", "/api/v1/machines/"+gpu.String()+"/policy", "owner", policy.NewEnvelope(payload, sig)),
+		http.StatusUnprocessableEntity, "reset_signer_not_owner")
+	if after, _, _ := f.draftOf("owner", gpu); after != version {
+		t.Fatalf("a refused reset changed the machine: version %d, was %d", after, version)
 	}
 }

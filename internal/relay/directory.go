@@ -106,6 +106,8 @@ type revocationRec struct {
 	subjectID string
 	// revokedAtChainSeq is set for device_key items only (PROTOCOL.md section 12.2).
 	revokedAtChainSeq uint64
+	// revokedAtHeadHash is the canonical chain head at revokedAtChainSeq (PROTOCOL.md 12.1a), set with it.
+	revokedAtHeadHash string
 }
 
 func newDirectory() *directory {

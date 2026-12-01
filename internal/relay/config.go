@@ -52,6 +52,14 @@ type Config struct {
 
 	// MaxStreamsPerMachine is the concurrent data stream ceiling per target machine (at most 4096).
 	MaxStreamsPerMachine int
+	// MaxStreamsPerUserPerMachine, MaxStreamsPerDevicePerMachine and MaxPublicStreamsPerMachine are protective budgets
+	// on one target: one requester user, one requester device, and the anonymous public-route requests (Traefik). Each
+	// is a separate budget, so one user or the public traffic cannot take the whole machine (PROTOCOL.md 8.8, F).
+	MaxStreamsPerUserPerMachine   int
+	MaxStreamsPerDevicePerMachine int
+	MaxPublicStreamsPerMachine    int
+	// ProofTimeout bounds the relay's wait for connect-api's directory proof (PROTOCOL.md 12.1a).
+	ProofTimeout time.Duration
 	// ShutdownGrace bounds how long streams may finish after a shutdown starts.
 	ShutdownGrace time.Duration
 	// InsecureInternal disables mTLS on the internal API and the feed client. It is for tests and
@@ -80,8 +88,13 @@ func DefaultConfig() Config {
 		InternalAddr:         ":8443",
 		MetricsAddr:          ":9100",
 		MaxStreamsPerMachine: transport.MaxConcurrentStreamsPerMachine,
-		ShutdownGrace:        10 * time.Second,
-		LogLevel:             "info",
+		// Protective limits, not quotas: a single user or device cannot hold more than these streams on one machine.
+		MaxStreamsPerUserPerMachine:   256,
+		MaxStreamsPerDevicePerMachine: 64,
+		MaxPublicStreamsPerMachine:    256,
+		ProofTimeout:                  2 * time.Second,
+		ShutdownGrace:                 10 * time.Second,
+		LogLevel:                      "info",
 	}
 }
 
@@ -120,6 +133,26 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%sMAX_STREAMS: %w", EnvPrefix, err)
 		}
 		cfg.MaxStreamsPerMachine = n
+	}
+	for name, dst := range map[string]*int{
+		"MAX_STREAMS_PER_USER":   &cfg.MaxStreamsPerUserPerMachine,
+		"MAX_STREAMS_PER_DEVICE": &cfg.MaxStreamsPerDevicePerMachine,
+		"MAX_PUBLIC_STREAMS":     &cfg.MaxPublicStreamsPerMachine,
+	} {
+		if v := get(name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s%s: %w", EnvPrefix, name, err)
+			}
+			*dst = n
+		}
+	}
+	if v := get("PROOF_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%sPROOF_TIMEOUT: %w", EnvPrefix, err)
+		}
+		cfg.ProofTimeout = d
 	}
 	if v := get("SHUTDOWN_GRACE"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -190,6 +223,18 @@ func (c Config) Validate() error {
 	}
 	if c.MaxStreamsPerMachine < 1 || c.MaxStreamsPerMachine > transport.MaxConcurrentStreamsPerMachine {
 		return fmt.Errorf("%sMAX_STREAMS: must be between 1 and %d", EnvPrefix, transport.MaxConcurrentStreamsPerMachine)
+	}
+	for name, n := range map[string]int{
+		"MAX_STREAMS_PER_USER":   c.MaxStreamsPerUserPerMachine,
+		"MAX_STREAMS_PER_DEVICE": c.MaxStreamsPerDevicePerMachine,
+		"MAX_PUBLIC_STREAMS":     c.MaxPublicStreamsPerMachine,
+	} {
+		if n < 1 || n > transport.MaxConcurrentStreamsPerMachine {
+			return fmt.Errorf("%s%s: must be between 1 and %d", EnvPrefix, name, transport.MaxConcurrentStreamsPerMachine)
+		}
+	}
+	if c.ProofTimeout <= 0 || c.ProofTimeout > 30*time.Second {
+		return fmt.Errorf("%sPROOF_TIMEOUT: must be in (0, 30s]", EnvPrefix)
 	}
 	if c.ShutdownGrace <= 0 || c.ShutdownGrace > time.Minute {
 		return fmt.Errorf("%sSHUTDOWN_GRACE: must be in (0, 1m]", EnvPrefix)
