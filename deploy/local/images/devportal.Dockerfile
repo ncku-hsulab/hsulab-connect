@@ -2,8 +2,6 @@
 # Never used for a release: release images come from the root Dockerfile, which does not build this.
 FROM golang:1.27 AS build
 WORKDIR /src
-# Temporary local replace of the protocol module: the named context `protocol` (see compose.yaml).
-COPY --from=protocol . /hsulab-connect-protocol
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
