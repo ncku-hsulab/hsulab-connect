@@ -1833,7 +1833,9 @@ phase 2 protocol release (see the design addendum below) instead of here.
 
 ### 12.3 Design addendum: login-bound browser signing and approval on another device (signing UX phases 2–3, PROPOSAL, 2026-12-03)
 
-Status: **proposal for the user's review. Nothing below is implemented.** The decisions it implements are binding
+Status: **approved by the user on 2026-12-03 ("照建議做"): Q-S1 to Q-S4 are decided as recommended** (accept the
+backdating residual; `device-link/1` is high-risk; number matching for CLI sign-in pushes; push every session
+signature). The decisions it implements are binding
 (workspace `SECURITY-UX-PLAN-2026-12.md`, "Decisions you made (2026-12-03)"): the sign-in Passkey alone authorizes the
 browser to sign for the whole sign-in; high-risk actions more than 10 minutes after that sign-in need one more Passkey or
 an approval on another device; approval on another device is the general fallback; a first Passkey binds in 2 prompts;
