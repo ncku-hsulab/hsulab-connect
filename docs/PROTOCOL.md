@@ -1988,3 +1988,41 @@ the trust never passes through Portal. The open points are listed in Q-S1 to Q-S
 - **Q-S4. Notifications per signature.** Decision 1 says every signature notifies. Push every one to the person's other
   devices, or push only high-risk ones and list the rest in the notification centre? Recommendation: push every one for
   now, as decided; revisit after a month of use.
+
+#### 12.3.9 Implementation notes (2026-12-03)
+
+- **Session keys never sign chain links** (stricter than Q-S2). Chain links are permanent and every verifier replays
+  them for years; a delegation expires after 30 days, so a link signed through one could not be replayed later.
+  Adding a computer or a Passkey therefore always needs a chain key: a Passkey prompt, a CLI device, or an approval
+  on another device whose signer is a chain key. In 12.3.7, "Add a second Passkey" stays 2 (create, then the
+  existing Passkey signs) and "Second computer CLI login" stays 1. Pinning Portal's SSH keys
+  (`hsulab.portal-key-pin/1`) is high-risk like an SSH grant.
+- Protocol module (hsulab-connect-protocol, branch `signing-ux-p2`): `KeyTypeP256`, `SessionKeyDoc`,
+  `ChainProof.Delegation`, `Verifier.Now`, `MachineState.Previous`, `HighRisk`, `CheckHighRisk`, codes
+  `session_key_invalid`, `session_key_expired`, `session_key_stale`, `issued_before_previous`. Vectors
+  `session-key.json`. Until v0.3.0 is tagged, Connect and the CLI use a local `replace`.
+- **Connect API (contract for the dashboard, Portal and the CLI):**
+  - `POST /session-keys {delegation}` → 201 `{id, keyId, label, issuedAt, expiresAt}`. 422 `session_key_invalid`,
+    `session_key_expired`, `passkey_not_in_chain` (the delegating Passkey is not an active chain member and the
+    chain is not empty), `passkey_not_registered`, `issued_at_not_recent` (issuedAt more than 5 minutes from the
+    clock). On an empty chain of an account whose registered Passkey signed, the implicit root is stored with it
+    (`connect.chain_created`, method `passkey`). A second delegation for the same `keyId` and caller replaces the
+    first (a re-bind). The JWT's `sid` is stored with the key.
+  - `GET /device-keys` gains `sessionKeys: [{id, keyId, label, issuedAt, expiresAt, lastUsedAt, current}]`
+    (`current`: registered by this token's `sid`); chain `items` are unchanged.
+  - `POST /session-keys/{id}/revoke` → 200. Revocation also follows `directory_revoked_sessions` (the `sid`),
+    removal of the delegating Passkey from the chain, and expiry; all go out on the revocation feed.
+  - Uploads: an envelope with a `p256` signature is accepted only when the key is registered to the caller, not
+    revoked, registered under the token's `sid` (`session_key_other_session` otherwise), and the document's
+    `issuedAt` is within 5 minutes of the clock (`issued_at_not_recent`). The client adds its own `delegation`
+    to the proof of its chain; drafts are unchanged.
+  - Every accepted envelope with a session signature queues `connect.session_signed`
+    `{deviceLabel, documentKind, machineName?, highRisk}` to the signer.
+  - Phase 3: `POST /signing-requests {payload, documentKind, machineId?}` → 201 `{id, expiresAt}` (5 minutes, at
+    most 3 open per person, payload canonical JCS ≤ 64 KiB); `GET /signing-requests` (the caller's open requests,
+    for other devices and `hsulab approve`); `GET /signing-requests/{id}` → `{id, payload, documentKind,
+    machineName?, deviceLabel, createdAt, expiresAt, status: PENDING|SIGNED|DENIED|EXPIRED, signature?, chains?}`;
+    `POST /signing-requests/{id}/signature {signature, chains}` (from another session than the requester's;
+    the signature must verify over the payload against the caller's own chain or session key, else 422);
+    `POST /signing-requests/{id}/deny`. Queues `connect.signing_request` `{requestId, deviceLabel,
+    documentKind, machineName?}`, excluding the requesting `sid` from push.
