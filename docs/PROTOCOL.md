@@ -2071,3 +2071,37 @@ clarifications and deviations:
   pending root when the same Passkey signs the bundle) before the 0-prompt ChainBootstrap of 12.3.7 covers enrollment.
 - Tests: `internal/api/session_keys_test.go` (`TestSessionKeyRegistration`, `TestSessionSignedUploads`,
   `TestSessionKeysFollowSignOut`, `TestSigningRequestFlow`).
+
+#### 12.3.11 Implementation status (2026-12-03, branches `signing-ux-p2`, not released)
+
+- Protocol module `signing-ux-p2`: 558681b (session keys, delegations, high-risk rule, vectors), a follow-up that keeps
+  the genesis as `MachineState.Previous`, and eacb4d3: **an enrollment bundle signed by an implicit passkey root's own Passkey
+  completes the root**, so the first machine of a chain the sign-in rooted can be enrolled (the gap 12.3.10 reported).
+- Connect: c887c0f (this section's contract, with the deviations in 12.3.10). CLI: 35c7509 (`hsulab approve`,
+  `auth login --device --user`, hsulabd re-verifies a stored version as of its own `issuedAt`, so an expired
+  delegation never unloads a policy it signed). Portal: 917c37d (API), 484688b + c1a575b + e7b7163 (dashboard).
+- Signer choice in the dashboard: this browser's key when Connect has its delegation and the document allows it
+  (policies, account removals, Portal key pins; high-risk only within 10 minutes), else a Passkey signs that
+  document directly (one prompt; the re-bind form is used by 建立簽名鏈), else 「用其他裝置核准」.
+- Before release: tag protocol v0.3.0 and drop the local `replace` in Connect and the CLI; release hsulabd before the
+  dashboard turns session signing on for a machine (older daemons refuse `p256`); Portal must accept the new P3 topics
+  before Connect sends them (a refused batch is retried as a whole).
+
+Passkey prompts per flow (a tap on 「簽署」「核准」 is not a prompt):
+
+| Flow | Before (2026-12-02) | Now |
+|---|---|---|
+| Sign in with a Passkey | 1 | 1, and it authorizes this browser |
+| Share a machine, change services, remove an account (signed in < 30 days) | 1 | 0 |
+| Grant SSH or admin, within 10 minutes of the sign-in | 1 | 0 |
+| Grant SSH or admin, later | 1 | 1 (or one tap on another device) |
+| Account with a Passkey but no chain, first action | 2 | 1 (roots the chain and authorizes the browser), then 0 |
+| No Passkey yet, first action | 3–4 | 2 (create, then the one above) |
+| Enroll the first machine | 2 | 1 (an enrollment bundle is a chain entry: a Passkey signs it) |
+| Add a second Passkey | 2 | 2 (a chain link always needs a chain key) |
+| NAS password with its encrypted copy | 2 | 1 |
+| Chain reset | 1 + re-check + a CLI step | 1 |
+| Second computer CLI login | 1 + a second page | 1, in the same tab |
+| CLI-started chain gains a Passkey | impossible | create + `hsulab device approve` |
+| This device has no Passkey | dead end | 0 here, one tap on another device |
+| iOS app approves a CLI sign-in | sign in again in Safari | pick the matching number in the app |
