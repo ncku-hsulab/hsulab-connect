@@ -15,7 +15,7 @@ require (
 	github.com/google/uuid v1.6.0 // UUID type used by the sqlc overrides in sqlc.yaml
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jackc/pgx/v5 v5.13.0 // driver for the sqlc-generated store (internal/store/db)
-	github.com/ncku-hsulab/hsulab-connect-protocol v0.2.0
+	github.com/ncku-hsulab/hsulab-connect-protocol v0.3.0
 	github.com/oapi-codegen/runtime v1.9.1 // runtime for the generated Connect API types (internal/api/gen)
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/quic-go/quic-go v0.66.0
@@ -82,6 +82,3 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
-
-// Login-bound browser signing (PROTOCOL.md 12.3): drop when hsulab-connect-protocol v0.3.0 is tagged.
-replace github.com/ncku-hsulab/hsulab-connect-protocol => ../protocol-signing-p2
