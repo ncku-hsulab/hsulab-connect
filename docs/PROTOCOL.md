@@ -1830,3 +1830,159 @@ for the `root` form; the dashboard uses `chainRoot` (one Passkey prompt, no sepa
 than a device link (an enrollment genesis, a policy) needs `pkg/policy` to trust an implicit passkey root for a
 signature that the same passkey makes on the enclosing document. That changes `hsulabd`'s verifier, so it ships with the
 phase 2 protocol release (see the design addendum below) instead of here.
+
+### 12.3 Design addendum: login-bound browser signing and approval on another device (signing UX phases 2–3, PROPOSAL, 2026-12-03)
+
+Status: **proposal for the user's review. Nothing below is implemented.** The decisions it implements are binding
+(workspace `SECURITY-UX-PLAN-2026-12.md`, "Decisions you made (2026-12-03)"): the sign-in Passkey alone authorizes the
+browser to sign for the whole sign-in; high-risk actions more than 10 minutes after that sign-in need one more Passkey or
+an approval on another device; approval on another device is the general fallback; a first Passkey binds in 2 prompts;
+the trust never passes through Portal. The open points are listed in Q-S1 to Q-S4 at the end.
+
+#### 12.3.1 Keys
+
+| Key | Algorithm | Where | Trusted because |
+|---|---|---|---|
+| Session key | ECDSA P-256 (WebCrypto, `extractable: false`) | IndexedDB of one browser profile or one installed PWA | a `hsulab.session-key/1` document signed by a Passkey that is an active member of the person's chain |
+
+- `keyId = "sha256:" + hex(SHA-256(point))`, `point` the 65-byte uncompressed key `0x04 ‖ X ‖ Y`.
+- The browser makes the key before the sign-in assertion and never exports it. Sign-out deletes it. A PWA and the browser
+  it was installed from have separate keys (separate storage), and each is listed as its own signing device.
+- A session key is **not a chain member**. It is never a root, never signs `hsulab.session-key/1` or
+  `hsulab.chain-root/1`, and no link adds it. Connect never trusts a session key that Portal vouches for: only the
+  Passkey's signature makes it a signer, and every verifier (Connect and `hsulabd`) checks that signature itself.
+
+#### 12.3.2 Document `hsulab.session-key/1`
+
+```
+{ type: "hsulab.session-key/1",
+  publicKey: "<base64url, 65 bytes>", keyId: "sha256:…",
+  label: "<1–80, as for device links>",            // 「Safari · MacBook」, 「HsuLab App · iPhone」
+  nonce: "<base64url, Portal's sign-in challenge>",
+  issuedAt: "YYYY-MM-DDTHH:MM:SSZ",                // the sign-in time ("authAt")
+  expiresAt: "YYYY-MM-DDTHH:MM:SSZ" }              // at most issuedAt + 30 days
+```
+
+- There is no `userId`: a discoverable sign-in does not know the account before the assertion. The chain proof (12.3.4)
+  binds the account, and the Passkey belongs to one account (`passkeyKeyIds`).
+- **Sign-in.** Portal issues `nonce` (single use, 2 minutes, as today's challenge). The browser builds the document, and
+  the WebAuthn challenge is `base64url(SHA-256(JCS(document)))`, exactly as for any signed document (§3.3, UV required).
+  Portal checks: `nonce` is its own and unused, `issuedAt` within 2 minutes of its clock, `expiresAt` not after
+  `issuedAt + 30 days` nor after the session's end, then the assertion as today with that expected challenge. Portal
+  stores nothing new and forwards nothing: the browser keeps `{payload, signatures: [webauthn]}` and registers it with
+  Connect itself (12.3.5). A browser without WebCrypto P-256 or IndexedDB signs in as today (challenge = nonce) and has
+  no session key.
+- **Re-bind.** 確認是你本人 with a Passkey uses the same form with a fresh nonce: one assertion renews Portal's
+  `verifiedAt` and issues a new `session-key/1` for the same key with a new `issuedAt`. It is how a high-risk action after
+  10 minutes is unlocked (12.3.3). The previous document is superseded on Connect.
+
+#### 12.3.3 Signatures and the high-risk rule
+
+- New signature type `{"type": "p256", "keyId": "sha256:…", "signature": "<base64url, 64 bytes r‖s>"}`: ECDSA P-256 with
+  SHA-256 over the payload bytes (WebCrypto's IEEE P1363 form). Verifiers accept high-S and low-S (signatures are never
+  used as identifiers).
+- **High-risk documents**, decided by the verifier from the document and, for a policy, the previous accepted version:
+  1. `machine-policy/1` that adds or widens SSH: a grant gains SSH or SSH accounts, `ssh.accountMap` or
+     `adminsAllowed.sshAccounts` gains an account, `ssh.enabled` or `ssh.sharedServer.enabled` turns on, or
+     `sharedServer.groups` grows;
+  2. `machine-policy/1` that adds a signer or turns on `adminsAllowed.tunnel` (granting admin);
+  3. `device-link/1` (any key joining the chain; see Q-S2);
+  4. `join-token/1` (lab administration).
+- A `p256` signature counts for a high-risk document only when `delegation.issuedAt − 5 min ≤ document.issuedAt ≤
+  delegation.issuedAt + 10 min`. Otherwise the verifier answers `session_key_stale`, and the dashboard asks for one more
+  Passkey (a re-bind) or an approval on another device. Lower-risk documents (sharing without SSH, services, removals,
+  revocations, a lower-risk policy) are accepted for the whole life of the delegation.
+- **Backdating.** `issuedAt` is written by the signer, so two more checks bound it: Connect refuses any upload signed only
+  by session keys whose `issuedAt` differs from its clock by more than 5 minutes (`issued_at_not_recent`), and `hsulabd`
+  refuses a session-signed high-risk policy whose `issuedAt` is earlier than the previous accepted version's. Residual
+  risk: someone who holds a stolen session key **and** controls Connect could date a high-risk change into the first 10
+  minutes of that sign-in (no earlier than the machine's last policy). See Q-S1.
+- `MachineState` keeps `PrevIssuedAt` and the previous version's SSH and signer summary for these checks.
+
+#### 12.3.4 Chain proofs with a delegation
+
+- `ChainProof` gains `delegation` (optional): the `session-key/1` envelope. `trustedChainKeys` replays `links` as today
+  and, when the root is pinned and `delegation` is present, trusts the session key for this envelope only if: the
+  delegation is signed (WebAuthn, UP and UV) by a PASSKEY that is an active member of this proven chain and not revoked;
+  `now < expiresAt` and `issuedAt ≤ now + 5 min` on the verifier's clock; the session key is not in `revokedDeviceKeyIds`.
+  The trusted key carries its `issuedAt` for 12.3.3. Limits: still 8 proofs, 32 links; one delegation per proof.
+- **The first signature doubles as the root** (decision 4, and the item deferred from phase 1): a proof whose links are
+  only an implicit passkey root (pending, PK-1) trusts that root key when the same Passkey signs the proof's
+  `delegation` or the envelope itself. This is the D6 rule ("the root is trusted through the document the same Passkey
+  signs") extended from device links to any document. Connect stores the implicit root when it first accepts such a proof
+  for a registered Passkey of an empty chain (`passkeyKeyIds`), and queues `connect.chain_created` (`method: "passkey"`).
+- Vectors: `testdata/vectors/session-key.json` (valid delegation, expired, revoked key, delegation by a CLI key, by a
+  passkey of another chain, by an unlinked passkey, high-risk inside and outside 10 minutes, backdated against
+  `PrevIssuedAt`, pending root completed by its own delegation, pending root with another signer).
+
+#### 12.3.5 Connect
+
+- `POST /session-keys {delegation}`: verifies the document and the Passkey's signature, requires that Passkey to be an
+  active chain member of the caller (or, on an empty chain, a registered Passkey of the caller: the delegation then roots
+  the chain, 12.3.4), `issuedAt` within 5 minutes, and stores `{keyId, publicKey, label, sid, issuedAt, expiresAt,
+  passkeyKeyId}` with the JWT's `sid`. A re-bind for the same `keyId` replaces the stored delegation.
+- `GET /device-keys` lists session keys as `kind: "SESSION"` (with `label`, `lastUsedAt`, `expiresAt`), outside the
+  chain order; `POST /device-keys/{id}/revoke` revokes one. A session key is also revoked when its `sid` is in
+  `directory_revoked_sessions` (sign-out, 「登出全部」, admin), when its Passkey leaves the chain, or at `expiresAt`.
+  Revocations go out on the existing feed (`revokedDeviceKeyIds`, position at the chain length at revocation; 12.1a A
+  applies unchanged).
+- Draft responses (`GET /machines/{id}/policy/draft`, pending links, enrollment previews) gain the delegation in their
+  `chains` when the caller's browser registered one, so the client attaches it without assembling proofs.
+- A document signed by a session key is accepted only from a token whose `sid` is the key's `sid`.
+- Every accepted document signed by a session key queues P3 `connect.session_signed` `{deviceLabel, documentKind,
+  machineName?, highRisk}` to the signer: decision 1, "every signature still notifies". Portal shows it in the
+  notification centre and pushes it to the person's other devices (topic 安全, cannot be switched off, like
+  `chain_created`).
+- `hsulabd` needs protocol v0.3.0 for `p256` and delegations. The machine view carries `daemonVersion`; for an older
+  daemon the dashboard signs with a Passkey as today.
+
+#### 12.3.6 Approval on another device (phase 3)
+
+- `POST /signing-requests {payload, kind, machineId?}` (browser, JWT): Connect stores the canonical payload, the
+  requesting `sid` and its device label, for 5 minutes, at most 3 open per person, and queues P3
+  `connect.signing_request` `{requestId, deviceLabel, documentKind, machineName?}`. Portal pushes it to the person's
+  other signed-in devices and PWAs (not to the requesting session), and `hsulab approve` lists the open requests.
+- The approving device opens `/connect/approve/<id>` (a ceremony screen) and renders the summary **from the payload
+  bytes** with the same code that renders its own reviews, with the requesting device and time. One tap 「核准」 signs with
+  that device's own signer under the usual rules: its session key (12.3.3), a Passkey, or the CLI key. It posts
+  `{signature, chains}` to `POST /signing-requests/{id}/signature`. 「拒絕」 closes the request. Connect never signs: it
+  stores the signature, and the requesting page builds the envelope and uploads it as for any signature, so machines
+  verify it as usual.
+- **CLI sign-in from a signed-in app.** `hsulab auth login --device` may send `login_hint` (the account it last signed in
+  to, or one the person types). Portal then pushes 「要讓 hsulab 在「<host>」登入？」 to that account's signed-in devices,
+  with two digits that the terminal shows; the person picks the matching number and taps 核准 (number matching, because
+  anyone can type a user name). Approval completes the device grant as on `/device`, so an iOS PWA user never signs in
+  again in Safari. The same screen offers to add the computer's key (D6) and signs it with the session key within the
+  rules of 12.3.3.
+
+#### 12.3.7 Prompt counts (Passkey prompts; a tap on 「簽署」 or 「核准」 is not a prompt)
+
+| Flow | Before (2026-12-02) | After phase 1 | After phases 2–3 |
+|---|---|---|---|
+| Sign in with a Passkey | 1 | 1 | 1 (also authorizes this browser) |
+| Share a machine / change services (signed in < 30 days) | 1 | 1 | 0 |
+| Grant SSH or admin, within 10 min of sign-in | 1 | 1 | 0 |
+| Grant SSH or admin, later | 1 | 1 | 1 (re-bind, or approve on another device) |
+| First action with a Passkey and no chain (ChainBootstrap) | 2 | 2 | 0 (the sign-in roots the chain) |
+| First action, no Passkey yet (bind) | 3–4 | 3 | 2 (create + one signature that roots and binds) |
+| Add a second Passkey | 2 | 2 | 1 (create; the session key signs its link within 10 min) |
+| NAS password with encrypted copy | 2 | 1 | 1 |
+| Chain reset | 1 + re-check + CLI step | 1 | 1 |
+| Second computer CLI login | 1 + a second page | 1, same tab | 0 within 10 min of sign-in, else 1 |
+| CLI chain started with no Passkey, add a Passkey | impossible | create + `hsulab device approve` | same |
+| No Passkey on this device (e.g. a lab PC) | dead end | dead end | 0 here, 1 tap on another device |
+| iOS PWA: approve a CLI sign-in | sign in again in Safari | same | 1 tap in the app |
+
+#### 12.3.8 Questions for the user
+
+- **Q-S1. Backdating residual.** Accept the residual of 12.3.3 (stolen session key plus control of Connect), or also make
+  `hsulabd` refuse a session-signed high-risk change whose `issuedAt` is more than 10 minutes behind its own clock (an
+  offline machine then needs the owner to sign again with a Passkey when it comes back)? Recommendation: accept; the
+  stricter rule turns every offline machine into a pending re-sign.
+- **Q-S2. Adding a device is high-risk.** A stolen session key could add a permanent CLI key. Treat `device-link/1` as
+  high-risk (10 minutes, then a Passkey)? Recommendation: yes.
+- **Q-S3. Number matching for CLI sign-in pushes.** Two digits shown in the terminal and picked on the phone.
+  Recommendation: yes; without it anyone who knows a user name can send approval prompts.
+- **Q-S4. Notifications per signature.** Decision 1 says every signature notifies. Push every one to the person's other
+  devices, or push only high-risk ones and list the rest in the notification centre? Recommendation: push every one for
+  now, as decided; revisit after a month of use.
