@@ -38,6 +38,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -389,6 +390,13 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		if err := c.replaceAll(ctx, q, snap); err != nil {
 			return err
+		}
+		// A sign-in that ended (sign-out, 登出全部, an administrator) takes its browser signing keys with it
+		// (PROTOCOL.md 12.3.5). The revocations go out on the device-key feed.
+		if n, err := sessionkeys.RevokeSignedOut(ctx, q); err != nil {
+			return err
+		} else if n > 0 {
+			c.log.Info("session keys revoked with their sign-in", "count", n)
 		}
 		keep := map[string]bool{}
 		for _, u := range *snap.Users {

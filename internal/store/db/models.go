@@ -353,6 +353,39 @@ type RelayHeartbeat struct {
 	SeenAt pgtype.Timestamptz
 }
 
+type SessionKey struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	KeyID        string
+	PublicKey    []byte
+	Label        string
+	Sid          string
+	PasskeyKeyID string
+	Delegation   []byte
+	IssuedAt     pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	CreatedAt    pgtype.Timestamptz
+	LastUsedAt   pgtype.Timestamptz
+	RevokedAt    pgtype.Timestamptz
+	RevokeReason pgtype.Text
+}
+
+type SigningRequest struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	RequesterSid string
+	DeviceLabel  string
+	Payload      []byte
+	DocumentKind string
+	MachineID    uuid.NullUUID
+	Status       string
+	Signature    []byte
+	Chains       []byte
+	CreatedAt    pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	DecidedAt    pgtype.Timestamptz
+}
+
 type SshCaKey struct {
 	ID               uuid.UUID
 	PublicKey        string

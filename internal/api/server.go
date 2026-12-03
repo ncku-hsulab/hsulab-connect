@@ -176,6 +176,15 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("GET "+APIPrefix+"/device-link-requests/{code}", auth(s.getPendingLink))
 	route("POST "+APIPrefix+"/device-keys/pending/{code}/link", auth(s.linkPendingDevice))
 
+	// Login-bound browser signing and approval on another device (PROTOCOL.md 12.3.9).
+	route("POST "+APIPrefix+"/session-keys", auth(s.registerSessionKey))
+	route("POST "+APIPrefix+"/session-keys/{id}/revoke", auth(s.revokeSessionKey))
+	route("POST "+APIPrefix+"/signing-requests", auth(s.createSigningRequest))
+	route("GET "+APIPrefix+"/signing-requests", auth(s.listSigningRequests))
+	route("GET "+APIPrefix+"/signing-requests/{id}", auth(s.getSigningRequest))
+	route("POST "+APIPrefix+"/signing-requests/{id}/signature", auth(s.signSigningRequest))
+	route("POST "+APIPrefix+"/signing-requests/{id}/deny", auth(s.denySigningRequest))
+
 	route("POST "+APIPrefix+"/ssh/certificates", auth(s.createSSHCertificate))
 	route("GET "+APIPrefix+"/ssh/ca.pub", s.getSSHCAPublicKey)
 

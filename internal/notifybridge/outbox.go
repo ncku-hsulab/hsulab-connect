@@ -28,6 +28,10 @@ const (
 	// TopicChainReset announces that a user's chain was reset: the old root is gone (PROTOCOL.md 12.1a, first run).
 	// Portal must allow the topic before Connect sends it; see CONNECT_CHAIN_RESET_NOTIFY.
 	TopicChainReset = "connect.chain_reset"
+	// TopicSessionSigned tells the signer that a browser session key signed a document (PROTOCOL.md 12.3.5).
+	TopicSessionSigned = "connect.session_signed"
+	// TopicSigningRequest asks the person's other devices to sign for a browser that cannot (PROTOCOL.md 12.3.6).
+	TopicSigningRequest = "connect.signing_request"
 )
 
 // Action is an action button attached to a push notification (D4).

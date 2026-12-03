@@ -171,6 +171,10 @@ func (j *Job) Sweep(ctx context.Context) error {
 		// Session activity and removal documents are kept 30 days (PROTOCOL.md 12.1a, T-B2).
 		func() (int64, error) { return q.DeleteMachineSessionsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteAccountRemovalDocumentsBefore(ctx, pgTS(cutoff)) },
+		// Browser session keys last at most 30 days; their rows go 30 days after expiry, signing requests 30 days
+		// after they were made (PROTOCOL.md 12.3.9).
+		func() (int64, error) { return q.DeleteSessionKeysExpiredBefore(ctx, pgTS(cutoff)) },
+		func() (int64, error) { return q.DeleteSigningRequestsCreatedBefore(ctx, pgTS(cutoff)) },
 	}
 	for _, step := range steps {
 		if _, err := step(); err != nil {

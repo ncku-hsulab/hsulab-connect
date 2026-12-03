@@ -872,6 +872,48 @@ func (e ServiceViewProtocol) Valid() bool {
 	}
 }
 
+// Defines values for SigningRequestStatus.
+const (
+	SigningRequestStatusDENIED  SigningRequestStatus = "DENIED"
+	SigningRequestStatusEXPIRED SigningRequestStatus = "EXPIRED"
+	SigningRequestStatusPENDING SigningRequestStatus = "PENDING"
+	SigningRequestStatusSIGNED  SigningRequestStatus = "SIGNED"
+)
+
+// Valid indicates whether the value is a known member of the SigningRequestStatus enum.
+func (e SigningRequestStatus) Valid() bool {
+	switch e {
+	case SigningRequestStatusDENIED:
+		return true
+	case SigningRequestStatusEXPIRED:
+		return true
+	case SigningRequestStatusPENDING:
+		return true
+	case SigningRequestStatusSIGNED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SigningRequestDecisionStatus.
+const (
+	SigningRequestDecisionStatusDENIED SigningRequestDecisionStatus = "DENIED"
+	SigningRequestDecisionStatusSIGNED SigningRequestDecisionStatus = "SIGNED"
+)
+
+// Valid indicates whether the value is a known member of the SigningRequestDecisionStatus enum.
+func (e SigningRequestDecisionStatus) Valid() bool {
+	switch e {
+	case SigningRequestDecisionStatusDENIED:
+		return true
+	case SigningRequestDecisionStatusSIGNED:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreatePendingDeviceLinkJSONBodyKind.
 const (
 	CreatePendingDeviceLinkJSONBodyKindCLI     CreatePendingDeviceLinkJSONBodyKind = "CLI"
@@ -1312,6 +1354,13 @@ type ApproveRequestBody struct {
 	Policy Envelope `json:"policy"`
 }
 
+// ChainProof defines model for ChainProof.
+type ChainProof struct {
+	// Delegation A `hsulab.session-key/1` envelope signed by a Passkey of this chain (PROTOCOL.md 12.3.4).
+	Delegation *Envelope  `json:"delegation,omitempty"`
+	Links      []Envelope `json:"links"`
+}
+
 // ChainRootRequest A passkey signs its own chain root on the dashboard's 簽名裝置 page. The payload is the canonical
 // `hsulab.chain-root/1` document `{type, userId, credentialId, publicKey, issuedAt}`, signed by that passkey
 // with WebAuthn (UP and UV). `userId` must equal the signed-in person, and `issuedAt` must be within five
@@ -1378,6 +1427,16 @@ type CreateEnrollmentRequestKind string
 type CreateJoinTokenRequest struct {
 	// Document Signed join-token/1 document (type `hsulab.join-token/1`), carrying `tokenHash`.
 	Document Envelope `json:"document"`
+}
+
+// CreateSigningRequest defines model for CreateSigningRequest.
+type CreateSigningRequest struct {
+	// DocumentKind The payload's `type`, for example `hsulab.machine-policy/1`.
+	DocumentKind string              `json:"documentKind"`
+	MachineId    *openapi_types.UUID `json:"machineId,omitempty"`
+
+	// Payload base64url of canonical JCS bytes, at most 64 KiB.
+	Payload string `json:"payload"`
 }
 
 // DeleteMachineRequest Removing a machine that has local accounts (dashboard update pass, 2026-11-30). The machine is removed only
@@ -1644,9 +1703,7 @@ type EnrollmentApprovalTransport string
 // Envelope Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
 type Envelope struct {
 	// Chains Device-link chains proving that signing keys are members of pinned chains (PROTOCOL.md section 3.1).
-	Chains *[]struct {
-		Links []Envelope `json:"links"`
-	} `json:"chains,omitempty"`
+	Chains *[]ChainProof `json:"chains,omitempty"`
 
 	// Payload base64url of the JCS bytes that were signed.
 	Payload    string                     `json:"payload"`
@@ -2044,6 +2101,15 @@ type MetricsSample struct {
 	T                    time.Time `json:"t"`
 }
 
+// P256Signature A browser session key's signature (PROTOCOL.md 12.3.3): ECDSA P-256, SHA-256, r||s.
+type P256Signature struct {
+	KeyId string `json:"keyId"`
+
+	// Signature base64url, 64 bytes r||s over the payload bytes.
+	Signature string `json:"signature"`
+	Type      any    `json:"type"`
+}
+
 // PasskeyLinkDraft defines model for PasskeyLinkDraft.
 type PasskeyLinkDraft struct {
 	ChainSeq  int    `json:"chainSeq"`
@@ -2169,6 +2235,18 @@ type Reduction struct {
 // ReductionKind defines model for Reduction.Kind.
 type ReductionKind string
 
+// RegisterSessionKeyRequest defines model for RegisterSessionKeyRequest.
+type RegisterSessionKeyRequest struct {
+	// Delegation The `hsulab.session-key/1` envelope, one WebAuthn signature by the sign-in Passkey.
+	Delegation Envelope `json:"delegation"`
+
+	// PasskeyRoot Required on an empty chain only - the Passkey that signed, as Portal lists it.
+	PasskeyRoot *struct {
+		CredentialId string `json:"credentialId"`
+		PublicKey    string `json:"publicKey"`
+	} `json:"passkeyRoot,omitempty"`
+}
+
 // ResetChainRequest Exactly one of `root` and `chainRoot`.
 type ResetChainRequest struct {
 	// ChainRoot Passkey-signed chain root (`hsulab.chain-root/1` with `issuedAt`).
@@ -2233,6 +2311,38 @@ type ServiceView struct {
 // ServiceViewProtocol defines model for ServiceView.Protocol.
 type ServiceViewProtocol string
 
+// SessionKey A browser session key (PROTOCOL.md 12.3.1). Not a chain member.
+type SessionKey struct {
+	// Current Registered by this token's sign-in (sid).
+	Current    bool               `json:"current"`
+	ExpiresAt  time.Time          `json:"expiresAt"`
+	Id         openapi_types.UUID `json:"id"`
+	IssuedAt   time.Time          `json:"issuedAt"`
+	KeyId      string             `json:"keyId"`
+	Label      string             `json:"label"`
+	LastUsedAt *time.Time         `json:"lastUsedAt"`
+}
+
+// SessionKeyRegistered defines model for SessionKeyRegistered.
+type SessionKeyRegistered struct {
+	ExpiresAt time.Time          `json:"expiresAt"`
+	Id        openapi_types.UUID `json:"id"`
+	IssuedAt  time.Time          `json:"issuedAt"`
+	KeyId     string             `json:"keyId"`
+	Label     string             `json:"label"`
+}
+
+// SignSigningRequest defines model for SignSigningRequest.
+type SignSigningRequest struct {
+	Chains    *[]ChainProof                `json:"chains,omitempty"`
+	Signature SignSigningRequest_Signature `json:"signature"`
+}
+
+// SignSigningRequest_Signature defines model for SignSigningRequest.Signature.
+type SignSigningRequest_Signature struct {
+	union json.RawMessage
+}
+
 // SignerChain A pinned signer, the device-link chain of one user. Any active key that is a member of the chain whose root is `chainRootKeyId` may sign (PROTOCOL.md section 4.1).
 type SignerChain struct {
 	ChainRootKeyId string             `json:"chainRootKeyId"`
@@ -2245,6 +2355,45 @@ type SignerInfo struct {
 	Name           string             `json:"name"`
 	UserId         openapi_types.UUID `json:"userId"`
 }
+
+// SigningRequest defines model for SigningRequest.
+type SigningRequest struct {
+	Chains    *[]ChainProof `json:"chains,omitempty"`
+	CreatedAt time.Time     `json:"createdAt"`
+
+	// Current Created by this token's sign-in.
+	Current bool `json:"current"`
+
+	// DeviceLabel The requesting browser's session key label, or 另一個瀏覽器.
+	DeviceLabel  string              `json:"deviceLabel"`
+	DocumentKind string              `json:"documentKind"`
+	ExpiresAt    time.Time           `json:"expiresAt"`
+	Id           openapi_types.UUID  `json:"id"`
+	MachineId    *openapi_types.UUID `json:"machineId,omitempty"`
+	MachineName  *string             `json:"machineName,omitempty"`
+
+	// Payload base64url of the canonical payload to sign.
+	Payload   string                    `json:"payload"`
+	Signature *SigningRequest_Signature `json:"signature,omitempty"`
+	Status    SigningRequestStatus      `json:"status"`
+}
+
+// SigningRequest_Signature defines model for SigningRequest.Signature.
+type SigningRequest_Signature struct {
+	union json.RawMessage
+}
+
+// SigningRequestStatus defines model for SigningRequest.Status.
+type SigningRequestStatus string
+
+// SigningRequestDecision defines model for SigningRequestDecision.
+type SigningRequestDecision struct {
+	Id     openapi_types.UUID           `json:"id"`
+	Status SigningRequestDecisionStatus `json:"status"`
+}
+
+// SigningRequestDecisionStatus defines model for SigningRequestDecision.Status.
+type SigningRequestDecisionStatus string
 
 // SshCertificate defines model for SshCertificate.
 type SshCertificate struct {
@@ -2549,6 +2698,15 @@ type ApproveAccessRequestJSONRequestBody = ApproveRequestBody
 // DenyAccessRequestJSONRequestBody defines body for DenyAccessRequest for application/json ContentType.
 type DenyAccessRequestJSONRequestBody = DenyRequestBody
 
+// RegisterSessionKeyJSONRequestBody defines body for RegisterSessionKey for application/json ContentType.
+type RegisterSessionKeyJSONRequestBody = RegisterSessionKeyRequest
+
+// CreateSigningRequestJSONRequestBody defines body for CreateSigningRequest for application/json ContentType.
+type CreateSigningRequestJSONRequestBody = CreateSigningRequest
+
+// SignSigningRequestJSONRequestBody defines body for SignSigningRequest for application/json ContentType.
+type SignSigningRequestJSONRequestBody = SignSigningRequest
+
 // CreateSshCertificateJSONRequestBody defines body for CreateSshCertificate for application/json ContentType.
 type CreateSshCertificateJSONRequestBody = SshCertificateRequest
 
@@ -2604,12 +2762,214 @@ func (t *Envelope_Signatures_Item) MergeWebAuthnSignature(v WebAuthnSignature) e
 	return err
 }
 
+// AsP256Signature returns the union data inside the Envelope_Signatures_Item as a P256Signature
+func (t Envelope_Signatures_Item) AsP256Signature() (P256Signature, error) {
+	var body P256Signature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromP256Signature overwrites any union data inside the Envelope_Signatures_Item as the provided P256Signature
+func (t *Envelope_Signatures_Item) FromP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeP256Signature performs a merge with any union data inside the Envelope_Signatures_Item, using the provided P256Signature
+func (t *Envelope_Signatures_Item) MergeP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t Envelope_Signatures_Item) MarshalJSON() ([]byte, error) {
 	b, err := t.union.MarshalJSON()
 	return b, err
 }
 
 func (t *Envelope_Signatures_Item) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsEd25519Signature returns the union data inside the SignSigningRequest_Signature as a Ed25519Signature
+func (t SignSigningRequest_Signature) AsEd25519Signature() (Ed25519Signature, error) {
+	var body Ed25519Signature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromEd25519Signature overwrites any union data inside the SignSigningRequest_Signature as the provided Ed25519Signature
+func (t *SignSigningRequest_Signature) FromEd25519Signature(v Ed25519Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeEd25519Signature performs a merge with any union data inside the SignSigningRequest_Signature, using the provided Ed25519Signature
+func (t *SignSigningRequest_Signature) MergeEd25519Signature(v Ed25519Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsWebAuthnSignature returns the union data inside the SignSigningRequest_Signature as a WebAuthnSignature
+func (t SignSigningRequest_Signature) AsWebAuthnSignature() (WebAuthnSignature, error) {
+	var body WebAuthnSignature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWebAuthnSignature overwrites any union data inside the SignSigningRequest_Signature as the provided WebAuthnSignature
+func (t *SignSigningRequest_Signature) FromWebAuthnSignature(v WebAuthnSignature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWebAuthnSignature performs a merge with any union data inside the SignSigningRequest_Signature, using the provided WebAuthnSignature
+func (t *SignSigningRequest_Signature) MergeWebAuthnSignature(v WebAuthnSignature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsP256Signature returns the union data inside the SignSigningRequest_Signature as a P256Signature
+func (t SignSigningRequest_Signature) AsP256Signature() (P256Signature, error) {
+	var body P256Signature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromP256Signature overwrites any union data inside the SignSigningRequest_Signature as the provided P256Signature
+func (t *SignSigningRequest_Signature) FromP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeP256Signature performs a merge with any union data inside the SignSigningRequest_Signature, using the provided P256Signature
+func (t *SignSigningRequest_Signature) MergeP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t SignSigningRequest_Signature) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *SignSigningRequest_Signature) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsEd25519Signature returns the union data inside the SigningRequest_Signature as a Ed25519Signature
+func (t SigningRequest_Signature) AsEd25519Signature() (Ed25519Signature, error) {
+	var body Ed25519Signature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromEd25519Signature overwrites any union data inside the SigningRequest_Signature as the provided Ed25519Signature
+func (t *SigningRequest_Signature) FromEd25519Signature(v Ed25519Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeEd25519Signature performs a merge with any union data inside the SigningRequest_Signature, using the provided Ed25519Signature
+func (t *SigningRequest_Signature) MergeEd25519Signature(v Ed25519Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsWebAuthnSignature returns the union data inside the SigningRequest_Signature as a WebAuthnSignature
+func (t SigningRequest_Signature) AsWebAuthnSignature() (WebAuthnSignature, error) {
+	var body WebAuthnSignature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWebAuthnSignature overwrites any union data inside the SigningRequest_Signature as the provided WebAuthnSignature
+func (t *SigningRequest_Signature) FromWebAuthnSignature(v WebAuthnSignature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWebAuthnSignature performs a merge with any union data inside the SigningRequest_Signature, using the provided WebAuthnSignature
+func (t *SigningRequest_Signature) MergeWebAuthnSignature(v WebAuthnSignature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsP256Signature returns the union data inside the SigningRequest_Signature as a P256Signature
+func (t SigningRequest_Signature) AsP256Signature() (P256Signature, error) {
+	var body P256Signature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromP256Signature overwrites any union data inside the SigningRequest_Signature as the provided P256Signature
+func (t *SigningRequest_Signature) FromP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeP256Signature performs a merge with any union data inside the SigningRequest_Signature, using the provided P256Signature
+func (t *SigningRequest_Signature) MergeP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t SigningRequest_Signature) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *SigningRequest_Signature) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

@@ -2026,3 +2026,48 @@ the trust never passes through Portal. The open points are listed in Q-S1 to Q-S
     the signature must verify over the payload against the caller's own chain or session key, else 422);
     `POST /signing-requests/{id}/deny`. Queues `connect.signing_request` `{requestId, deviceLabel,
     documentKind, machineName?}`, excluding the requesting `sid` from push.
+
+#### 12.3.10 Implementation status (Connect, signing UX phases 2–3, 2026-12-03)
+
+Migration `00019_session_keys_signing_requests` (tables `session_keys`, `signing_requests`). `go.mod` replaces the protocol
+module with `../protocol-signing-p2` until v0.3.0 is tagged. `currentState` sets `MachineState.Previous` (the current
+version), and the verifier's `Now` is Connect's clock. The routes of 12.3.9 are implemented as written, with these
+clarifications and deviations:
+
+- **`POST /session-keys` on an empty chain also takes `passkeyRoot {credentialId, publicKey}`** (as `POST /device-keys`
+  does). Connect mirrors only Portal's passkey key IDs, and the implicit root it stores needs the COSE_Key and the
+  credential ID. Without it: 422 `passkey_root_required`; a `passkeyRoot` that is not the delegating Passkey: 422
+  `session_key_invalid`. A chain that holds only an implicit root accepts later delegations by that root Passkey.
+  More codes: 409 `session_key_revoked` (a revoked key cannot be registered again; machines keep it revoked), 422
+  `session_required` (a token without `sid`).
+- **Upload codes.** A `p256` key that is not a live key of the caller: 422 `session_key_unknown` (revoked keys too);
+  past `expiresAt`: 422 `session_key_expired`. The verifier's `session_key_stale`, `issued_before_previous`,
+  `session_key_invalid` are 422 like every other rule code. The checks apply to policy uploads, request approvals,
+  account removals and Portal key pins. Join tokens, enrollment approvals, machine links and device links refuse a
+  session signature through their own rules (they need a chain key).
+- **Approved signatures from another session.** A `p256` signature by a key of another `sid` is accepted only when it
+  is the stored signature of a `SIGNED` signing request of the same person, for the same payload, created by the
+  uploading `sid`. Without this, phase 3 with a session key on the approving device could never be uploaded.
+- **Signing requests.** `payload` is base64url of canonical JCS; `documentKind` must equal the payload's `type`
+  (422 `document_kind_mismatch`, `payload_not_canonical`, `payload_too_large`). Limits: 409 `signing_requests_limit`
+  (3 open), 20 creations per minute per person (429). `machineId` must be visible to the caller (404 otherwise).
+  Answers: 409 `same_session`, `request_expired`, `request_not_pending`; a signature that does not verify against
+  the caller's own chain (pinned at its current root, with its revoked chain and session keys): 422 with the
+  verifier's code; a `p256` signature must be by a key registered under the approving token's `sid`. Deny is open
+  to any session of the person (the requester's included, as a cancel). Responses add `machineId` and `current`.
+- **Notifications.** `connect.session_signed` id `connect.session_signed:<hash of the payload>`, data exactly
+  `{deviceLabel, documentKind, machineName?, highRisk}` (`documentKind` is the document `type`).
+  `connect.signing_request` id `connect.signing_request:<requestId>`, data `{requestId, deviceLabel, documentKind,
+  machineName?, excludeSid}`: **`excludeSid` is an addition** so Portal can skip the requesting session. Portal must
+  accept both topics (and `excludeSid`) before this ships: a 400 from P3 drops the whole batch.
+- **Revocations.** Every session-key revocation is a `revocationKind: "device_key"` feed item at the end of the
+  owner's live chain (`revokedAtChainSeq` = chain length, `revokedAtHeadHash` = head), so relays and daemons need no
+  new item kind. Reasons stored: `user`, `signed_out` (applied when a directory snapshot lists the `sid` in
+  `revokedSessions`), `passkey_removed` (`revokeKeyTx` of a PASSKEY, which also covers a chain reset). Retention
+  deletes session keys 30 days after expiry and signing requests 30 days after creation.
+- **Known gap (protocol).** A chain that holds only the implicit root stored by a first registration cannot sign an
+  enrollment approval yet: `AcceptApproval` replays proofs without pending roots, so the first machine of such an
+  account fails with `passkey_root_unlinked` until a link completes the chain. Needs a protocol follow-up (allow the
+  pending root when the same Passkey signs the bundle) before the 0-prompt ChainBootstrap of 12.3.7 covers enrollment.
+- Tests: `internal/api/session_keys_test.go` (`TestSessionKeyRegistration`, `TestSessionSignedUploads`,
+  `TestSessionKeysFollowSignOut`, `TestSigningRequestFlow`).

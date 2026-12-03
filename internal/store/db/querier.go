@@ -22,6 +22,7 @@ type Querier interface {
 	ConsumeActionToken(ctx context.Context, arg ConsumeActionTokenParams) (int64, error)
 	// Enrollment is single use and must still be inside its 10 minute window.
 	ConsumeMachineEnrollment(ctx context.Context, arg ConsumeMachineEnrollmentParams) (int64, error)
+	CountOpenSigningRequests(ctx context.Context, arg CountOpenSigningRequestsParams) (int32, error)
 	CountPendingAccessRequestsForMachine(ctx context.Context, machineID uuid.UUID) (int64, error)
 	CountPendingAccessRequestsForRequester(ctx context.Context, requesterUserID uuid.UUID) (int64, error)
 	// Only a PENDING request can be decided. Zero rows means it already moved on.
@@ -49,15 +50,20 @@ type Querier interface {
 	DeleteMachineSessionsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRevokedSessionsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRouteStateForMachine(ctx context.Context, machineID uuid.UUID) error
+	DeleteSessionKeysExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Expiry job: drops tombstones whose removal reported a result, expired, or whose window ended.
 	DeleteSettledTombstones(ctx context.Context) (int64, error)
+	DeleteSigningRequestsCreatedBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Undo: removes a notification that has not been delivered (or claimed) yet.
 	DeleteUnsentBridgeOutbox(ctx context.Context, id string) (int64, error)
+	DenySigningRequest(ctx context.Context, arg DenySigningRequestParams) (SigningRequest, error)
 	ExpirePendingAccessRequests(ctx context.Context) (int64, error)
 	// Expiry job: moves overdue requests to EXPIRED and returns them so the requester can be notified.
 	ExpirePendingAccessRequestsReturning(ctx context.Context) ([]ExpirePendingAccessRequestsReturningRow, error)
 	// Final decision: denials whose window has ended without an undo. Returns them for the audit trail.
 	FinalizeDeniedRequests(ctx context.Context) ([]FinalizeDeniedRequestsRow, error)
+	// An approval on another device: the requesting session uploads a signature another session of the same person made.
+	FindSignedRequestForPayload(ctx context.Context, arg FindSignedRequestForPayloadParams) (SigningRequest, error)
 	GetAccessRequest(ctx context.Context, id uuid.UUID) (MachineAccessRequest, error)
 	GetAccessViewState(ctx context.Context, ownerUserID uuid.UUID) (AccessViewState, error)
 	GetAccountConfirmation(ctx context.Context, arg GetAccountConfirmationParams) (MachineAccountConfirmation, error)
@@ -72,6 +78,10 @@ type Querier interface {
 	GetGrant(ctx context.Context, id uuid.UUID) (MachineGrant, error)
 	GetJoinToken(ctx context.Context, id uuid.UUID) (JoinToken, error)
 	GetJoinTokenByHash(ctx context.Context, tokenHash string) (JoinToken, error)
+	// The caller's live (not revoked) session key with this key ID, expired or not.
+	GetLiveSessionKeyByKeyID(ctx context.Context, arg GetLiveSessionKeyByKeyIDParams) (SessionKey, error)
+	// The newest live session key a sign-in registered (its label names the requesting device).
+	GetLiveSessionKeyForSID(ctx context.Context, arg GetLiveSessionKeyForSIDParams) (SessionKey, error)
 	GetMachine(ctx context.Context, id uuid.UUID) (Machine, error)
 	// An alias is valid for 30 days after the rename.
 	GetMachineAliasTarget(ctx context.Context, oldName string) (uuid.UUID, error)
@@ -81,6 +91,8 @@ type Querier interface {
 	GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash string) (MachineEnrollment, error)
 	GetPortalKeyPin(ctx context.Context, machineID uuid.UUID) (MachinePortalKeyPin, error)
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
+	GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, error)
+	GetSigningRequest(ctx context.Context, id uuid.UUID) (SigningRequest, error)
 	// Counts one redemption. Zero rows means revoked, expired or used up.
 	IncrementJoinTokenUses(ctx context.Context, id uuid.UUID) (int64, error)
 	InsertAccessRequest(ctx context.Context, arg InsertAccessRequestParams) (MachineAccessRequest, error)
@@ -113,6 +125,8 @@ type Querier interface {
 	InsertReduction(ctx context.Context, arg InsertReductionParams) (MachineReduction, error)
 	InsertRouteState(ctx context.Context, arg InsertRouteStateParams) error
 	InsertSSHCAKey(ctx context.Context, arg InsertSSHCAKeyParams) (SshCaKey, error)
+	InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (SessionKey, error)
+	InsertSigningRequest(ctx context.Context, arg InsertSigningRequestParams) (SigningRequest, error)
 	IsSessionRevoked(ctx context.Context, sid string) (bool, error)
 	ListAccessViewStates(ctx context.Context) ([]AccessViewState, error)
 	// Administrators for lab signers: admin and ACTIVE in the directory mirror (I2 questions).
@@ -172,6 +186,7 @@ type Querier interface {
 	ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error)
 	// Own machines, lab machines (listed to every member, name only), and machines with an active VIEW grant.
 	ListMachinesVisibleToUser(ctx context.Context, arg ListMachinesVisibleToUserParams) ([]Machine, error)
+	ListOpenSigningRequests(ctx context.Context, arg ListOpenSigningRequestsParams) ([]SigningRequest, error)
 	ListOutgoingAccessRequests(ctx context.Context, arg ListOutgoingAccessRequestsParams) ([]MachineAccessRequest, error)
 	ListPendingCommandMachines(ctx context.Context) ([]Machine, error)
 	// The caller's open requests, newest first (the dashboard continues a CLI sign-in with the one for its key).
@@ -181,16 +196,21 @@ type Querier interface {
 	// follow-ups). The item carries the signed envelope, so a relay restart rebuilds the queue from current state.
 	ListQueuedAccountRemovalFeedItems(ctx context.Context) ([]ListQueuedAccountRemovalFeedItemsRow, error)
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
+	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
 	ListRouteStateForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineRouteState, error)
 	// Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).
 	ListRoutesForService(ctx context.Context, arg ListRoutesForServiceParams) ([]ListRoutesForServiceRow, error)
 	ListServiceMountsForUser(ctx context.Context, userID uuid.UUID) ([]UserServiceMount, error)
+	// The caller's live, unexpired session keys, newest first.
+	ListSessionKeysForUser(ctx context.Context, arg ListSessionKeysForUserParams) ([]SessionKey, error)
 	// Maps key IDs (hex SHA-256 of the public key) to the owning users of active chain entries.
 	ListUserIDsByKeyHashes(ctx context.Context, keyHashes []string) ([]uuid.UUID, error)
 	// Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the
 	// same chain position (PROTOCOL.md 12.1a, chain positions).
 	LockDeviceChain(ctx context.Context, userID string) error
+	// Serializes the open-request count of one person.
+	LockSigningRequests(ctx context.Context, userID string) error
 	MarkBridgeOutboxDone(ctx context.Context, id string) (int64, error)
 	MarkBridgeOutboxRetry(ctx context.Context, arg MarkBridgeOutboxRetryParams) (int64, error)
 	// Single use: only a pending, unexpired request can be linked, and only once.
@@ -198,6 +218,8 @@ type Querier interface {
 	MaxFeedSeq(ctx context.Context) (int64, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
 	NextAccessViewVersion(ctx context.Context) (int64, error)
+	// A re-bind replaces the delegation of a live key (PROTOCOL.md 12.3.2).
+	RebindSessionKey(ctx context.Context, arg RebindSessionKeyParams) (SessionKey, error)
 	// Undo: only inside the window, only for a denial that is not final and not undone yet.
 	RestoreDeniedAccessRequest(ctx context.Context, arg RestoreDeniedAccessRequestParams) (MachineAccessRequest, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.
@@ -206,8 +228,14 @@ type Querier interface {
 	// Reduce-access action: no signature needed. Zero rows means already revoked or not on this machine.
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) (MachineGrant, error)
 	RevokeGrantsByDeviceKey(ctx context.Context, arg RevokeGrantsByDeviceKeyParams) ([]MachineGrant, error)
+	RevokeSessionKey(ctx context.Context, arg RevokeSessionKeyParams) (SessionKey, error)
+	// A Passkey left the chain: every live key it delegated stops signing.
+	RevokeSessionKeysByPasskey(ctx context.Context, arg RevokeSessionKeysByPasskeyParams) ([]SessionKey, error)
+	// Sign-out, 登出全部 and administrator revocations reach Connect as directory_revoked_sessions.
+	RevokeSessionKeysOfRevokedSessions(ctx context.Context) ([]SessionKey, error)
 	// People search for pickers: ACTIVE users only, matched on username or display name.
 	SearchActiveDirectoryUsers(ctx context.Context, arg SearchActiveDirectoryUsersParams) ([]DirectoryUser, error)
+	SessionKeyWasRevoked(ctx context.Context, arg SessionKeyWasRevokedParams) (bool, error)
 	// Only an approved (relayed) confirmation takes a result.
 	SetAccountConfirmationResult(ctx context.Context, arg SetAccountConfirmationResultParams) (int64, error)
 	// Only a queued removal takes a result; a later report for the same removalId changes nothing.
@@ -232,9 +260,11 @@ type Querier interface {
 	// Presence is batched from relay memory; only real transitions reach Postgres.
 	SetMachineOnlineState(ctx context.Context, arg SetMachineOnlineStateParams) (int64, error)
 	SetMachinePendingCommand(ctx context.Context, arg SetMachinePendingCommandParams) (int64, error)
+	SignSigningRequest(ctx context.Context, arg SignSigningRequestParams) (SigningRequest, error)
 	StoreEnrollmentApproval(ctx context.Context, arg StoreEnrollmentApprovalParams) (int64, error)
 	// Coalescing: a newer event of the same type replaces pending ones for that machine.
 	SupersedePendingMachineEvents(ctx context.Context, arg SupersedePendingMachineEventsParams) (int64, error)
+	TouchSessionKey(ctx context.Context, arg TouchSessionKeyParams) error
 	// Written only when the inventory actually changed.
 	UpdateMachineInventory(ctx context.Context, arg UpdateMachineInventoryParams) (int64, error)
 	UpdateMachineName(ctx context.Context, arg UpdateMachineNameParams) (int64, error)

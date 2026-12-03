@@ -82,3 +82,6 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
+
+// Login-bound browser signing (PROTOCOL.md 12.3): drop when hsulab-connect-protocol v0.3.0 is tagged.
+replace github.com/ncku-hsulab/hsulab-connect-protocol => ../protocol-signing-p2

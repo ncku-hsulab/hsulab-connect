@@ -53,6 +53,11 @@ func (s *Server) postPortalKeyPin(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, err)
 		return
 	}
+	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	pin, err := policy.AcceptPortalKeyPin(env, state, s.policyVerifier(), s.now())
 	if err != nil {
 		s.fail(w, rejectPolicy(err))
@@ -77,7 +82,11 @@ func (s *Server) postPortalKeyPin(w http.ResponseWriter, r *http.Request, p prin
 		if _, err := store.AppendFeed(ctx, q, "portal_key_pin", &id, map[string]any{"envelope": json.RawMessage(envRaw)}); err != nil {
 			return internalErr(err)
 		}
-		return s.audit(ctx, q, p.UserID, &id, "machine.portal_key_pin", issued.Format(time.RFC3339), nil)
+		if err := s.audit(ctx, q, p.UserID, &id, "machine.portal_key_pin", issued.Format(time.RFC3339), nil); err != nil {
+			return err
+		}
+		// Pinning Portal's SSH keys grants SSH through Portal: high-risk (PROTOCOL.md 12.3.9).
+		return s.recordSessionSigned(ctx, q, p, sessions, &id, true)
 	})
 	if err != nil {
 		s.fail(w, err)

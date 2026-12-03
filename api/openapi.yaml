@@ -36,6 +36,8 @@ tags:
     description: Access requests and their decisions.
   - name: device-keys
     description: The caller's device and passkey chain.
+  - name: signing
+    description: Browser session keys and approval on another device (PROTOCOL.md 12.3).
   - name: ssh
     description: Short-lived SSH certificates and the CA public key.
   - name: join-tokens
@@ -1071,13 +1073,17 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [userId, chainRootKeyId, items]
+                required: [userId, chainRootKeyId, items, sessionKeys]
                 properties:
                   userId: {type: string, format: uuid}
                   chainRootKeyId: {type: string, description: "sha256:... key ID of the chain root (empty when the chain is empty)"}
                   items:
                     type: array
                     items: {$ref: "#/components/schemas/DeviceKey"}
+                  sessionKeys:
+                    type: array
+                    description: The caller's live, unexpired browser session keys (not chain members), newest first.
+                    items: {$ref: "#/components/schemas/SessionKey"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         default: {$ref: "#/components/responses/Error"}
     post:
@@ -1589,6 +1595,190 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         default: {$ref: "#/components/responses/Error"}
 
+  /session-keys:
+    post:
+      tags: [signing]
+      operationId: registerSessionKey
+      summary: "Register this browser's session key from the delegation its sign-in Passkey signed."
+      description: |
+        PROTOCOL.md 12.3.5 and 12.3.9. `delegation` is the `hsulab.session-key/1` envelope with exactly one WebAuthn
+        signature. The Passkey must be an active member of the caller's chain (else 422 `passkey_not_in_chain`).
+        On an empty chain, a registered Passkey of the caller roots the chain with it: the body then carries
+        `passkeyRoot` (as for `POST /device-keys`), Connect stores the implicit passkey root and queues
+        `connect.chain_created` (method `passkey`). `issuedAt` must be within 5 minutes of the clock
+        (`issued_at_not_recent`). The token's `sid` is stored with the key. A second delegation for the same key
+        replaces the first (a re-bind); a revoked key cannot be registered again (409 `session_key_revoked`).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegisterSessionKeyRequest"}
+      responses:
+        "201":
+          description: Registered (or re-bound).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionKeyRegistered"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /session-keys/{id}/revoke:
+    post:
+      tags: [signing]
+      operationId: revokeSessionKey
+      summary: "Revoke one of the caller's browser session keys. It goes out on the revocation feed."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, keyId, revokedAt]
+                properties:
+                  id: {type: string, format: uuid}
+                  keyId: {type: string}
+                  revokedAt: {type: string, format: date-time}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /signing-requests:
+    post:
+      tags: [signing]
+      operationId: createSigningRequest
+      summary: "Ask the caller's other devices to sign a payload (approval on another device)."
+      description: |
+        PROTOCOL.md 12.3.6 and 12.3.9. `payload` is base64url of canonical JCS bytes, at most 64 KiB; `documentKind`
+        is the payload's `type`. A request lives 5 minutes; at most 3 are open per person (409
+        `signing_requests_limit`). Queues `connect.signing_request` to the caller, excluding this session from push.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateSigningRequest"}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, expiresAt]
+                properties:
+                  id: {type: string, format: uuid}
+                  expiresAt: {type: string, format: date-time}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        default: {$ref: "#/components/responses/Error"}
+    get:
+      tags: [signing]
+      operationId: listSigningRequests
+      summary: "The caller's open signing requests, newest first (at most 20)."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Open requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/SigningRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /signing-requests/{id}:
+    get:
+      tags: [signing]
+      operationId: getSigningRequest
+      summary: "One signing request of the caller; with the signature and chains once SIGNED. Other people get 404."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: The request.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SigningRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /signing-requests/{id}/signature:
+    post:
+      tags: [signing]
+      operationId: signSigningRequest
+      summary: "Answer a signing request with a signature made on this device."
+      description: |
+        The caller is the same person, from another session than the requester (409 `same_session`). The signature
+        must verify over the stored payload against the caller's own chain, pinned at its current root, with the
+        proofs in `chains` (a session key needs its delegation there); otherwise 422 with the verifier's code. A
+        `p256` signature must be by a session key registered under this token's `sid`. Connect never signs.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SignSigningRequest"}
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SigningRequestDecision"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /signing-requests/{id}/deny:
+    post:
+      tags: [signing]
+      operationId: denySigningRequest
+      summary: "Close a signing request without signing (any session of the person, the requester included)."
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Denied.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SigningRequestDecision"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
   /ssh/certificates:
     post:
       tags: [ssh]
@@ -1807,13 +1997,7 @@ components:
         chains:
           type: array
           description: Device-link chains proving that signing keys are members of pinned chains (PROTOCOL.md section 3.1).
-          items:
-            type: object
-            required: [links]
-            properties:
-              links:
-                type: array
-                items: {$ref: "#/components/schemas/Envelope"}
+          items: {$ref: "#/components/schemas/ChainProof"}
         signatures:
           type: array
           minItems: 1
@@ -1821,6 +2005,27 @@ components:
             oneOf:
               - {$ref: "#/components/schemas/Ed25519Signature"}
               - {$ref: "#/components/schemas/WebAuthnSignature"}
+              - {$ref: "#/components/schemas/P256Signature"}
+
+    ChainProof:
+      type: object
+      required: [links]
+      properties:
+        links:
+          type: array
+          items: {$ref: "#/components/schemas/Envelope"}
+        delegation:
+          description: "A `hsulab.session-key/1` envelope signed by a Passkey of this chain (PROTOCOL.md 12.3.4)."
+          $ref: "#/components/schemas/Envelope"
+
+    P256Signature:
+      type: object
+      description: "A browser session key's signature (PROTOCOL.md 12.3.3): ECDSA P-256, SHA-256, r||s."
+      required: [type, keyId, signature]
+      properties:
+        type: {const: p256}
+        keyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        signature: {type: string, description: "base64url, 64 bytes r||s over the payload bytes."}
 
     Ed25519Signature:
       type: object
@@ -2694,6 +2899,95 @@ components:
         chainRoot:
           description: Signed `hsulab.chain-root/1` document.
           $ref: "#/components/schemas/Envelope"
+
+    SessionKey:
+      type: object
+      description: A browser session key (PROTOCOL.md 12.3.1). Not a chain member.
+      required: [id, keyId, label, issuedAt, expiresAt, lastUsedAt, current]
+      properties:
+        id: {type: string, format: uuid}
+        keyId: {type: string}
+        label: {type: string}
+        issuedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        lastUsedAt: {type: [string, "null"], format: date-time}
+        current: {type: boolean, description: "Registered by this token's sign-in (sid)."}
+
+    RegisterSessionKeyRequest:
+      type: object
+      required: [delegation]
+      properties:
+        delegation:
+          description: The `hsulab.session-key/1` envelope, one WebAuthn signature by the sign-in Passkey.
+          $ref: "#/components/schemas/Envelope"
+        passkeyRoot:
+          type: object
+          description: Required on an empty chain only - the Passkey that signed, as Portal lists it.
+          required: [credentialId, publicKey]
+          properties:
+            credentialId: {type: string}
+            publicKey: {type: string}
+
+    SessionKeyRegistered:
+      type: object
+      required: [id, keyId, label, issuedAt, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        keyId: {type: string}
+        label: {type: string}
+        issuedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+
+    CreateSigningRequest:
+      type: object
+      required: [payload, documentKind]
+      properties:
+        payload: {type: string, description: "base64url of canonical JCS bytes, at most 64 KiB."}
+        documentKind: {type: string, description: "The payload's `type`, for example `hsulab.machine-policy/1`."}
+        machineId: {type: string, format: uuid}
+
+    SigningRequest:
+      type: object
+      required: [id, payload, documentKind, deviceLabel, createdAt, expiresAt, status, current]
+      properties:
+        id: {type: string, format: uuid}
+        payload: {type: string, description: base64url of the canonical payload to sign.}
+        documentKind: {type: string}
+        machineId: {type: string, format: uuid}
+        machineName: {type: string}
+        deviceLabel: {type: string, description: "The requesting browser's session key label, or 另一個瀏覽器."}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        status: {type: string, enum: [PENDING, SIGNED, DENIED, EXPIRED]}
+        current: {type: boolean, description: "Created by this token's sign-in."}
+        signature:
+          oneOf:
+            - {$ref: "#/components/schemas/Ed25519Signature"}
+            - {$ref: "#/components/schemas/WebAuthnSignature"}
+            - {$ref: "#/components/schemas/P256Signature"}
+        chains:
+          type: array
+          items: {$ref: "#/components/schemas/ChainProof"}
+
+    SignSigningRequest:
+      type: object
+      required: [signature]
+      properties:
+        signature:
+          oneOf:
+            - {$ref: "#/components/schemas/Ed25519Signature"}
+            - {$ref: "#/components/schemas/WebAuthnSignature"}
+            - {$ref: "#/components/schemas/P256Signature"}
+        chains:
+          type: array
+          items: {$ref: "#/components/schemas/ChainProof"}
+
+    SigningRequestDecision:
+      type: object
+      required: [id, status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [SIGNED, DENIED]}
 
     SshCertificateRequest:
       type: object

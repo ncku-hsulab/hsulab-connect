@@ -19,8 +19,9 @@ import (
 )
 
 // verifier is the WebAuthn expectation of this deployment (RP ID and origins, design 4.2, Q7).
+// Now is Connect's clock, so session-key delegations expire by the same clock as every other check (PROTOCOL.md 12.3).
 func (s *Server) policyVerifier() policy.Verifier {
-	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins}
+	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins, Now: s.now}
 }
 
 // revokedGrantIDs returns the grant IDs that were revoked on the server. Such IDs never come back.
@@ -121,6 +122,17 @@ func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.Sign
 		for id, at := range revoked {
 			out[id] = at
 		}
+		// Revoked browser session keys refuse like revoked chain keys (PROTOCOL.md 12.3.4). A session key never signs a
+		// chain link, so its position plays no part in the replay.
+		sessions, err := q.ListRevokedSessionKeysForUser(ctx, uid)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		for _, k := range sessions {
+			if _, ok := out[k.KeyID]; !ok {
+				out[k.KeyID] = policy.RevokedKey{}
+			}
+		}
 	}
 	return out, nil
 }
@@ -156,6 +168,9 @@ func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, 
 		Signers:      doc.Signers,
 		Revoked:      revokedGrantIDs(grants),
 		RevokedKeys:  revokedKeys,
+		// The current version: the high-risk rule compares a new version with it, and a session-signed high-risk version
+		// may not be dated before it (PROTOCOL.md 12.3.3).
+		Previous: &doc,
 	}
 	// The machine key is pinned so that a local reset-lock version signed by it is accepted (I4 follow-ups).
 	st, err = st.WithMachineKey(m.PublicKey)
@@ -188,9 +203,14 @@ func rejectPolicy(err error) error {
 
 // acceptPolicy verifies env against the stored chain and stores it. It runs inside q's transaction.
 // requestGrants maps grant IDs introduced by an approval to the access request they answer.
-func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUID, machineID uuid.UUID, env policy.Envelope, requestGrants map[string]uuid.UUID) (policy.MachinePolicy, error) {
+func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, env policy.Envelope, requestGrants map[string]uuid.UUID) (policy.MachinePolicy, error) {
+	actor := p.UserID
 	if len(env.Signatures) == 0 {
 		return policy.MachinePolicy{}, unprocessable("no_signature", "envelope has no signatures")
+	}
+	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
+	if err != nil {
+		return policy.MachinePolicy{}, err
 	}
 	m, err := q.GetMachine(ctx, machineID)
 	if err != nil {
@@ -296,6 +316,9 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, actor uuid.UUI
 		return policy.MachinePolicy{}, internalErr(err)
 	}
 	if err := s.audit(ctx, q, actor, &machineID, "policy.accepted", fmt.Sprintf("version %d", next.Version), map[string]any{"version": next.Version}); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	if err := s.recordSessionSigned(ctx, q, p, sessions, &machineID, policy.HighRisk(st.Previous, doc)); err != nil {
 		return policy.MachinePolicy{}, err
 	}
 	return doc, nil
@@ -454,7 +477,7 @@ func (s *Server) uploadPolicy(w http.ResponseWriter, r *http.Request, p principa
 	}
 	var doc policy.MachinePolicy
 	err = s.st.InTx(r.Context(), func(q *db.Queries) error {
-		d, err := s.acceptPolicy(r.Context(), q, p.UserID, id, env, nil)
+		d, err := s.acceptPolicy(r.Context(), q, p, id, env, nil)
 		doc = d
 		return err
 	})

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -61,7 +62,13 @@ func (s *Server) listDeviceKeys(w http.ResponseWriter, r *http.Request, p princi
 		item["links"] = links
 		items = append(items, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"userId": p.UserID.String(), "chainRootKeyId": root, "items": items})
+	// Browser session keys are listed apart from the chain: they are not members of it (PROTOCOL.md 12.3.9).
+	sessions, err := s.listSessionKeys(r.Context(), p)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"userId": p.UserID.String(), "chainRootKeyId": root, "items": items, "sessionKeys": sessions})
 }
 
 // passkeyRootBody names the passkey that roots a chain: its WebAuthn credential ID and COSE_Key, both
@@ -548,6 +555,12 @@ func (s *Server) revokeKeyTx(ctx context.Context, q *db.Queries, actor uuid.UUID
 		"userId": key.UserID.String(), "deviceKeyId": key.ID.String(), "keyId": keyID, "revoked": true,
 	}); err != nil {
 		return nil, 0, internalErr(err)
+	}
+	// A Passkey that leaves the chain takes the browser keys it delegated with it, at the same position.
+	if revoked.Kind == "PASSKEY" {
+		if err := s.revokeSessionKeysOfPasskey(ctx, q, key.UserID, keyID, sessionkeys.Position{ChainSeq: seq, HeadHash: head}); err != nil {
+			return nil, 0, err
+		}
 	}
 	ids := []string{key.ID.String()}
 	grantCount := 0

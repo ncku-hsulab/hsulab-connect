@@ -574,6 +574,11 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		s.fail(w, err)
 		return
 	}
+	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	doc, err := policy.AcceptAccountRemoval(env, state, s.policyVerifier(), s.now())
 	if err != nil {
 		s.fail(w, rejectPolicy(err))
@@ -613,7 +618,10 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		}); err != nil {
 			return internalErr(err)
 		}
-		return s.audit(ctx, q, p.UserID, &id, "machine.account_removal", docHash, nil)
+		if err := s.audit(ctx, q, p.UserID, &id, "machine.account_removal", docHash, nil); err != nil {
+			return err
+		}
+		return s.recordSessionSigned(ctx, q, p, sessions, &id, false)
 	})
 	if err != nil {
 		s.fail(w, err)

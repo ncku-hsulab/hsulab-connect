@@ -486,7 +486,7 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		if err != nil {
 			return err
 		}
-		if _, err := s.acceptPolicy(ctx, q, p.UserID, m.ID, env, map[string]uuid.UUID{gid.String(): req.ID}); err != nil {
+		if _, err := s.acceptPolicy(ctx, q, p, m.ID, env, map[string]uuid.UUID{gid.String(): req.ID}); err != nil {
 			return err
 		}
 		decided, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
