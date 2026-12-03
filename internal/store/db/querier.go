@@ -174,6 +174,8 @@ type Querier interface {
 	ListMachinesVisibleToUser(ctx context.Context, arg ListMachinesVisibleToUserParams) ([]Machine, error)
 	ListOutgoingAccessRequests(ctx context.Context, arg ListOutgoingAccessRequestsParams) ([]MachineAccessRequest, error)
 	ListPendingCommandMachines(ctx context.Context) ([]Machine, error)
+	// The caller's open requests, newest first (the dashboard continues a CLI sign-in with the one for its key).
+	ListPendingDeviceLinkRequests(ctx context.Context, userID uuid.UUID) ([]DeviceLinkRequest, error)
 	ListPolicyVersions(ctx context.Context, arg ListPolicyVersionsParams) ([]MachinePolicyVersion, error)
 	// Snapshot: the feed item of every removal still queued and inside its window (PROTOCOL.md 12.1a, T-B3
 	// follow-ups). The item carries the signed envelope, so a relay restart rebuilds the queue from current state.

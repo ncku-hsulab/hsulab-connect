@@ -13,7 +13,7 @@ import (
 )
 
 const getDeviceLinkRequest = `-- name: GetDeviceLinkRequest :one
-SELECT code, user_id, public_key, noise_key, label, created_at, expires_at, linked_at, linked_key_id FROM device_link_requests WHERE code = $1
+SELECT code, user_id, public_key, noise_key, label, created_at, expires_at, linked_at, linked_key_id, kind, credential_id FROM device_link_requests WHERE code = $1
 `
 
 func (q *Queries) GetDeviceLinkRequest(ctx context.Context, code string) (DeviceLinkRequest, error) {
@@ -29,23 +29,27 @@ func (q *Queries) GetDeviceLinkRequest(ctx context.Context, code string) (Device
 		&i.ExpiresAt,
 		&i.LinkedAt,
 		&i.LinkedKeyID,
+		&i.Kind,
+		&i.CredentialID,
 	)
 	return i, err
 }
 
 const insertDeviceLinkRequest = `-- name: InsertDeviceLinkRequest :one
-INSERT INTO device_link_requests (code, user_id, public_key, noise_key, label, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING code, user_id, public_key, noise_key, label, created_at, expires_at, linked_at, linked_key_id
+INSERT INTO device_link_requests (code, user_id, public_key, noise_key, label, expires_at, kind, credential_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING code, user_id, public_key, noise_key, label, created_at, expires_at, linked_at, linked_key_id, kind, credential_id
 `
 
 type InsertDeviceLinkRequestParams struct {
-	Code      string
-	UserID    uuid.UUID
-	PublicKey []byte
-	NoiseKey  []byte
-	Label     string
-	ExpiresAt pgtype.Timestamptz
+	Code         string
+	UserID       uuid.UUID
+	PublicKey    []byte
+	NoiseKey     []byte
+	Label        string
+	ExpiresAt    pgtype.Timestamptz
+	Kind         string
+	CredentialID []byte
 }
 
 func (q *Queries) InsertDeviceLinkRequest(ctx context.Context, arg InsertDeviceLinkRequestParams) (DeviceLinkRequest, error) {
@@ -56,6 +60,8 @@ func (q *Queries) InsertDeviceLinkRequest(ctx context.Context, arg InsertDeviceL
 		arg.NoiseKey,
 		arg.Label,
 		arg.ExpiresAt,
+		arg.Kind,
+		arg.CredentialID,
 	)
 	var i DeviceLinkRequest
 	err := row.Scan(
@@ -68,8 +74,50 @@ func (q *Queries) InsertDeviceLinkRequest(ctx context.Context, arg InsertDeviceL
 		&i.ExpiresAt,
 		&i.LinkedAt,
 		&i.LinkedKeyID,
+		&i.Kind,
+		&i.CredentialID,
 	)
 	return i, err
+}
+
+const listPendingDeviceLinkRequests = `-- name: ListPendingDeviceLinkRequests :many
+SELECT code, user_id, public_key, noise_key, label, created_at, expires_at, linked_at, linked_key_id, kind, credential_id FROM device_link_requests
+WHERE user_id = $1 AND linked_at IS NULL AND expires_at > now()
+ORDER BY created_at DESC
+LIMIT 20
+`
+
+// The caller's open requests, newest first (the dashboard continues a CLI sign-in with the one for its key).
+func (q *Queries) ListPendingDeviceLinkRequests(ctx context.Context, userID uuid.UUID) ([]DeviceLinkRequest, error) {
+	rows, err := q.db.Query(ctx, listPendingDeviceLinkRequests, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeviceLinkRequest{}
+	for rows.Next() {
+		var i DeviceLinkRequest
+		if err := rows.Scan(
+			&i.Code,
+			&i.UserID,
+			&i.PublicKey,
+			&i.NoiseKey,
+			&i.Label,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.LinkedAt,
+			&i.LinkedKeyID,
+			&i.Kind,
+			&i.CredentialID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markDeviceLinkRequestLinked = `-- name: MarkDeviceLinkRequestLinked :execrows

@@ -1799,3 +1799,34 @@ left in its window is removed. Test: `TestLimiterEvictsIdleKeys`.
 
 **Deny by action token (H).** The recipient of a deny token must still be the owner, or an administrator of a LAB machine,
 when the token is used. The check reads the recipient's current directory row.
+
+### 12.1a Implementation status (signing UX phase 1, 2026-12-03)
+
+User decisions of 2026-12-03 (workspace `SECURITY-UX-PLAN-2026-12.md`, "Decisions you made"). Phase 1 removes dead ends and
+stacked prompts without changing signed documents or the verifier. Migration `00018_pending_passkey_links`.
+
+**A chain started by the CLI can gain a passkey.** `POST /device-keys/pending` takes `kind: "PASSKEY"` with `publicKey`
+(the passkey's COSE_Key), `credentialId` and `label`. The passkey must be one of the caller's registered signing passkeys
+(`passkeyKeyIds`, else 422 `passkey_not_registered`), the chain must exist (else 409 `chain_empty`: the passkey roots an
+empty chain itself) and must not already hold it (409 `device_key_duplicate`). The draft is the usual
+`hsulab.device-link/1` at the chain head with `newKey.type: "webauthn"` and no `noiseKey`. Any active chain key signs it,
+typically `hsulab device approve <code>`, which refuses a draft whose key kind differs from the request's. On link, the
+passkey must still be registered; it is stored as kind PASSKEY with its credential ID. `GET /device-link-requests/{code}`
+gains `kind` and `keyId`. Tests: `TestPendingPasskeyLinkApprovedByCLI`, `TestPendingPasskeyLinkRefusals`.
+
+**Open requests by key.** `GET /device-link-requests` lists the caller's open requests (newest first, at most 20) with
+`code, kind, label, keyId, words, expiresAt`. The dashboard uses it to continue a CLI sign-in in the same tab: the CLI's
+loopback page sends the browser to `/security/signing/link?key=<keyId>` when Portal returned no signed link (the chain
+exists), and that page opens the request whose `keyId` is the CLI's key. Test: `TestListPendingLinks`.
+
+**Chain reset with a passkey root.** `POST /device-keys/reset` takes exactly one of `root` (unchanged: a CLI root with
+`auth_time` within 5 minutes) and `chainRoot`: a `hsulab.chain-root/1` signed by a registered passkey of the caller, with
+`issuedAt` within 5 minutes. The passkey's fresh assertion is the recent check, so no `auth_time` is needed; this is
+the rule a first passkey root already follows. The new root is stored as kind PASSKEY in a new generation, and
+`connect.chain_created` carries `method: "passkey"`. Test: `TestResetWithPasskeyRoot`. The CLI gains `hsulab device reset`
+for the `root` form; the dashboard uses `chainRoot` (one Passkey prompt, no separate re-verification).
+
+**Deferred to phase 2 (needs a verifier change).** "The first signature doubles as the chain root" for documents other
+than a device link (an enrollment genesis, a policy) needs `pkg/policy` to trust an implicit passkey root for a
+signature that the same passkey makes on the enclosing document. That changes `hsulabd`'s verifier, so it ships with the
+phase 2 protocol release (see the design addendum below) instead of here.

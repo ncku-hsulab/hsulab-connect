@@ -852,42 +852,26 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 // resetChain handles POST /device-keys/reset. The caller lost the chain. It needs a recent sign-in
 // (auth_time within 5 minutes; absent is refused with recent_verification_required), revokes every key of
 // the live chain, MACHINE links included, with its bound and introduced grants, and starts a new generation with the new self-signed root in the body.
+//
+// The new root is either a self-signed CLI root link (`root`, which needs auth_time within 5 minutes), or a chain-root
+// document signed by one of the caller's registered passkeys (`chainRoot`, signing UX 2026-12-03). The passkey's
+// assertion is itself the recent check: its issuedAt must be within 5 minutes, as for a first passkey root, so the
+// dashboard does not ask for a separate re-verification before the one Passkey prompt.
 func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal) {
-	if p.AuthTime.IsZero() || s.now().Sub(p.AuthTime) > recentVerification || p.AuthTime.After(s.now().Add(5*time.Minute)) {
-		s.fail(w, &problemError{status: http.StatusForbidden, code: "recent_verification_required", title: "Sign in again to reset the chain"})
-		return
-	}
 	var body struct {
-		Root json.RawMessage `json:"root"`
+		Root      json.RawMessage `json:"root"`
+		ChainRoot json.RawMessage `json:"chainRoot"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		s.fail(w, err)
 		return
 	}
-	env, err := policy.DecodeEnvelope(body.Root)
+	newRoot, err := s.resetRoot(p, body.Root, body.ChainRoot)
 	if err != nil {
-		s.fail(w, unprocessable("document_invalid", err.Error()))
+		s.fail(w, err)
 		return
 	}
-	link, _, err := policy.NewDeviceChain(p.UserID.String()).AcceptLink(env, s.policyVerifier())
-	if err != nil {
-		s.fail(w, rejectPolicy(err))
-		return
-	}
-	if link.ChainSeq != 0 || link.Kind == policy.KindMachine {
-		s.fail(w, unprocessable("root_invalid", "a reset needs a CLI root link"))
-		return
-	}
-	pub, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
-	if err != nil || len(pub) != 32 {
-		s.fail(w, unprocessable("device_key_kind_unsupported", "the root key must be Ed25519"))
-		return
-	}
-	canonical, err := env.Canonical()
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
+	pub, canonical := newRoot.publicKey, newRoot.envelope
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
@@ -920,17 +904,18 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			return internalErr(err)
 		}
 		root, err := q.InsertDeviceKeyInGeneration(ctx, db.InsertDeviceKeyInGenerationParams{
-			UserID: p.UserID, Kind: "CLI", PublicKey: pub, CredentialID: nil, Label: link.Label,
+			UserID: p.UserID, Kind: newRoot.kind, PublicKey: pub, CredentialID: newRoot.credentialID, Label: newRoot.label,
 			SignedByID: uuid.NullUUID{}, Signature: nil, ChainSeq: 0, LinkEnvelope: canonical, ChainGeneration: gen + 1,
 		})
 		if err != nil {
 			return internalErr(err)
 		}
-		// The new root is trusted on first use, like a first-use root: method first_use. The reset notice goes first.
+		// A CLI root is trusted on first use (method first_use); a passkey root is a registered passkey that signed its
+		// own root (method passkey). The reset notice goes first.
 		if err := s.recordChainReset(ctx, q, p.UserID, root, previousRoot); err != nil {
 			return err
 		}
-		if err := s.recordChainCreated(ctx, q, p.UserID, root, "first_use", link.Label); err != nil {
+		if err := s.recordChainCreated(ctx, q, p.UserID, root, newRoot.method, newRoot.label); err != nil {
 			return err
 		}
 		if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
@@ -949,6 +934,77 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// resetRootKey is the root of the generation a reset starts.
+type resetRootKey struct {
+	kind, label, method string
+	publicKey           []byte
+	credentialID        []byte
+	envelope            []byte
+}
+
+// resetRoot checks the new root of a reset: exactly one of a CLI root link (with auth_time within 5 minutes) or a
+// passkey-signed chain root (issuedAt within 5 minutes, the passkey registered to the caller).
+func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (resetRootKey, error) {
+	if present(cliRoot) == present(chainRoot) {
+		return resetRootKey{}, unprocessable("root_invalid", "send exactly one of root and chainRoot")
+	}
+	if present(chainRoot) {
+		env, err := policy.DecodeEnvelope(chainRoot)
+		if err != nil {
+			return resetRootKey{}, unprocessable("document_invalid", err.Error())
+		}
+		doc, _, err := policy.NewDeviceChain(p.UserID.String()).AcceptRoot(env, s.policyVerifier())
+		if err != nil {
+			return resetRootKey{}, rejectPolicy(err)
+		}
+		key, cid, err := policy.PasskeyRootKey(doc)
+		if err != nil {
+			return resetRootKey{}, rejectPolicy(err)
+		}
+		if err := requirePasskeyRegistered(p, key.Public); err != nil {
+			return resetRootKey{}, err
+		}
+		issued := doc.IssuedAt.Time
+		if s.now().Sub(issued) > recentVerification || issued.After(s.now().Add(5*time.Minute)) {
+			return resetRootKey{}, &problemError{
+				status: http.StatusForbidden, code: "recent_verification_required",
+				title: "Sign the chain root again: its issuedAt is not recent",
+			}
+		}
+		canonical, err := env.Canonical()
+		if err != nil {
+			return resetRootKey{}, internalErr(err)
+		}
+		return resetRootKey{
+			kind: "PASSKEY", label: passkeyRootLabel, method: "passkey",
+			publicKey: key.Public, credentialID: cid, envelope: canonical,
+		}, nil
+	}
+	if p.AuthTime.IsZero() || s.now().Sub(p.AuthTime) > recentVerification || p.AuthTime.After(s.now().Add(5*time.Minute)) {
+		return resetRootKey{}, &problemError{status: http.StatusForbidden, code: "recent_verification_required", title: "Sign in again to reset the chain"}
+	}
+	env, err := policy.DecodeEnvelope(cliRoot)
+	if err != nil {
+		return resetRootKey{}, unprocessable("document_invalid", err.Error())
+	}
+	link, _, err := policy.NewDeviceChain(p.UserID.String()).AcceptLink(env, s.policyVerifier())
+	if err != nil {
+		return resetRootKey{}, rejectPolicy(err)
+	}
+	if link.ChainSeq != 0 || link.Kind == policy.KindMachine {
+		return resetRootKey{}, unprocessable("root_invalid", "a reset needs a CLI root link")
+	}
+	pub, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
+	if err != nil || len(pub) != 32 {
+		return resetRootKey{}, unprocessable("device_key_kind_unsupported", "the root key must be Ed25519")
+	}
+	canonical, err := env.Canonical()
+	if err != nil {
+		return resetRootKey{}, internalErr(err)
+	}
+	return resetRootKey{kind: "CLI", label: link.Label, method: "first_use", publicKey: pub, envelope: canonical}, nil
 }
 
 // Compile-time guard that the accessview package stays in use by this file.

@@ -29,6 +29,11 @@ const pendingLinkTTL = 10 * time.Minute
 const pendingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 const (
+	pendingKindCLI     = "CLI"
+	pendingKindPasskey = "PASSKEY"
+)
+
+const (
 	pendingStatusPending = "PENDING"
 	pendingStatusLinked  = "LINKED"
 	pendingStatusExpired = "EXPIRED"
@@ -104,6 +109,11 @@ func expectedLinkPayload(userID string, rows []db.UserDeviceKey, req db.DeviceLi
 		},
 		NoiseKey: policy.EncodeBase64URL(req.NoiseKey), Label: req.Label,
 	}
+	// A passkey joins without a Noise key: passkeys never take part in Noise (Q4).
+	if req.Kind == pendingKindPasskey {
+		link.NewKey.Type = policy.KeyTypeWebAuthn
+		link.NoiseKey = ""
+	}
 	out, err := jcs.Marshal(link)
 	if err != nil {
 		return nil, internalErr(err)
@@ -111,15 +121,28 @@ func expectedLinkPayload(userID string, rows []db.UserDeviceKey, req db.DeviceLi
 	return out, nil
 }
 
-// createPendingLink handles POST /device-keys/pending {publicKey, noiseKey, label}.
+// createPendingLink handles POST /device-keys/pending {publicKey, noiseKey, label} for a CLI key, or
+// {kind: "PASSKEY", publicKey, credentialId, label} for a passkey of the caller that another signing device approves
+// (a chain started by the CLI gains a passkey with `hsulab device approve`, signing UX 2026-12-03).
 func (s *Server) createPendingLink(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
-		PublicKey string `json:"publicKey"`
-		NoiseKey  string `json:"noiseKey"`
-		Label     string `json:"label"`
+		Kind         string `json:"kind"`
+		PublicKey    string `json:"publicKey"`
+		NoiseKey     string `json:"noiseKey"`
+		CredentialID string `json:"credentialId"`
+		Label        string `json:"label"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		s.fail(w, err)
+		return
+	}
+	switch body.Kind {
+	case "", pendingKindCLI:
+	case pendingKindPasskey:
+		s.createPendingPasskeyLink(w, r, p, body.PublicKey, body.CredentialID, body.Label)
+		return
+	default:
+		s.fail(w, unprocessable("device_key_kind", "kind must be CLI or PASSKEY"))
 		return
 	}
 	pub, err := policy.DecodeBase64URL(body.PublicKey)
@@ -153,7 +176,60 @@ func (s *Server) createPendingLink(w http.ResponseWriter, r *http.Request, p pri
 		s.fail(w, conflict("first_use_root", "this account has no passkey: run `hsulab auth login` to start the chain with this computer"))
 		return
 	}
+	s.insertPendingLink(w, r, db.InsertDeviceLinkRequestParams{
+		UserID: p.UserID, PublicKey: pub, NoiseKey: noise, Label: body.Label, Kind: pendingKindCLI,
+	})
+}
+
+// createPendingPasskeyLink creates a pending link that adds one of the caller's registered passkeys to a chain that
+// exists. An empty chain is rooted by the passkey itself (POST /device-keys {chainRoot}), so it is refused here.
+func (s *Server) createPendingPasskeyLink(w http.ResponseWriter, r *http.Request, p principal, publicKey, credentialID, label string) {
+	cose, err := policy.DecodeBase64URL(publicKey)
+	if err != nil || len(cose) == 0 || len(cose) > 1024 {
+		s.fail(w, unprocessable("key_invalid", "publicKey must be the passkey's COSE key"))
+		return
+	}
+	if _, err := policy.NewWebAuthnKey(cose); err != nil {
+		s.fail(w, unprocessable("key_invalid", "this passkey cannot sign (ES256 or EdDSA only)"))
+		return
+	}
+	cid, err := policy.DecodeBase64URL(credentialID)
+	if err != nil || len(cid) == 0 || len(cid) > 1024 {
+		s.fail(w, unprocessable("credential_id", "credentialId must be base64url"))
+		return
+	}
+	if !validDeviceLabel(label) {
+		s.fail(w, unprocessable("device_key_label", "label must be 1..80 characters with no control characters"))
+		return
+	}
+	if err := requirePasskeyRegistered(p, cose); err != nil {
+		s.fail(w, err)
+		return
+	}
+	rows, err := s.st.Queries().ListDeviceKeysForUser(r.Context(), p.UserID)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	if len(rows) == 0 {
+		s.fail(w, conflict("chain_empty", "this account has no chain yet: the passkey starts it (POST /device-keys {chainRoot})"))
+		return
+	}
+	for _, k := range rows {
+		if !k.RevokedAt.Valid && bytes.Equal(k.PublicKey, cose) {
+			s.fail(w, conflict("device_key_duplicate", "this passkey is already in the chain"))
+			return
+		}
+	}
+	s.insertPendingLink(w, r, db.InsertDeviceLinkRequestParams{
+		UserID: p.UserID, PublicKey: cose, Label: label, Kind: pendingKindPasskey, CredentialID: cid,
+	})
+}
+
+// insertPendingLink stores a new request under a fresh code (arg.Code and arg.ExpiresAt are set here) and answers 201.
+func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, arg db.InsertDeviceLinkRequestParams) {
 	expires := s.now().Add(pendingLinkTTL)
+	arg.ExpiresAt = pgTimestamp(expires)
 	var created db.DeviceLinkRequest
 	for attempt := 0; ; attempt++ {
 		code, err := newPendingCode()
@@ -161,10 +237,8 @@ func (s *Server) createPendingLink(w http.ResponseWriter, r *http.Request, p pri
 			s.fail(w, internalErr(err))
 			return
 		}
-		created, err = s.st.Queries().InsertDeviceLinkRequest(ctx, db.InsertDeviceLinkRequestParams{
-			Code: code, UserID: p.UserID, PublicKey: pub, NoiseKey: noise, Label: body.Label,
-			ExpiresAt: pgTimestamp(expires),
-		})
+		arg.Code = code
+		created, err = s.st.Queries().InsertDeviceLinkRequest(r.Context(), arg)
 		if err == nil {
 			break
 		}
@@ -175,9 +249,32 @@ func (s *Server) createPendingLink(w http.ResponseWriter, r *http.Request, p pri
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"code":      displayPendingCode(created.Code),
-		"words":     wordlist.Fingerprint(pub),
+		"words":     wordlist.Fingerprint(arg.PublicKey),
 		"expiresAt": expires,
 	})
+}
+
+// listPendingLinks handles GET /device-link-requests: the caller's open requests, newest first. The dashboard uses it to
+// continue a CLI sign-in on the same page: the CLI asks for a code right after its tokens arrive, and the page that
+// approved the sign-in picks up the request for the key the CLI sent (signing UX, 2026-12-03).
+func (s *Server) listPendingLinks(w http.ResponseWriter, r *http.Request, p principal) {
+	rows, err := s.st.Queries().ListPendingDeviceLinkRequests(r.Context(), p.UserID)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	items := make([]map[string]any, 0, len(rows))
+	for _, req := range rows {
+		items = append(items, map[string]any{
+			"code":      displayPendingCode(req.Code),
+			"kind":      req.Kind,
+			"label":     req.Label,
+			"keyId":     policy.KeyIDFor(req.PublicKey),
+			"words":     wordlist.Fingerprint(req.PublicKey),
+			"expiresAt": req.ExpiresAt.Time,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // loadPendingLink returns the request for code when the caller owns it. Other people's codes look absent.
@@ -211,6 +308,8 @@ func (s *Server) getPendingLink(w http.ResponseWriter, r *http.Request, p princi
 	status := pendingStatus(req, s.now())
 	out := map[string]any{
 		"code":      displayPendingCode(req.Code),
+		"kind":      req.Kind,
+		"keyId":     policy.KeyIDFor(req.PublicKey),
 		"label":     req.Label,
 		"words":     wordlist.Fingerprint(req.PublicKey),
 		"publicKey": policy.EncodeBase64URL(req.PublicKey),
@@ -318,6 +417,9 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 			return unprocessable("link_mismatch", "the signed link is not the link for this request; sign the draft that the server returned")
 		}
 		var key db.UserDeviceKey
+		if len(rows) == 0 && req.Kind == pendingKindPasskey {
+			return conflict("chain_empty", "the chain was reset: start it with the passkey instead")
+		}
 		if len(rows) == 0 {
 			if body.PasskeyRoot == nil {
 				return unprocessable("passkey_root_missing", "an empty chain needs passkeyRoot: the passkey that signed the link")
@@ -341,7 +443,7 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 			if body.PasskeyRoot != nil {
 				return conflict("chain_exists", "the chain already has a root; post the link without passkeyRoot")
 			}
-			key, err = s.storeChainLink(ctx, q, p, rows, env)
+			key, err = s.storeChainLink(ctx, q, p, rows, env, req)
 			if err != nil {
 				return err
 			}
@@ -389,7 +491,7 @@ func decodePasskeyRoot(root passkeyRootBody) (cid, pub []byte, err error) {
 
 // storeChainLink verifies env as the next link of a chain that exists and stores its CLI key. It runs inside
 // the caller's transaction, with the chain locked.
-func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope) (db.UserDeviceKey, error) {
+func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope, req db.DeviceLinkRequest) (db.UserDeviceKey, error) {
 	chain, err := s.chainOf(ctx, rows, p.UserID.String())
 	if err != nil {
 		return db.UserDeviceKey{}, err
@@ -398,8 +500,16 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 	if err != nil {
 		return db.UserDeviceKey{}, rejectPolicy(err)
 	}
-	if link.NewKey.Type != policy.KeyTypeEd25519 {
-		return db.UserDeviceKey{}, unprocessable("device_key_kind", "a pending link adds a CLI key")
+	kind, wantType := "CLI", policy.KeyTypeEd25519
+	if req.Kind == pendingKindPasskey {
+		kind, wantType = "PASSKEY", policy.KeyTypeWebAuthn
+		// The passkey must still be registered to the account when the link is signed, not only when it was asked for.
+		if err := requirePasskeyRegistered(p, req.PublicKey); err != nil {
+			return db.UserDeviceKey{}, err
+		}
+	}
+	if link.NewKey.Type != wantType {
+		return db.UserDeviceKey{}, unprocessable("device_key_kind", "the signed link adds a different kind of key than the request")
 	}
 	if !validDeviceLabel(link.Label) {
 		return db.UserDeviceKey{}, unprocessable("device_key_label", "label must be 1..80 characters with no control characters")
@@ -428,7 +538,7 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 		return db.UserDeviceKey{}, internalErr(err)
 	}
 	key, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
-		UserID: p.UserID, Kind: "CLI", PublicKey: newKey, Label: link.Label,
+		UserID: p.UserID, Kind: kind, PublicKey: newKey, CredentialID: req.CredentialID, Label: link.Label,
 		SignedByID: signedBy, Signature: sig,
 		ChainSeq:     int32(link.ChainSeq), //nolint:gosec // chain positions are small
 		LinkEnvelope: canonical,

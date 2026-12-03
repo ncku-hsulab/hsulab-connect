@@ -872,6 +872,60 @@ func (e ServiceViewProtocol) Valid() bool {
 	}
 }
 
+// Defines values for CreatePendingDeviceLinkJSONBodyKind.
+const (
+	CreatePendingDeviceLinkJSONBodyKindCLI     CreatePendingDeviceLinkJSONBodyKind = "CLI"
+	CreatePendingDeviceLinkJSONBodyKindPASSKEY CreatePendingDeviceLinkJSONBodyKind = "PASSKEY"
+)
+
+// Valid indicates whether the value is a known member of the CreatePendingDeviceLinkJSONBodyKind enum.
+func (e CreatePendingDeviceLinkJSONBodyKind) Valid() bool {
+	switch e {
+	case CreatePendingDeviceLinkJSONBodyKindCLI:
+		return true
+	case CreatePendingDeviceLinkJSONBodyKindPASSKEY:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListPendingDeviceLinks200JSONResponseBodyItemsKind.
+const (
+	ListPendingDeviceLinks200JSONResponseBodyItemsKindCLI     ListPendingDeviceLinks200JSONResponseBodyItemsKind = "CLI"
+	ListPendingDeviceLinks200JSONResponseBodyItemsKindPASSKEY ListPendingDeviceLinks200JSONResponseBodyItemsKind = "PASSKEY"
+)
+
+// Valid indicates whether the value is a known member of the ListPendingDeviceLinks200JSONResponseBodyItemsKind enum.
+func (e ListPendingDeviceLinks200JSONResponseBodyItemsKind) Valid() bool {
+	switch e {
+	case ListPendingDeviceLinks200JSONResponseBodyItemsKindCLI:
+		return true
+	case ListPendingDeviceLinks200JSONResponseBodyItemsKindPASSKEY:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetPendingDeviceLink200JSONResponseBodyKind.
+const (
+	GetPendingDeviceLink200JSONResponseBodyKindCLI     GetPendingDeviceLink200JSONResponseBodyKind = "CLI"
+	GetPendingDeviceLink200JSONResponseBodyKindPASSKEY GetPendingDeviceLink200JSONResponseBodyKind = "PASSKEY"
+)
+
+// Valid indicates whether the value is a known member of the GetPendingDeviceLink200JSONResponseBodyKind enum.
+func (e GetPendingDeviceLink200JSONResponseBodyKind) Valid() bool {
+	switch e {
+	case GetPendingDeviceLink200JSONResponseBodyKindCLI:
+		return true
+	case GetPendingDeviceLink200JSONResponseBodyKindPASSKEY:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetPendingDeviceLink200JSONResponseBodyStatus.
 const (
 	GetPendingDeviceLink200JSONResponseBodyStatusEXPIRED GetPendingDeviceLink200JSONResponseBodyStatus = "EXPIRED"
@@ -2115,10 +2169,13 @@ type Reduction struct {
 // ReductionKind defines model for Reduction.Kind.
 type ReductionKind string
 
-// ResetChainRequest defines model for ResetChainRequest.
+// ResetChainRequest Exactly one of `root` and `chainRoot`.
 type ResetChainRequest struct {
+	// ChainRoot Passkey-signed chain root (`hsulab.chain-root/1` with `issuedAt`).
+	ChainRoot *Envelope `json:"chainRoot,omitempty"`
+
 	// Root Self-signed CLI root link (`hsulab.device-link/1`, chain sequence 0).
-	Root Envelope `json:"root"`
+	Root *Envelope `json:"root,omitempty"`
 }
 
 // RevokeDeviceKeyRequest defines model for RevokeDeviceKeyRequest.
@@ -2281,14 +2338,20 @@ type CreateDeviceKeyJSONBody struct {
 
 // CreatePendingDeviceLinkJSONBody defines body for CreatePendingDeviceLink for application/json ContentType.
 type CreatePendingDeviceLinkJSONBody struct {
-	Label string `json:"label"`
+	// CredentialId base64url WebAuthn credential ID. PASSKEY only.
+	CredentialId *string                              `json:"credentialId,omitempty"`
+	Kind         *CreatePendingDeviceLinkJSONBodyKind `json:"kind,omitempty"`
+	Label        string                               `json:"label"`
 
-	// NoiseKey base64url X25519 Noise key (32 bytes).
-	NoiseKey string `json:"noiseKey"`
+	// NoiseKey base64url X25519 Noise key (32 bytes). Required for CLI, absent for PASSKEY.
+	NoiseKey *string `json:"noiseKey,omitempty"`
 
-	// PublicKey base64url Ed25519 public key (32 bytes).
+	// PublicKey base64url Ed25519 public key (32 bytes), or the passkey's COSE_Key.
 	PublicKey string `json:"publicKey"`
 }
+
+// CreatePendingDeviceLinkJSONBodyKind defines model for CreatePendingDeviceLinkJSONBody.Kind.
+type CreatePendingDeviceLinkJSONBodyKind string
 
 // LinkPendingDeviceKeyJSONBody defines body for LinkPendingDeviceKey for application/json ContentType.
 type LinkPendingDeviceKeyJSONBody struct {
@@ -2301,6 +2364,12 @@ type LinkPendingDeviceKeyJSONBody struct {
 		PublicKey string `json:"publicKey"`
 	} `json:"passkeyRoot,omitempty"`
 }
+
+// ListPendingDeviceLinks200JSONResponseBodyItemsKind defines model for ListPendingDeviceLinks200JSONResponseBody.Items.Kind.
+type ListPendingDeviceLinks200JSONResponseBodyItemsKind string
+
+// GetPendingDeviceLink200JSONResponseBodyKind defines model for GetPendingDeviceLink200JSONResponseBody.Kind.
+type GetPendingDeviceLink200JSONResponseBodyKind string
 
 // GetPendingDeviceLink200JSONResponseBodyStatus defines model for GetPendingDeviceLink200JSONResponseBody.Status.
 type GetPendingDeviceLink200JSONResponseBodyStatus string

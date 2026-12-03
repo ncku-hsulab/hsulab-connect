@@ -172,6 +172,7 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	// Pending device-link requests (PROTOCOL.md 12.1a, PK-1). The status route cannot sit under /device-keys/pending/{code}:
 	// the mux would reject it against GET /device-keys/{id}/grants, so it lives under /device-link-requests.
 	route("POST "+APIPrefix+"/device-keys/pending", auth(s.createPendingLink))
+	route("GET "+APIPrefix+"/device-link-requests", auth(s.listPendingLinks))
 	route("GET "+APIPrefix+"/device-link-requests/{code}", auth(s.getPendingLink))
 	route("POST "+APIPrefix+"/device-keys/pending/{code}/link", auth(s.linkPendingDevice))
 

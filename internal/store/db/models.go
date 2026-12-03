@@ -51,15 +51,17 @@ type BridgeOutbox struct {
 }
 
 type DeviceLinkRequest struct {
-	Code        string
-	UserID      uuid.UUID
-	PublicKey   []byte
-	NoiseKey    []byte
-	Label       string
-	CreatedAt   pgtype.Timestamptz
-	ExpiresAt   pgtype.Timestamptz
-	LinkedAt    pgtype.Timestamptz
-	LinkedKeyID uuid.NullUUID
+	Code         string
+	UserID       uuid.UUID
+	PublicKey    []byte
+	NoiseKey     []byte
+	Label        string
+	CreatedAt    pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	LinkedAt     pgtype.Timestamptz
+	LinkedKeyID  uuid.NullUUID
+	Kind         string
+	CredentialID []byte
 }
 
 type DirectoryMachineRoute struct {

@@ -1117,7 +1117,13 @@ paths:
     post:
       tags: [device-keys]
       operationId: createPendingDeviceLink
-      summary: "Ask for a code to link this computer's key (PK-1). The code is single-use and lives 10 minutes."
+      summary: "Ask for a code to link a key (PK-1). The code is single-use and lives 10 minutes."
+      description: |
+        `kind` CLI (the default): this computer's Ed25519 key with its Noise key. `kind` PASSKEY (signing UX,
+        2026-12-03): one of the caller's registered signing passkeys (`publicKey` is its COSE_Key, with
+        `credentialId`), for a chain that exists. Another signing device approves it, for example
+        `hsulab device approve <code>`, so a chain started by the CLI gains a passkey. An empty chain answers
+        409 `chain_empty` (the passkey roots it itself); an unregistered passkey answers 422 `passkey_not_registered`.
       security:
         - bearerAuth: []
       requestBody:
@@ -1126,10 +1132,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [publicKey, noiseKey, label]
+              required: [publicKey, label]
               properties:
-                publicKey: {type: string, description: "base64url Ed25519 public key (32 bytes)."}
-                noiseKey: {type: string, description: "base64url X25519 Noise key (32 bytes)."}
+                kind: {type: string, enum: [CLI, PASSKEY]}
+                publicKey: {type: string, description: "base64url Ed25519 public key (32 bytes), or the passkey's COSE_Key."}
+                noiseKey: {type: string, description: "base64url X25519 Noise key (32 bytes). Required for CLI, absent for PASSKEY."}
+                credentialId: {type: string, description: "base64url WebAuthn credential ID. PASSKEY only."}
                 label: {type: string, minLength: 1, maxLength: 80}
       responses:
         "201":
@@ -1146,6 +1154,40 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /device-link-requests:
+    get:
+      tags: [device-keys]
+      operationId: listPendingDeviceLinks
+      summary: "The caller's open device-link requests, newest first (at most 20)."
+      description: |
+        The dashboard continues a CLI sign-in on the page that approved it: the CLI asks for a code right after its
+        tokens arrive, and the page picks the request whose `keyId` is the key the CLI sent (signing UX, 2026-12-03).
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Open requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [code, kind, label, keyId, words, expiresAt]
+                      properties:
+                        code: {type: string}
+                        kind: {type: string, enum: [CLI, PASSKEY]}
+                        label: {type: string}
+                        keyId: {type: string}
+                        words: {type: array, items: {type: string}}
+                        expiresAt: {type: string, format: date-time}
+        "401": {$ref: "#/components/responses/Unauthorized"}
         default: {$ref: "#/components/responses/Error"}
 
   /device-link-requests/{code}:
@@ -1171,9 +1213,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [code, label, words, publicKey, status, expiresAt]
+                required: [code, kind, keyId, label, words, publicKey, status, expiresAt]
                 properties:
                   code: {type: string}
+                  kind: {type: string, enum: [CLI, PASSKEY]}
+                  keyId: {type: string}
                   label: {type: string}
                   words: {type: array, items: {type: string}}
                   publicKey: {type: string}
@@ -1259,11 +1303,14 @@ paths:
     post:
       tags: [device-keys]
       operationId: resetDeviceChain
-      summary: "Start a new device chain after the caller lost the old one. Requires a recent sign-in."
+      summary: "Start a new device chain after the caller lost the old one. Requires a recent verification."
       description: |
-        The caller must have signed in within the last 5 minutes. A token whose `auth_time` is absent or
-        older is refused with 403 `recent_verification_required`. Every key of the live chain is revoked
-        (with its bound and introduced grants). The new self-signed CLI root in `root` starts a new generation.
+        Exactly one of `root` and `chainRoot`. `root` is a self-signed CLI root link; the caller must have
+        signed in within the last 5 minutes (a token whose `auth_time` is absent or older is refused with 403
+        `recent_verification_required`). `chainRoot` is a `hsulab.chain-root/1` document signed by one of the
+        caller's registered passkeys; its `issuedAt` within 5 minutes is the recent verification, so no
+        `auth_time` is needed. Every key of the live chain is revoked (with its bound and introduced grants),
+        and the new root starts a new generation.
       security:
         - bearerAuth: []
       requestBody:
@@ -2409,10 +2456,13 @@ components:
 
     ResetChainRequest:
       type: object
-      required: [root]
+      description: Exactly one of `root` and `chainRoot`.
       properties:
         root:
           description: Self-signed CLI root link (`hsulab.device-link/1`, chain sequence 0).
+          $ref: "#/components/schemas/Envelope"
+        chainRoot:
+          description: Passkey-signed chain root (`hsulab.chain-root/1` with `issuedAt`).
           $ref: "#/components/schemas/Envelope"
 
     DeviceKey:

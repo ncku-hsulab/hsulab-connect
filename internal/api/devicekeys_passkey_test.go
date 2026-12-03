@@ -257,6 +257,7 @@ type listedKey struct {
 	SignedBy  *string           `json:"signedById"`
 	PublicKey string            `json:"publicKey"`
 	Links     []policy.Envelope `json:"links"`
+	RevokedAt *string           `json:"revokedAt"`
 }
 
 func (f *pkFixture) listKeys(u *pkUser) (rootKeyID string, items []listedKey) {
