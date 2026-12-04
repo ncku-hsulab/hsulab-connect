@@ -514,6 +514,42 @@ func (q *Queries) ListActiveCLIDeviceKeys(ctx context.Context) ([]UserDeviceKey,
 	return items, nil
 }
 
+const listAutomationSignerKeys = `-- name: ListAutomationSignerKeys :many
+SELECT k.user_id, k.label, encode(sha256(k.public_key), 'hex')::text AS key_hash
+FROM user_device_keys k
+JOIN directory_users u ON u.id = k.user_id
+WHERE u.automation AND k.revoked_at IS NULL AND encode(sha256(k.public_key), 'hex') = ANY($1::text[])
+ORDER BY k.user_id, k.chain_generation, k.chain_seq
+`
+
+type ListAutomationSignerKeysRow struct {
+	UserID  uuid.UUID
+	Label   string
+	KeyHash string
+}
+
+// The live chain keys among key_hashes (hex SHA-256 of the public key) that belong to automation accounts
+// (directory_users.automation). An upload they signed queues connect.automation_signed (PROTOCOL.md 6, P3).
+func (q *Queries) ListAutomationSignerKeys(ctx context.Context, keyHashes []string) ([]ListAutomationSignerKeysRow, error) {
+	rows, err := q.db.Query(ctx, listAutomationSignerKeys, keyHashes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAutomationSignerKeysRow{}
+	for rows.Next() {
+		var i ListAutomationSignerKeysRow
+		if err := rows.Scan(&i.UserID, &i.Label, &i.KeyHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeviceKeysForUser = `-- name: ListDeviceKeysForUser :many
 SELECT k.id, k.user_id, k.kind, k.public_key, k.credential_id, k.label, k.signed_by_id, k.signature, k.chain_seq, k.revoked_at, k.created_at, k.link_envelope, k.revoked_at_chain_seq, k.chain_generation FROM user_device_keys k
 WHERE k.user_id = $1

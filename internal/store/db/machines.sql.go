@@ -1080,7 +1080,7 @@ func (q *Queries) RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalA
 }
 
 const searchActiveDirectoryUsers = `-- name: SearchActiveDirectoryUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids FROM directory_users
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users
 WHERE status = 'ACTIVE'
   AND (username ILIKE $1 OR name ILIKE $1)
 ORDER BY username
@@ -1114,6 +1114,7 @@ func (q *Queries) SearchActiveDirectoryUsers(ctx context.Context, arg SearchActi
 			&i.Admin,
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
+			&i.Automation,
 		); err != nil {
 			return nil, err
 		}

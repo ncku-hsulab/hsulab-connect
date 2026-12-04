@@ -170,7 +170,7 @@ func (q *Queries) GetDirectoryState(ctx context.Context) (DirectoryState, error)
 }
 
 const getDirectoryUser = `-- name: GetDirectoryUser :one
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids FROM directory_users WHERE id = $1
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users WHERE id = $1
 `
 
 func (q *Queries) GetDirectoryUser(ctx context.Context, id uuid.UUID) (DirectoryUser, error) {
@@ -188,6 +188,7 @@ func (q *Queries) GetDirectoryUser(ctx context.Context, id uuid.UUID) (Directory
 		&i.Admin,
 		&i.HasPasskey,
 		&i.PasskeyKeyIds,
+		&i.Automation,
 	)
 	return i, err
 }
@@ -425,7 +426,7 @@ func (q *Queries) ListDirectoryRoles(ctx context.Context) ([]DirectoryRole, erro
 }
 
 const listDirectoryUsers = `-- name: ListDirectoryUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids FROM directory_users ORDER BY id
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users ORDER BY id
 `
 
 func (q *Queries) ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error) {
@@ -449,6 +450,7 @@ func (q *Queries) ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, erro
 			&i.Admin,
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
+			&i.Automation,
 		); err != nil {
 			return nil, err
 		}
@@ -690,8 +692,8 @@ func (q *Queries) UpsertDirectoryState(ctx context.Context, arg UpsertDirectoryS
 }
 
 const upsertDirectoryUser = `-- name: UpsertDirectoryUser :exec
-INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, passkey_key_ids, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::text[], '{}'), now())
+INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, passkey_key_ids, automation, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::text[], '{}'), $11, now())
 ON CONFLICT (id) DO UPDATE SET
     username = EXCLUDED.username,
     email = EXCLUDED.email,
@@ -702,6 +704,7 @@ ON CONFLICT (id) DO UPDATE SET
     admin = EXCLUDED.admin,
     has_passkey = EXCLUDED.has_passkey,
     passkey_key_ids = EXCLUDED.passkey_key_ids,
+    automation = EXCLUDED.automation,
     updated_at = now()
 `
 
@@ -716,6 +719,7 @@ type UpsertDirectoryUserParams struct {
 	Admin         bool
 	HasPasskey    bool
 	PasskeyKeyIds []string
+	Automation    bool
 }
 
 func (q *Queries) UpsertDirectoryUser(ctx context.Context, arg UpsertDirectoryUserParams) error {
@@ -730,6 +734,7 @@ func (q *Queries) UpsertDirectoryUser(ctx context.Context, arg UpsertDirectoryUs
 		arg.Admin,
 		arg.HasPasskey,
 		arg.PasskeyKeyIds,
+		arg.Automation,
 	)
 	return err
 }

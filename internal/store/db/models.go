@@ -112,6 +112,7 @@ type DirectoryUser struct {
 	Admin         bool
 	HasPasskey    bool
 	PasskeyKeyIds []string
+	Automation    bool
 }
 
 type FeedItem struct {

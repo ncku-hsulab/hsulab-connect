@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
-	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -232,6 +232,9 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if err := s.audit(ctx, q, p.UserID, nil, "device_key.added", key.Kind, map[string]any{"chainSeq": key.ChainSeq}); err != nil {
 			return err
 		}
+		if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
+			return err
+		}
 		if root {
 			if err := s.recordChainCreated(ctx, q, p.UserID, key, "first_use", key.Label); err != nil {
 				return err
@@ -400,6 +403,9 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 		if err := s.recordChainCreated(ctx, q, p.UserID, row, "passkey", passkeyRootLabel); err != nil {
 			return err
 		}
+		if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
+			return err
+		}
 		out = deviceKeyJSON(row)
 		return nil
 	})
@@ -458,14 +464,7 @@ func (s *Server) recordChainReset(ctx context.Context, q *db.Queries, userID uui
 }
 
 // revokeOptions are the choices of a revocation (PROTOCOL.md 12.1, Q15 follow-ups).
-type revokeOptions struct {
-	// Lost is recorded on the audit and feed items. It changes no access by itself.
-	Lost bool `json:"lost"`
-	// AlsoRemoveApproved revokes the devices this key approved, transitively.
-	AlsoRemoveApproved bool `json:"alsoRemoveApproved"`
-	// AlsoRevokeGrants revokes the still-valid grants that these keys introduced into policies.
-	AlsoRevokeGrants bool `json:"alsoRevokeGrants"`
-}
+type revokeOptions = devicechain.RevokeOptions
 
 // revokeDeviceKey handles POST /device-keys/{id}/revoke with optional {lost, alsoRemoveApproved,
 // alsoRevokeGrants}. Revocation reduces access, so no signature is needed. The key stops signing and
@@ -532,99 +531,16 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 // revokeKeyTx revokes one chain key, its bound grants, and (per options) the devices it approved and
 // the grants it introduced. rows is the user's chain as read in the same transaction.
 func (s *Server) revokeKeyTx(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserDeviceKey, rows []db.UserDeviceKey, opts revokeOptions) ([]string, int, error) {
-	seq := len(rows)
-	revoked, err := q.RevokeDeviceKey(ctx, db.RevokeDeviceKeyParams{
-		ID: key.ID, UserID: key.UserID, RevokedAtChainSeq: pgtype.Int4{Int32: int32(seq), Valid: true}, //nolint:gosec // chain lengths are small
-	})
+	ids, n, err := devicechain.RevokeKey(ctx, q, actor, key, rows, opts)
 	if err != nil {
 		return nil, 0, internalErr(err)
 	}
-	keyID := policy.KeyIDFor(revoked.PublicKey)
-	head, err := headAtChainSeq(rows, int32(seq)) //nolint:gosec // chain lengths are small
-	if err != nil {
-		return nil, 0, err
-	}
-	// Q15: the key is inactive everywhere, so it goes on the global feed once. The head is the canonical chain
-	// head at revokedAtChainSeq, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
-	if _, err := store.AppendFeed(ctx, q, "revocation", nil, map[string]any{
-		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "revokedAtHeadHash": head, "lost": opts.Lost,
-	}); err != nil {
-		return nil, 0, internalErr(err)
-	}
-	if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
-		"userId": key.UserID.String(), "deviceKeyId": key.ID.String(), "keyId": keyID, "revoked": true,
-	}); err != nil {
-		return nil, 0, internalErr(err)
-	}
-	// A Passkey that leaves the chain takes the browser keys it delegated with it, at the same position.
-	if revoked.Kind == "PASSKEY" {
-		if err := s.revokeSessionKeysOfPasskey(ctx, q, key.UserID, keyID, sessionkeys.Position{ChainSeq: seq, HeadHash: head}); err != nil {
-			return nil, 0, err
-		}
-	}
-	ids := []string{key.ID.String()}
-	grantCount := 0
-	// Grants bound to the device are always revoked with it.
-	bound, err := q.RevokeGrantsByDeviceKey(ctx, db.RevokeGrantsByDeviceKeyParams{
-		DeviceKeyID: uuid.NullUUID{UUID: key.ID, Valid: true}, RevokedByID: uuid.NullUUID{UUID: actor, Valid: true},
-	})
-	if err != nil {
-		return nil, 0, internalErr(err)
-	}
-	grantCount += len(bound)
-	for _, g := range bound {
-		if err := s.appendGrantRevocation(ctx, q, g.MachineID, g.ID); err != nil {
-			return nil, 0, err
-		}
-	}
-	if opts.AlsoRevokeGrants {
-		introduced, err := q.ListActiveGrantsIntroducedBy(ctx, pgtype.Text{String: keyID, Valid: true})
-		if err != nil {
-			return nil, 0, internalErr(err)
-		}
-		for _, g := range introduced {
-			if _, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, MachineID: g.MachineID, RevokedByID: uuid.NullUUID{UUID: actor, Valid: true}}); err != nil {
-				if noRows(err) {
-					continue
-				}
-				return nil, 0, internalErr(err)
-			}
-			grantCount++
-			if err := s.appendGrantRevocation(ctx, q, g.MachineID, g.ID); err != nil {
-				return nil, 0, err
-			}
-		}
-	}
-	if opts.AlsoRemoveApproved {
-		for _, child := range approvedBy(rows, key.ID) {
-			sub, n, err := s.revokeKeyTx(ctx, q, actor, child, rows, opts)
-			if err != nil {
-				return nil, 0, err
-			}
-			ids = append(ids, sub...)
-			grantCount += n
-		}
-	}
-	return ids, grantCount, nil
-}
-
-func (s *Server) appendGrantRevocation(ctx context.Context, q *db.Queries, machineID uuid.UUID, grantID uuid.UUID) error {
-	mid := machineID
-	if _, err := store.AppendFeed(ctx, q, "revocation", &mid, map[string]any{"revocationKind": "grant", "grantId": grantID.String()}); err != nil {
-		return internalErr(err)
-	}
-	return s.refreshAccessViews(ctx, q, machineID)
+	return ids, n, nil
 }
 
 // approvedBy returns the active keys that were signed directly by keyID.
 func approvedBy(rows []db.UserDeviceKey, keyID uuid.UUID) []db.UserDeviceKey {
-	var out []db.UserDeviceKey
-	for _, k := range rows {
-		if !k.RevokedAt.Valid && k.SignedByID.Valid && k.SignedByID.UUID == keyID {
-			out = append(out, k)
-		}
-	}
-	return out
+	return devicechain.ApprovedBy(rows, keyID)
 }
 
 // revocationPreview handles GET /device-keys/{id}/revoke-preview. It lists the devices the key

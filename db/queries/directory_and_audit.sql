@@ -2,8 +2,8 @@
 SELECT * FROM directory_users WHERE id = @id;
 
 -- name: UpsertDirectoryUser :exec
-INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, passkey_key_ids, updated_at)
-VALUES (@id, @username, @email, @name, @picture, @status, @role_ids, @admin, @has_passkey, COALESCE(@passkey_key_ids::text[], '{}'), now())
+INSERT INTO directory_users (id, username, email, name, picture, status, role_ids, admin, has_passkey, passkey_key_ids, automation, updated_at)
+VALUES (@id, @username, @email, @name, @picture, @status, @role_ids, @admin, @has_passkey, COALESCE(@passkey_key_ids::text[], '{}'), @automation, now())
 ON CONFLICT (id) DO UPDATE SET
     username = EXCLUDED.username,
     email = EXCLUDED.email,
@@ -14,6 +14,7 @@ ON CONFLICT (id) DO UPDATE SET
     admin = EXCLUDED.admin,
     has_passkey = EXCLUDED.has_passkey,
     passkey_key_ids = EXCLUDED.passkey_key_ids,
+    automation = EXCLUDED.automation,
     updated_at = now();
 
 -- name: DeleteDirectoryUser :execrows

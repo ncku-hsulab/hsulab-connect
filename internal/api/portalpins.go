@@ -86,7 +86,10 @@ func (s *Server) postPortalKeyPin(w http.ResponseWriter, r *http.Request, p prin
 			return err
 		}
 		// Pinning Portal's SSH keys grants SSH through Portal: high-risk (PROTOCOL.md 12.3.9).
-		return s.recordSessionSigned(ctx, q, p, sessions, &id, true)
+		if err := s.recordSessionSigned(ctx, q, p, sessions, &id, true); err != nil {
+			return err
+		}
+		return s.recordAutomationSigned(ctx, q, env, &id)
 	})
 	if err != nil {
 		s.fail(w, err)

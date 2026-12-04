@@ -37,6 +37,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -88,6 +89,9 @@ type user struct {
 	// PasskeyKeyIDs lists the signing-capable passkeys of the user (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). Each
 	// is sha256:<hex SHA-256 of the COSE_Key bytes>. Absent means none: a chain root needs a listed passkey.
 	PasskeyKeyIDs []string `json:"passkeyKeyIds"`
+	// Automation marks an automation test account (P1 users[].automation, PROTOCOL.md 12.1, 2026-12-04). Absent means
+	// false. Its chain-key uploads are reported to Portal, and its chain is revoked when it leaves ACTIVE (D2).
+	Automation *bool `json:"automation"`
 }
 
 type role struct {
@@ -381,8 +385,12 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 			return err
 		}
 		wasActive := map[string]bool{}
+		var automation []uuid.UUID
 		for _, u := range previous {
 			wasActive[u.ID.String()] = u.Status == "ACTIVE"
+			if u.Automation {
+				automation = append(automation, u.ID)
+			}
 		}
 		previousRoutes, err := q.ListAllMachineRoutes(ctx)
 		if err != nil {
@@ -433,6 +441,17 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}); err != nil {
 			return err
 		}
+		// D2: an automation account that is not ACTIVE (disabled, or missing from this snapshot) loses every live key
+		// of its chain, MACHINE links included, as a chain reset would revoke them, but with no new root. The stored row
+		// keeps automation while the account stays disabled, so this runs again on later snapshots and finds no key.
+		for _, uid := range automation {
+			if keep[uid.String()] {
+				continue
+			}
+			if err := c.revokeAutomationChain(ctx, q, uid); err != nil {
+				return err
+			}
+		}
 		for _, id := range left {
 			uid, err := uuid.Parse(id)
 			if err != nil {
@@ -444,6 +463,30 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		return nil
 	})
+}
+
+// revokeAutomationChain revokes every live chain key of an automation account that left ACTIVE (PROTOCOL.md 12.1,
+// D2). The keys go on the revocation feed and the device-key feed like a reset's, and the grants they hold or
+// introduced end. No connect.chain_reset is queued: Portal audits the account change itself.
+func (c *Client) revokeAutomationChain(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
+	_, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	detail, err := json.Marshal(map[string]any{"reason": "automation_inactive", "revoked": n})
+	if err != nil {
+		return err
+	}
+	if err := q.InsertAuditEvent(ctx, db.InsertAuditEventParams{
+		Action: "device_chain.revoked", Subject: pgtype.Text{String: userID.String(), Valid: true}, Detail: detail,
+	}); err != nil {
+		return err
+	}
+	c.log.Info("automation account chain revoked", "user", userID.String(), "keys", n)
+	return nil
 }
 
 // revokeUserGrants ends every active grant a disabled or removed user holds. Each revoked grant is a
@@ -542,6 +585,7 @@ func (c *Client) upsertUser(ctx context.Context, q *db.Queries, u user) error {
 	return q.UpsertDirectoryUser(ctx, db.UpsertDirectoryUserParams{
 		ID: id, Username: u.Username, Email: textPtr(u.Email), Name: textPtr(u.Name), Picture: textPtr(u.Picture),
 		Status: u.Status, RoleIds: roles, Admin: admin, HasPasskey: hasPasskey, PasskeyKeyIds: passkeys,
+		Automation: u.Automation != nil && *u.Automation,
 	})
 }
 

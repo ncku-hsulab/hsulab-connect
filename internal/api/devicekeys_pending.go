@@ -552,6 +552,9 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 	if err := s.recordKeyAdded(ctx, q, p.UserID, key); err != nil {
 		return db.UserDeviceKey{}, err
 	}
+	if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
+		return db.UserDeviceKey{}, err
+	}
 	return key, nil
 }
 
@@ -622,6 +625,9 @@ func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p prin
 		return db.UserDeviceKey{}, err
 	}
 	if err := s.recordChainCreated(ctx, q, p.UserID, rootRow, "passkey", link.Label); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
 		return db.UserDeviceKey{}, err
 	}
 	return linkRow, nil

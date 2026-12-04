@@ -13,6 +13,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -56,20 +57,11 @@ func revokedKeysOf(rows []db.UserDeviceKey) (map[string]policy.RevokedKey, error
 // headAtChainSeq returns the canonical chain head at chain length n: the hash of the stored link at n-1.
 // The stored links are append-only and replay from the root (chainOf), so the head is fixed by the rows.
 func headAtChainSeq(rows []db.UserDeviceKey, n int32) (string, error) {
-	for _, r := range rows {
-		if r.ChainSeq == n-1 {
-			env, err := policy.DecodeEnvelope(r.LinkEnvelope)
-			if err != nil {
-				return "", internalErr(err)
-			}
-			head, err := policy.LinkHeadHash(env)
-			if err != nil {
-				return "", internalErr(err)
-			}
-			return head, nil
-		}
+	head, err := devicechain.HeadAtChainSeq(rows, n)
+	if err != nil {
+		return "", internalErr(err)
 	}
-	return "", internalErr(fmt.Errorf("device chain has no link at position %d", n-1))
+	return head, nil
 }
 
 // chainRootKeyID returns the key ID of the chain root (chain_seq 0) among a user's chain rows.
@@ -319,6 +311,9 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 		return policy.MachinePolicy{}, err
 	}
 	if err := s.recordSessionSigned(ctx, q, p, sessions, &machineID, policy.HighRisk(st.Previous, doc)); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	if err := s.recordAutomationSigned(ctx, q, env, &machineID); err != nil {
 		return policy.MachinePolicy{}, err
 	}
 	return doc, nil

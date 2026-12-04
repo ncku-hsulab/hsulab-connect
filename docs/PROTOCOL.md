@@ -266,7 +266,7 @@ Connect never calls any other Portal endpoint.
 |---|---|---|---|
 | P1 | `GET /api/v1/connect-bridge/stream?generation&digest` | `stream:read`; one long poll per credential (second gets 409); waits up to 25 s; gzip; full snapshot at most once per minute unless the digest mismatches | One leader holds `pg_try_advisory_lock` in the `connect` database. Applies snapshot or delta to `directory_*`, then stores `generation` and `digest` in `directory_state`. Triggers: users, roles, statuses, machine-attached routes. |
 | P2 | `GET /api/v1/connect-bridge/stream-keys` | public, cacheable 1 h | Verifies P1 signatures. Refetched on unknown key ID. |
-| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
+| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), `connect.session_signed`, `connect.signing_request`, `connect.automation_signed` (12.4), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
 | P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
 
@@ -2105,3 +2105,32 @@ Passkey prompts per flow (a tap on 「簽署」「核准」 is not a prompt):
 | CLI-started chain gains a Passkey | impossible | create + `hsulab device approve` |
 | This device has no Passkey | dead end | 0 here, one tap on another device |
 | iOS app approves a CLI sign-in | sign in again in Safari | pick the matching number in the app |
+
+### 12.4 Automation test accounts (decided 2026-12-04)
+
+Approved by the main session with Portal and the CLI (workspace contract "Automation test account"). An automation
+account signs in to Portal with an Ed25519 key instead of a Passkey and uses the CLI like a person. Migration
+`00020_directory_automation`.
+
+**P1.** `users[].automation: boolean`. Portal always sends it; a missing field is `false`. Connect stores it in
+`directory_users.automation`. Automation accounts never have passkeys (`hasPasskey: false`, `passkeyKeyIds: []`), so
+their chain starts with the CLI's first-use root.
+
+**P3 `connect.automation_signed`.** Every accepted upload that stores a document signed by a live chain key (any key in
+`user_device_keys`, MACHINE links included; never a session key) of an automation account queues one event in the
+transaction that stores it: id `connect.automation_signed:<HashBase64URL(payload)>`, recipient the signing account,
+data `{documentKind (≤ 80), deviceLabel (≤ 80, the signing key's label), machineName? (≤ 120)}`. It covers device links
+and roots (`POST /device-keys`, the pending link, chain resets), enrollment approvals, MACHINE links, policy versions
+(uploads and request approvals, which carry the grants), join tokens, account removals and Portal key pins. The event
+goes to the first automation signer in signature order; the payload hash makes a repeated upload queue nothing new.
+Session-key delegations and signing-request signatures are not covered: an automation account has no Passkey and no
+browser sign-in, and the upload that carries a collected signature is reported when it is stored. Portal audits each
+event and notifies administrators at most once an hour per account. Test: `TestAutomationSignedNotice`.
+
+**Revocation (D2).** When a user whose stored row has `automation = true` is not ACTIVE in a new snapshot (DISABLED, or
+missing from it), Connect revokes every live key of that user's chain, MACHINE links included, in the snapshot's
+transaction. It uses the chain-reset core (`devicechain.RevokeChain`, shared with `POST /device-keys/reset`) without a
+new root: each key gets the `device_key` revocation and the `user_chain` item, its bound grants and the grants it
+introduced end, and an audit row `device_chain.revoked` (`reason: automation_inactive`) is written. `lost` is false. No
+`connect.chain_reset` is queued; Portal audits the account change itself. A later snapshot finds no live key and does
+nothing. Test: `TestAutomationLeavingActiveRevokesChain`.

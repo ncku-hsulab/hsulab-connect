@@ -121,7 +121,7 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 		if err := s.audit(ctx, q, p.UserID, nil, "join_token.created", t.ID.String(), map[string]any{"maxUses": t.MaxUses}); err != nil {
 			return err
 		}
-		return nil
+		return s.recordAutomationSigned(ctx, q, env, nil)
 	})
 	if err != nil {
 		s.fail(w, err)

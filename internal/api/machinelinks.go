@@ -47,7 +47,10 @@ func (s *Server) postMachineLink(w http.ResponseWriter, r *http.Request, p princ
 		if len(m.NoiseKey) != 32 {
 			return unprocessable("machine_noise_key_missing", "the machine has no Noise key")
 		}
-		return s.storeMachineLink(ctx, q, p.UserID, rows, m.PublicKey, m.NoiseKey, raw)
+		if err := s.storeMachineLink(ctx, q, p.UserID, rows, m.PublicKey, m.NoiseKey, raw); err != nil {
+			return err
+		}
+		return s.recordAutomationSignedRaw(ctx, q, raw, &id)
 	})
 	if err != nil {
 		s.fail(w, err)

@@ -633,6 +633,9 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		if err := s.audit(ctx, q, p.UserID, &m.ID, "machine.enrolled", m.Name, map[string]any{"kind": m.Kind, "method": enr.Method}); err != nil {
 			return err
 		}
+		if err := s.recordAutomationSigned(ctx, q, env, &m.ID); err != nil {
+			return err
+		}
 		out, err = s.machineDetail(ctx, decideAccess(p, m, nil, s.now()))
 		if err != nil {
 			return err

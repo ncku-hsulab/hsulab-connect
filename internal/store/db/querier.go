@@ -153,6 +153,9 @@ type Querier interface {
 	ListAllMachines(ctx context.Context) ([]Machine, error)
 	ListAllRouteAttachments(ctx context.Context) ([]ListAllRouteAttachmentsRow, error)
 	ListAuditEventsForMachine(ctx context.Context, arg ListAuditEventsForMachineParams) ([]AuditEvent, error)
+	// The live chain keys among key_hashes (hex SHA-256 of the public key) that belong to automation accounts
+	// (directory_users.automation). An upload they signed queues connect.automation_signed (PROTOCOL.md 6, P3).
+	ListAutomationSignerKeys(ctx context.Context, keyHashes []string) ([]ListAutomationSignerKeysRow, error)
 	// The live chain: the newest generation only. Older generations were replaced by a chain reset.
 	ListDeviceKeysForUser(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error)
 	ListDeviceKeysForUserAllGenerations(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error)

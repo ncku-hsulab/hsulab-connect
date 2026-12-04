@@ -32,6 +32,9 @@ const (
 	TopicSessionSigned = "connect.session_signed"
 	// TopicSigningRequest asks the person's other devices to sign for a browser that cannot (PROTOCOL.md 12.3.6).
 	TopicSigningRequest = "connect.signing_request"
+	// TopicAutomationSigned tells Portal that a chain key of an automation account signed an accepted upload
+	// (PROTOCOL.md 6, P3, 2026-12-04). Portal audits each event and notifies administrators.
+	TopicAutomationSigned = "connect.automation_signed"
 )
 
 // Action is an action button attached to a push notification (D4).

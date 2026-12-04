@@ -19,6 +19,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -621,7 +622,10 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		if err := s.audit(ctx, q, p.UserID, &id, "machine.account_removal", docHash, nil); err != nil {
 			return err
 		}
-		return s.recordSessionSigned(ctx, q, p, sessions, &id, false)
+		if err := s.recordSessionSigned(ctx, q, p, sessions, &id, false); err != nil {
+			return err
+		}
+		return s.recordAutomationSigned(ctx, q, env, &id)
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -883,22 +887,11 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
-		}
-		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
-		if err != nil {
-			return internalErr(err)
-		}
 		// MACHINE links of the old generation are revoked with the chain (T-B2 follow-ups). Their machines
 		// re-pin with sudo hsulab machine reset-lock, which creates a new MACHINE link under the new chain.
-		for _, k := range rows {
-			if k.RevokedAt.Valid {
-				continue
-			}
-			if _, _, err := s.revokeKeyTx(ctx, q, p.UserID, k, rows, revokeOptions{Lost: true, AlsoRevokeGrants: true}); err != nil {
-				return err
-			}
+		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{Lost: true, AlsoRevokeGrants: true})
+		if err != nil {
+			return internalErr(err)
 		}
 		// The root the reset replaces: the chainSeq 0 entry of the newest generation (nil on a first chain).
 		var previousRoot *db.UserDeviceKey
@@ -932,6 +925,9 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			return internalErr(err)
 		}
 		if err := s.audit(ctx, q, p.UserID, nil, "device_chain.reset", root.ID.String(), nil); err != nil {
+			return err
+		}
+		if err := s.recordAutomationSignedRaw(ctx, q, canonical, nil); err != nil {
 			return err
 		}
 		out = deviceKeyJSON(root)

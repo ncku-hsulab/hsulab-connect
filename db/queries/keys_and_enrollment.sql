@@ -32,6 +32,15 @@ SELECT * FROM user_device_keys WHERE user_id = @user_id ORDER BY chain_generatio
 SELECT DISTINCT user_id FROM user_device_keys
 WHERE revoked_at IS NULL AND encode(sha256(public_key), 'hex') = ANY(@key_hashes::text[]);
 
+-- name: ListAutomationSignerKeys :many
+-- The live chain keys among key_hashes (hex SHA-256 of the public key) that belong to automation accounts
+-- (directory_users.automation). An upload they signed queues connect.automation_signed (PROTOCOL.md 6, P3).
+SELECT k.user_id, k.label, encode(sha256(k.public_key), 'hex')::text AS key_hash
+FROM user_device_keys k
+JOIN directory_users u ON u.id = k.user_id
+WHERE u.automation AND k.revoked_at IS NULL AND encode(sha256(k.public_key), 'hex') = ANY(@key_hashes::text[])
+ORDER BY k.user_id, k.chain_generation, k.chain_seq;
+
 -- name: RevokeDeviceKey :one
 UPDATE user_device_keys
 SET revoked_at = now(),

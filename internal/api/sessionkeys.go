@@ -314,21 +314,6 @@ func (s *Server) revokeSessionKey(w http.ResponseWriter, r *http.Request, p prin
 	writeJSON(w, http.StatusOK, out)
 }
 
-// revokeSessionKeysOfPasskey revokes the session keys a chain Passkey delegated, at the Passkey's own revocation
-// position. It runs inside revokeKeyTx.
-func (s *Server) revokeSessionKeysOfPasskey(ctx context.Context, q *db.Queries, userID uuid.UUID, passkeyKeyID string, pos sessionkeys.Position) error {
-	keys, err := q.RevokeSessionKeysByPasskey(ctx, db.RevokeSessionKeysByPasskeyParams{UserID: userID, PasskeyKeyID: passkeyKeyID})
-	if err != nil {
-		return internalErr(err)
-	}
-	for _, k := range keys {
-		if err := sessionkeys.FeedRevocation(ctx, q, k.KeyID, pos); err != nil {
-			return internalErr(err)
-		}
-	}
-	return nil
-}
-
 // sessionSigners are the session keys that signed an accepted upload, with what the notice reports.
 type sessionSigners struct {
 	keys    []db.SessionKey
