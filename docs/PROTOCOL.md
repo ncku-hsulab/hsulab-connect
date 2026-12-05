@@ -2134,3 +2134,19 @@ new root: each key gets the `device_key` revocation and the `user_chain` item, i
 introduced end, and an audit row `device_chain.revoked` (`reason: automation_inactive`) is written. `lost` is false. No
 `connect.chain_reset` is queued; Portal audits the account change itself. A later snapshot finds no live key and does
 nothing. Test: `TestAutomationLeavingActiveRevokesChain`.
+
+
+**Reset with a key of the chain (2026-12-06).** `user_device_keys.credential_id` was unique across every row, revoked
+ones included, so `POST /device-keys/reset` with a Passkey that had been in the chain failed with a 500. Migration
+00021 makes it unique among live keys only (`user_device_keys_live_credential_key`) and adds `carried_over`.
+
+- A reset whose new root is a live key of the chain being reset carries that key into the new generation: its old
+  row is closed with `carried_over = true`, without a `device_key` revocation, so relays and daemons keep trusting
+  it, and its grants stay. Every other key is revoked as before.
+- A key that was revoked before (announced on the global feed, which relays and daemons key by key ID) can never
+  root or join a chain again: reset answers 409 `root_key_revoked`, a new link 409 `device_key_revoked`. Reusing it
+  would only move the refusal to the daemon (`signer_revoked` or `revoked_signer_fork`). Generation-scoped
+  revocations would lift this and need a verifier change.
+- Remaining unique violations on chain inserts answer 409 `device_key_duplicate`, never 500.
+
+Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedBefore`, `TestResetWithTheSameCLIKey`.

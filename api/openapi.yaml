@@ -1316,7 +1316,10 @@ paths:
         `recent_verification_required`). `chainRoot` is a `hsulab.chain-root/1` document signed by one of the
         caller's registered passkeys; its `issuedAt` within 5 minutes is the recent verification, so no
         `auth_time` is needed. Every key of the live chain is revoked (with its bound and introduced grants),
-        and the new root starts a new generation.
+        and the new root starts a new generation. When the new root is itself a live key of the chain (重設簽署
+        with the same Passkey or CLI key), that key is carried into the new generation instead: it is not
+        announced as revoked and keeps its grants. A key that was revoked before is refused with 409
+        `root_key_revoked`, because relays and daemons refuse it by key ID from then on; use another key.
       security:
         - bearerAuth: []
       requestBody:

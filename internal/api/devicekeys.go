@@ -216,6 +216,9 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 			}
 			arg.CredentialID = cid
 		}
+		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "device_key_revoked"); err != nil {
+			return err
+		}
 		key, err := q.InsertDeviceKey(ctx, arg)
 		if err != nil {
 			if isUniqueViolation(err) {

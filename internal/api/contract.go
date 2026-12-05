@@ -889,7 +889,14 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
 		// MACHINE links of the old generation are revoked with the chain (T-B2 follow-ups). Their machines
 		// re-pin with sudo hsulab machine reset-lock, which creates a new MACHINE link under the new chain.
-		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{Lost: true, AlsoRevokeGrants: true})
+		// A key that was ever revoked is refused by every daemon (the global feed keys revocations by key ID), so
+		// it can never root a chain again. A live key of this chain may: it is carried into the new generation.
+		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "root_key_revoked"); err != nil {
+			return err
+		}
+		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{
+			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub),
+		})
 		if err != nil {
 			return internalErr(err)
 		}
@@ -909,6 +916,9 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			SignedByID: uuid.NullUUID{}, Signature: nil, ChainSeq: 0, LinkEnvelope: canonical, ChainGeneration: gen + 1,
 		})
 		if err != nil {
+			if isUniqueViolation(err) {
+				return conflict("device_key_duplicate", "this key is already in a live chain")
+			}
 			return internalErr(err)
 		}
 		// A CLI root is trusted on first use (method first_use); a passkey root is a registered passkey that signed its

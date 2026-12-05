@@ -537,6 +537,9 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 	if err != nil {
 		return db.UserDeviceKey{}, internalErr(err)
 	}
+	if err := refuseRevokedKey(ctx, q, p.UserID, newKey, "device_key_revoked"); err != nil {
+		return db.UserDeviceKey{}, err
+	}
 	key, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
 		UserID: p.UserID, Kind: kind, PublicKey: newKey, CredentialID: req.CredentialID, Label: link.Label,
 		SignedByID: signedBy, Signature: sig,

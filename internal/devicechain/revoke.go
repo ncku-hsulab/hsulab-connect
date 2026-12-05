@@ -25,6 +25,9 @@ type RevokeOptions struct {
 	AlsoRemoveApproved bool `json:"alsoRemoveApproved"`
 	// AlsoRevokeGrants revokes the still-valid grants that these keys introduced into policies.
 	AlsoRevokeGrants bool `json:"alsoRevokeGrants"`
+	// Carry is the key ID that roots the next generation (a reset with a key of this chain). Its row is closed
+	// without a revocation: no feed item, no ended grants or browser keys, so daemons keep trusting it.
+	Carry string `json:"-"`
 }
 
 // RevokeChain revokes every live key of the user's live chain, MACHINE links included, with options applied to each.
@@ -41,6 +44,14 @@ func RevokeChain(ctx context.Context, q *db.Queries, actor, userID uuid.UUID, op
 	n := 0
 	for _, k := range rows {
 		if k.RevokedAt.Valid {
+			continue
+		}
+		if opts.Carry != "" && policy.KeyIDFor(k.PublicKey) == opts.Carry {
+			if _, err := q.CarryDeviceKey(ctx, db.CarryDeviceKeyParams{
+				ID: k.ID, UserID: k.UserID, RevokedAtChainSeq: pgtype.Int4{Int32: int32(len(rows)), Valid: true}, //nolint:gosec // chain lengths are small
+			}); err != nil {
+				return nil, 0, err
+			}
 			continue
 		}
 		ids, _, err := RevokeKey(ctx, q, actor, k, rows, opts)

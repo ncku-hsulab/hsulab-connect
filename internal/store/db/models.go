@@ -410,6 +410,7 @@ type UserDeviceKey struct {
 	LinkEnvelope      []byte
 	RevokedAtChainSeq pgtype.Int4
 	ChainGeneration   int32
+	CarriedOver       bool
 }
 
 type UserServiceMount struct {

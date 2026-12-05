@@ -48,6 +48,24 @@ SET revoked_at = now(),
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
 
+-- name: CarryDeviceKey :one
+-- Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
+-- revocation: no feed item announces it, and the key stays trusted through its new row.
+UPDATE user_device_keys
+SET revoked_at = now(),
+    revoked_at_chain_seq = @revoked_at_chain_seq,
+    carried_over = true
+WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
+RETURNING *;
+
+-- name: DeviceKeyEverRevoked :one
+-- Whether this public key was ever revoked in any of the user's generations (announced on the global feed, so
+-- every daemon refuses it from then on). A row closed by carrying the key into a new generation does not count.
+SELECT EXISTS (
+    SELECT 1 FROM user_device_keys
+    WHERE user_id = @user_id AND public_key = @public_key AND revoked_at IS NOT NULL AND NOT carried_over
+);
+
 -- name: InsertMachineEnrollment :one
 INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at)
 VALUES (@id, @user_id, @code_hash, @public_key, @name, @kind, @expires_at)

@@ -14,6 +14,9 @@ import (
 type Querier interface {
 	// The person approves a pending confirmation within its two minutes. Zero rows: not pending, not theirs, or expired.
 	ApproveAccountConfirmation(ctx context.Context, arg ApproveAccountConfirmationParams) (int64, error)
+	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
+	// revocation: no feed item announces it, and the key stays trusted through its new row.
+	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
 	// CommandResult clears the pending command only when it names that command.
 	ClearPendingCommand(ctx context.Context, arg ClearPendingCommandParams) (int64, error)
 	// A policy version issued at @issued_at clears every reduction that happened before it (12.1a).
@@ -57,6 +60,9 @@ type Querier interface {
 	// Undo: removes a notification that has not been delivered (or claimed) yet.
 	DeleteUnsentBridgeOutbox(ctx context.Context, id string) (int64, error)
 	DenySigningRequest(ctx context.Context, arg DenySigningRequestParams) (SigningRequest, error)
+	// Whether this public key was ever revoked in any of the user's generations (announced on the global feed, so
+	// every daemon refuses it from then on). A row closed by carrying the key into a new generation does not count.
+	DeviceKeyEverRevoked(ctx context.Context, arg DeviceKeyEverRevokedParams) (bool, error)
 	ExpirePendingAccessRequests(ctx context.Context) (int64, error)
 	// Expiry job: moves overdue requests to EXPIRED and returns them so the requester can be notified.
 	ExpirePendingAccessRequestsReturning(ctx context.Context) ([]ExpirePendingAccessRequestsReturningRow, error)

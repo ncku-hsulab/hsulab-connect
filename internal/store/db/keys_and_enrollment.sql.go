@@ -12,6 +12,46 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const carryDeviceKey = `-- name: CarryDeviceKey :one
+UPDATE user_device_keys
+SET revoked_at = now(),
+    revoked_at_chain_seq = $1,
+    carried_over = true
+WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL
+RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over
+`
+
+type CarryDeviceKeyParams struct {
+	RevokedAtChainSeq pgtype.Int4
+	ID                uuid.UUID
+	UserID            uuid.UUID
+}
+
+// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
+// revocation: no feed item announces it, and the key stays trusted through its new row.
+func (q *Queries) CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error) {
+	row := q.db.QueryRow(ctx, carryDeviceKey, arg.RevokedAtChainSeq, arg.ID, arg.UserID)
+	var i UserDeviceKey
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Kind,
+		&i.PublicKey,
+		&i.CredentialID,
+		&i.Label,
+		&i.SignedByID,
+		&i.Signature,
+		&i.ChainSeq,
+		&i.RevokedAt,
+		&i.CreatedAt,
+		&i.LinkEnvelope,
+		&i.RevokedAtChainSeq,
+		&i.ChainGeneration,
+		&i.CarriedOver,
+	)
+	return i, err
+}
+
 const consumeMachineEnrollment = `-- name: ConsumeMachineEnrollment :execrows
 UPDATE machine_enrollments
 SET consumed_at = now(), machine_id = $1
@@ -56,8 +96,29 @@ func (q *Queries) DeleteJoinTokensExpiredBefore(ctx context.Context, cutoff pgty
 	return result.RowsAffected(), nil
 }
 
+const deviceKeyEverRevoked = `-- name: DeviceKeyEverRevoked :one
+SELECT EXISTS (
+    SELECT 1 FROM user_device_keys
+    WHERE user_id = $1 AND public_key = $2 AND revoked_at IS NOT NULL AND NOT carried_over
+)
+`
+
+type DeviceKeyEverRevokedParams struct {
+	UserID    uuid.UUID
+	PublicKey []byte
+}
+
+// Whether this public key was ever revoked in any of the user's generations (announced on the global feed, so
+// every daemon refuses it from then on). A row closed by carrying the key into a new generation does not count.
+func (q *Queries) DeviceKeyEverRevoked(ctx context.Context, arg DeviceKeyEverRevokedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deviceKeyEverRevoked, arg.UserID, arg.PublicKey)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getDeviceKey = `-- name: GetDeviceKey :one
-SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation FROM user_device_keys WHERE id = $1
+SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over FROM user_device_keys WHERE id = $1
 `
 
 func (q *Queries) GetDeviceKey(ctx context.Context, id uuid.UUID) (UserDeviceKey, error) {
@@ -78,6 +139,7 @@ func (q *Queries) GetDeviceKey(ctx context.Context, id uuid.UUID) (UserDeviceKey
 		&i.LinkEnvelope,
 		&i.RevokedAtChainSeq,
 		&i.ChainGeneration,
+		&i.CarriedOver,
 	)
 	return i, err
 }
@@ -212,7 +274,7 @@ const insertDeviceKey = `-- name: InsertDeviceKey :one
 INSERT INTO user_device_keys (user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, link_envelope, chain_generation)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
         (SELECT COALESCE(MAX(g.chain_generation), 0) FROM user_device_keys g WHERE g.user_id = $1))
-RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation
+RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over
 `
 
 type InsertDeviceKeyParams struct {
@@ -256,6 +318,7 @@ func (q *Queries) InsertDeviceKey(ctx context.Context, arg InsertDeviceKeyParams
 		&i.LinkEnvelope,
 		&i.RevokedAtChainSeq,
 		&i.ChainGeneration,
+		&i.CarriedOver,
 	)
 	return i, err
 }
@@ -263,7 +326,7 @@ func (q *Queries) InsertDeviceKey(ctx context.Context, arg InsertDeviceKeyParams
 const insertDeviceKeyInGeneration = `-- name: InsertDeviceKeyInGeneration :one
 INSERT INTO user_device_keys (user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, link_envelope, chain_generation)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation
+RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over
 `
 
 type InsertDeviceKeyInGenerationParams struct {
@@ -309,6 +372,7 @@ func (q *Queries) InsertDeviceKeyInGeneration(ctx context.Context, arg InsertDev
 		&i.LinkEnvelope,
 		&i.RevokedAtChainSeq,
 		&i.ChainGeneration,
+		&i.CarriedOver,
 	)
 	return i, err
 }
@@ -475,7 +539,7 @@ func (q *Queries) InsertMachineEnrollmentMethodA(ctx context.Context, arg Insert
 }
 
 const listActiveCLIDeviceKeys = `-- name: ListActiveCLIDeviceKeys :many
-SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY user_id, chain_generation, chain_seq
+SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY user_id, chain_generation, chain_seq
 `
 
 // Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay).
@@ -503,6 +567,7 @@ func (q *Queries) ListActiveCLIDeviceKeys(ctx context.Context) ([]UserDeviceKey,
 			&i.LinkEnvelope,
 			&i.RevokedAtChainSeq,
 			&i.ChainGeneration,
+			&i.CarriedOver,
 		); err != nil {
 			return nil, err
 		}
@@ -551,7 +616,7 @@ func (q *Queries) ListAutomationSignerKeys(ctx context.Context, keyHashes []stri
 }
 
 const listDeviceKeysForUser = `-- name: ListDeviceKeysForUser :many
-SELECT k.id, k.user_id, k.kind, k.public_key, k.credential_id, k.label, k.signed_by_id, k.signature, k.chain_seq, k.revoked_at, k.created_at, k.link_envelope, k.revoked_at_chain_seq, k.chain_generation FROM user_device_keys k
+SELECT k.id, k.user_id, k.kind, k.public_key, k.credential_id, k.label, k.signed_by_id, k.signature, k.chain_seq, k.revoked_at, k.created_at, k.link_envelope, k.revoked_at_chain_seq, k.chain_generation, k.carried_over FROM user_device_keys k
 WHERE k.user_id = $1
   AND k.chain_generation = (SELECT COALESCE(MAX(g.chain_generation), 0) FROM user_device_keys g WHERE g.user_id = $1)
 ORDER BY k.chain_seq
@@ -582,6 +647,7 @@ func (q *Queries) ListDeviceKeysForUser(ctx context.Context, userID uuid.UUID) (
 			&i.LinkEnvelope,
 			&i.RevokedAtChainSeq,
 			&i.ChainGeneration,
+			&i.CarriedOver,
 		); err != nil {
 			return nil, err
 		}
@@ -594,7 +660,7 @@ func (q *Queries) ListDeviceKeysForUser(ctx context.Context, userID uuid.UUID) (
 }
 
 const listDeviceKeysForUserAllGenerations = `-- name: ListDeviceKeysForUserAllGenerations :many
-SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation FROM user_device_keys WHERE user_id = $1 ORDER BY chain_generation, chain_seq
+SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over FROM user_device_keys WHERE user_id = $1 ORDER BY chain_generation, chain_seq
 `
 
 func (q *Queries) ListDeviceKeysForUserAllGenerations(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error) {
@@ -621,6 +687,7 @@ func (q *Queries) ListDeviceKeysForUserAllGenerations(ctx context.Context, userI
 			&i.LinkEnvelope,
 			&i.RevokedAtChainSeq,
 			&i.ChainGeneration,
+			&i.CarriedOver,
 		); err != nil {
 			return nil, err
 		}
@@ -722,7 +789,7 @@ UPDATE user_device_keys
 SET revoked_at = now(),
     revoked_at_chain_seq = $1
 WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL
-RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation
+RETURNING id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over
 `
 
 type RevokeDeviceKeyParams struct {
@@ -749,6 +816,7 @@ func (q *Queries) RevokeDeviceKey(ctx context.Context, arg RevokeDeviceKeyParams
 		&i.LinkEnvelope,
 		&i.RevokedAtChainSeq,
 		&i.ChainGeneration,
+		&i.CarriedOver,
 	)
 	return i, err
 }

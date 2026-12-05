@@ -22,7 +22,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
@@ -520,6 +523,20 @@ func readRaw(r *http.Request) ([]byte, error) {
 		return nil, badRequest("body_required", "A JSON body is required")
 	}
 	return raw, nil
+}
+
+// refuseRevokedKey refuses a key that was revoked before in any of the user's generations. Revocations reach every
+// relay and daemon by key ID (PROTOCOL.md 12.1a), so such a key in a chain would be refused there later instead of
+// here, after the person had already approved it.
+func refuseRevokedKey(ctx context.Context, q *db.Queries, userID uuid.UUID, publicKey []byte, code string) error {
+	revoked, err := q.DeviceKeyEverRevoked(ctx, db.DeviceKeyEverRevokedParams{UserID: userID, PublicKey: publicKey})
+	if err != nil {
+		return internalErr(err)
+	}
+	if revoked {
+		return conflict(code, "this key was revoked before and cannot sign again; use another key")
+	}
+	return nil
 }
 
 // isUniqueViolation reports a Postgres unique constraint failure.
