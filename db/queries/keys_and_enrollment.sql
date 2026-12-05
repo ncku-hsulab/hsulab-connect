@@ -66,6 +66,12 @@ SELECT EXISTS (
     WHERE user_id = @user_id AND public_key = @public_key AND revoked_at IS NOT NULL AND NOT carried_over
 );
 
+-- name: ListRetiredDeviceKeys :many
+-- Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
+-- key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
+SELECT DISTINCT public_key FROM user_device_keys
+WHERE user_id = @user_id AND revoked_at IS NOT NULL AND NOT carried_over;
+
 -- name: InsertMachineEnrollment :one
 INSERT INTO machine_enrollments (id, user_id, code_hash, public_key, name, kind, expires_at)
 VALUES (@id, @user_id, @code_hash, @public_key, @name, @kind, @expires_at)

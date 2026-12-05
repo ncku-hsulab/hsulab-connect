@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,6 +83,14 @@ func TestResetWithTheSamePasskeyCarriesIt(t *testing.T) {
 	if n := keyRevocations(t, f, policy.KeyIDFor(cli.pub)); n != 1 {
 		t.Fatalf("CLI root revocations %d, want 1", n)
 	}
+	status, raw = f.do(http.MethodGet, "/api/v1/device-keys", u, nil)
+	var listed struct {
+		RetiredKeyIDs []string `json:"retiredKeyIds"`
+	}
+	mustJSON(t, raw, &listed)
+	if slices.Contains(listed.RetiredKeyIDs, passkeyID) || !slices.Contains(listed.RetiredKeyIDs, policy.KeyIDFor(cli.pub)) {
+		t.Fatalf("retiredKeyIds %v (status %d)", listed.RetiredKeyIDs, status)
+	}
 	var carried int
 	if err := f.st.Pool().QueryRow(t.Context(),
 		`SELECT count(*) FROM user_device_keys WHERE user_id = $1 AND carried_over`, u.id).Scan(&carried); err != nil {
@@ -108,6 +117,15 @@ func TestResetRefusesAPasskeyRevokedBefore(t *testing.T) {
 	}
 	if n := keyRevocations(t, f, policy.KeyIDFor(u.passkey.cose)); n != 1 {
 		t.Fatalf("passkey revocations %d, want 1", n)
+	}
+	// The list names it as retired, so the dashboard shows 已停止簽署.
+	status, raw = f.do(http.MethodGet, "/api/v1/device-keys", u, nil)
+	var listed struct {
+		RetiredKeyIDs []string `json:"retiredKeyIds"`
+	}
+	mustJSON(t, raw, &listed)
+	if !slices.Contains(listed.RetiredKeyIDs, policy.KeyIDFor(u.passkey.cose)) {
+		t.Fatalf("retiredKeyIds %v (status %d)", listed.RetiredKeyIDs, status)
 	}
 	// Restarting with that Passkey is refused clearly instead of a 500 or a chain daemons would refuse.
 	status, raw = passkeyReset(t, f, u)

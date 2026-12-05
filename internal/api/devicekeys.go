@@ -68,7 +68,20 @@ func (s *Server) listDeviceKeys(w http.ResponseWriter, r *http.Request, p princi
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"userId": p.UserID.String(), "chainRootKeyId": root, "items": items, "sessionKeys": sessions})
+	retired, err := s.st.Queries().ListRetiredDeviceKeys(r.Context(), p.UserID)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	retiredIDs := make([]string, 0, len(retired))
+	for _, pub := range retired {
+		retiredIDs = append(retiredIDs, policy.KeyIDFor(pub))
+	}
+	slices.Sort(retiredIDs)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"userId": p.UserID.String(), "chainRootKeyId": root, "items": items, "sessionKeys": sessions,
+		"retiredKeyIds": retiredIDs,
+	})
 }
 
 // passkeyRootBody names the passkey that roots a chain: its WebAuthn credential ID and COSE_Key, both

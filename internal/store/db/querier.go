@@ -204,6 +204,9 @@ type Querier interface {
 	// Snapshot: the feed item of every removal still queued and inside its window (PROTOCOL.md 12.1a, T-B3
 	// follow-ups). The item carries the signed envelope, so a relay restart rebuilds the queue from current state.
 	ListQueuedAccountRemovalFeedItems(ctx context.Context) ([]ListQueuedAccountRemovalFeedItemsRow, error)
+	// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
+	// key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
+	ListRetiredDeviceKeys(ctx context.Context, userID uuid.UUID) ([][]byte, error)
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)

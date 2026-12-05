@@ -736,6 +736,33 @@ func (q *Queries) ListJoinTokensForIssuer(ctx context.Context, issuedByUserID uu
 	return items, nil
 }
 
+const listRetiredDeviceKeys = `-- name: ListRetiredDeviceKeys :many
+SELECT DISTINCT public_key FROM user_device_keys
+WHERE user_id = $1 AND revoked_at IS NOT NULL AND NOT carried_over
+`
+
+// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
+// key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
+func (q *Queries) ListRetiredDeviceKeys(ctx context.Context, userID uuid.UUID) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listRetiredDeviceKeys, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var public_key []byte
+		if err := rows.Scan(&public_key); err != nil {
+			return nil, err
+		}
+		items = append(items, public_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUserIDsByKeyHashes = `-- name: ListUserIDsByKeyHashes :many
 SELECT DISTINCT user_id FROM user_device_keys
 WHERE revoked_at IS NULL AND encode(sha256(public_key), 'hex') = ANY($1::text[])

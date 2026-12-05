@@ -1084,6 +1084,13 @@ paths:
                     type: array
                     description: The caller's live, unexpired browser session keys (not chain members), newest first.
                     items: {$ref: "#/components/schemas/SessionKey"}
+                  retiredKeyIds:
+                    type: array
+                    description: >-
+                      Key IDs revoked in any of the caller's generations (keys carried into a new generation by a
+                      reset are not listed). Relays and daemons refuse them by key ID, so they can never root or join
+                      a chain again (409 root_key_revoked / device_key_revoked). Sorted.
+                    items: {type: string}
         "401": {$ref: "#/components/responses/Unauthorized"}
         default: {$ref: "#/components/responses/Error"}
     post:
