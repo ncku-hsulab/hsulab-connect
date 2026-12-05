@@ -202,9 +202,14 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 }
 
 // cors allows exactly one origin, without credentials. Preflight requests are answered here.
+// Timing-Allow-Origin lets the Portal dashboard read Resource Timing phases (DNS, connect, TTFB)
+// of its calls here; without it the browser reports them as 0.
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
+		if s.cfg.CORSOrigin != "" {
+			w.Header().Set("Timing-Allow-Origin", s.cfg.CORSOrigin)
+		}
 		origin := r.Header.Get("Origin")
 		if origin != "" && origin == s.cfg.CORSOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", origin)

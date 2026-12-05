@@ -243,7 +243,7 @@ Operations and their paths match the design's §4.3 table; section 12 lists the 
 - **Per-request checks** (design §4.3 obligations): `exp`, audience, signature, `sid` not in
   `directory_revoked_sessions`, and `sub` ACTIVE in `directory_users`. A disabled user is cut off
   within about 1 s of the directory delta.
-- **CORS.** Allowlist exactly `https://portal.hsulab.net`, credentials off.
+- **CORS.** Allowlist exactly `https://portal.hsulab.net`, credentials off. Every response also sends `Timing-Allow-Origin` with that origin, so the dashboard can read Resource Timing phases.
 - **Errors.** `application/problem+json` (RFC 9457) with a stable `code`. 409 carries the current
   head for policy conflicts; 422 names the rule that failed; 429 carries `Retry-After`.
 - **Visibility.** Members see owned and shared machines. Administrators see every machine
