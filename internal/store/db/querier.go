@@ -266,10 +266,14 @@ type Querier interface {
 	// queues machine.addresses_changed when a row was written.
 	SetMachineAddresses(ctx context.Context, arg SetMachineAddressesParams) (int64, error)
 	SetMachineAutoUpdate(ctx context.Context, arg SetMachineAutoUpdateParams) (int64, error)
+	// The daemon's version and OS from its Hello, written when they change.
+	SetMachineDaemonInfo(ctx context.Context, arg SetMachineDaemonInfoParams) (int64, error)
 	SetMachineDirectoryStatus(ctx context.Context, arg SetMachineDirectoryStatusParams) (int64, error)
 	// Written only when the inventory hash changed (relay inventory reports).
 	SetMachineInventory(ctx context.Context, arg SetMachineInventoryParams) (int64, error)
-	// Presence is batched from relay memory; only real transitions reach Postgres.
+	// Presence is batched from relay memory; only real transitions reach Postgres: online or offline,
+	// or a carrier switch while online (QUIC <-> TCP). last_online_at is when it came online while it
+	// is online, and when it was last seen online once it is offline.
 	SetMachineOnlineState(ctx context.Context, arg SetMachineOnlineStateParams) (int64, error)
 	SetMachinePendingCommand(ctx context.Context, arg SetMachinePendingCommandParams) (int64, error)
 	SignSigningRequest(ctx context.Context, arg SignSigningRequestParams) (SigningRequest, error)

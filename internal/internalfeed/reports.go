@@ -29,6 +29,7 @@ const MaxReportBatch = 500
 //	directory_status {trusted, kid}                                           stored; untrusted means a Portal key re-pin is needed
 //	account_removal_result  {removalId, ok, errorCode}                         terminal result of a removal
 //	account_create_result   {confirmationId, ok, errorCode}                    terminal result of a confirmation (created|failed)
+//	daemon_hello  {daemonVersion, os, policyVersion}                          on every activation: version, OS, applied policy
 func (h *handler) reports(w http.ResponseWriter, r *http.Request) {
 	items, err := decodeList[map[string]any](r, MaxReportBatch)
 	if err != nil {
@@ -151,6 +152,8 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 		return h.storeLocalAccounts(ctx, q, machineID, it)
 	case "session":
 		return h.storeSession(ctx, q, machineID, it)
+	case "daemon_hello":
+		return h.storeDaemonHello(ctx, q, machineID, it)
 	default:
 		return errBadReport
 	}
@@ -253,4 +256,30 @@ func str(m map[string]any, k string) string {
 func okBool(m map[string]any, k string) bool {
 	b, _ := m[k].(bool)
 	return b
+}
+
+// storeDaemonHello keeps the daemon's version and OS, and records the policy version it holds as
+// applied: the daemon accepted it before it said Hello (PROTOCOL.md 6). Daemons that do not send
+// PolicyResult still converge this way on their next connection.
+func (h *handler) storeDaemonHello(ctx context.Context, q *db.Queries, machineID uuid.UUID, it map[string]any) error {
+	text := func(key string, limit int) pgtype.Text {
+		v := str(it, key)
+		if v == "" || len(v) > limit {
+			return pgtype.Text{}
+		}
+		return pgtype.Text{String: v, Valid: true}
+	}
+	if _, err := q.SetMachineDaemonInfo(ctx, db.SetMachineDaemonInfoParams{
+		ID: machineID, DaemonVersion: text("daemonVersion", 32), Os: text("os", 40),
+	}); err != nil {
+		return err
+	}
+	if version, ok := it["policyVersion"].(float64); ok && version >= 1 {
+		if _, err := q.SetAppliedPolicyVersion(ctx, db.SetAppliedPolicyVersionParams{
+			ID: machineID, Version: pgtype.Int8{Int64: int64(version), Valid: true},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

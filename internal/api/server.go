@@ -65,6 +65,12 @@ type MetricsSource interface {
 	Samples(ctx context.Context, machineID uuid.UUID, since time.Time) ([]map[string]any, error)
 }
 
+// LiveSource is a MetricsSource that can also stream a machine's live samples. Watching switches
+// the daemon to 2 s sampling; without it the live endpoint can only repeat the 60 s history.
+type LiveSource interface {
+	Live(ctx context.Context, machineID uuid.UUID) (<-chan map[string]any, error)
+}
+
 // SSHSigner issues Portal-certificate user certificates (internal/sshca).
 type SSHSigner interface {
 	CAPublicKey(ctx context.Context) (string, error)

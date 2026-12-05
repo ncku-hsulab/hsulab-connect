@@ -81,6 +81,12 @@ func newFixtureWith(t *testing.T, signer api.SSHSigner) *fixture {
 // newFixtureOpts is newFixtureWith with a hook that changes the server configuration before it starts.
 func newFixtureOpts(t *testing.T, signer api.SSHSigner, mutate func(*api.Config)) *fixture {
 	t.Helper()
+	return newFixtureMetrics(t, signer, mutate, nil)
+}
+
+// newFixtureMetrics is newFixtureOpts with a metrics source (the relay's samples).
+func newFixtureMetrics(t *testing.T, signer api.SSHSigner, mutate func(*api.Config), metrics api.MetricsSource) *fixture {
+	t.Helper()
 	st := storetest.Open(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -101,7 +107,7 @@ func newFixtureOpts(t *testing.T, signer api.SSHSigner, mutate func(*api.Config)
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	srv := api.New(cfg, api.Deps{Store: st, Verifier: verifier, SSH: signer})
+	srv := api.New(cfg, api.Deps{Store: st, Verifier: verifier, SSH: signer, Metrics: metrics})
 	f := &fixture{t: t, st: st, srv: srv, jwtKey: key, users: map[string]*user{}, now: time.Now()}
 	f.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(f.ts.Close)

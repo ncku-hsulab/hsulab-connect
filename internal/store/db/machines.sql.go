@@ -1226,6 +1226,27 @@ func (q *Queries) SetMachineAutoUpdate(ctx context.Context, arg SetMachineAutoUp
 	return result.RowsAffected(), nil
 }
 
+const setMachineDaemonInfo = `-- name: SetMachineDaemonInfo :execrows
+UPDATE machines
+SET daemon_version = $1, os = $2, updated_at = now()
+WHERE id = $3 AND (daemon_version IS DISTINCT FROM $1 OR os IS DISTINCT FROM $2)
+`
+
+type SetMachineDaemonInfoParams struct {
+	DaemonVersion pgtype.Text
+	Os            pgtype.Text
+	ID            uuid.UUID
+}
+
+// The daemon's version and OS from its Hello, written when they change.
+func (q *Queries) SetMachineDaemonInfo(ctx context.Context, arg SetMachineDaemonInfoParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMachineDaemonInfo, arg.DaemonVersion, arg.Os, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setMachineInventory = `-- name: SetMachineInventory :execrows
 UPDATE machines SET inventory = $1, inventory_hash = $2, updated_at = now()
 WHERE id = $3 AND inventory_hash IS DISTINCT FROM $2
@@ -1248,10 +1269,12 @@ func (q *Queries) SetMachineInventory(ctx context.Context, arg SetMachineInvento
 
 const setMachineOnlineState = `-- name: SetMachineOnlineState :execrows
 UPDATE machines
-SET online = $1,
-    transport = CASE WHEN $1::boolean THEN $2 ELSE NULL END,
-    last_online_at = CASE WHEN $1::boolean THEN now() ELSE last_online_at END
-WHERE id = $3 AND online IS DISTINCT FROM $1
+SET transport = CASE WHEN $1::boolean THEN $2 ELSE NULL END,
+    last_online_at = CASE WHEN online IS DISTINCT FROM $1 THEN now() ELSE last_online_at END,
+    online = $1
+WHERE id = $3
+  AND (online IS DISTINCT FROM $1
+       OR ($1::boolean AND transport IS DISTINCT FROM $2))
 `
 
 type SetMachineOnlineStateParams struct {
@@ -1260,7 +1283,9 @@ type SetMachineOnlineStateParams struct {
 	ID        uuid.UUID
 }
 
-// Presence is batched from relay memory; only real transitions reach Postgres.
+// Presence is batched from relay memory; only real transitions reach Postgres: online or offline,
+// or a carrier switch while online (QUIC <-> TCP). last_online_at is when it came online while it
+// is online, and when it was last seen online once it is offline.
 func (q *Queries) SetMachineOnlineState(ctx context.Context, arg SetMachineOnlineStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setMachineOnlineState, arg.Online, arg.Transport, arg.ID)
 	if err != nil {

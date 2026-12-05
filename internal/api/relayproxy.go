@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,4 +52,50 @@ func (m *RelayMetrics) Samples(ctx context.Context, machineID uuid.UUID, since t
 		return nil, err
 	}
 	return out.Samples, nil
+}
+
+// Live implements LiveSource: the relay's live stream for one machine. Opening it registers a
+// watcher, which switches the daemon to 2 s sampling while anyone watches (PROTOCOL.md 7). The
+// channel closes when the stream ends or ctx is canceled.
+func (m *RelayMetrics) Live(ctx context.Context, machineID uuid.UUID) (<-chan map[string]any, error) {
+	u := fmt.Sprintf("%s/internal/machines/%s/metrics/live", m.base, machineID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil) //nolint:gosec // base is operator configuration; the ID is a UUID
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	// The configured client has a whole-request timeout; a stream must not have one.
+	stream := *m.client
+	stream.Timeout = 0
+	resp, err := stream.Do(req) //nolint:gosec,bodyclose // see request construction; the reader goroutine closes the body
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("relay live status %d", resp.StatusCode)
+	}
+	out := make(chan map[string]any, 4)
+	go func() {
+		defer close(out)
+		defer func() { _ = resp.Body.Close() }()
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+		for scanner.Scan() {
+			data, ok := strings.CutPrefix(scanner.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var s map[string]any
+			if json.Unmarshal([]byte(data), &s) != nil {
+				continue
+			}
+			select {
+			case out <- s:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
 }

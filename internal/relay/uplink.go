@@ -12,7 +12,7 @@ import (
 )
 
 // Uplink batches (PROTOCOL.md section 7): presence, audit and reports go to connect-api at most
-// every uplinkInterval. A failed batch is kept and retried. A batch that connect-api rejects with
+// every uplinkInterval. Presence goes every interval even when empty, as the relay heartbeat. A failed batch is kept and retried. A batch that connect-api rejects with
 // a client error is dropped, so one bad item cannot block the queue.
 const (
 	uplinkInterval   = 10 * time.Second
@@ -118,9 +118,12 @@ func (u *uplink) flush(ctx context.Context) {
 	reports := takeBatch(&u.reportQ)
 	u.r.uplinkMu.Unlock()
 
-	if len(presence) > 0 {
-		u.post(ctx, "presence", "/internal/presence", presence, func() { u.restorePresence(presence) })
+	// Presence is posted on every flush, empty or not: connect-api reads any presence batch as the
+	// relay's heartbeat (relayHealthy), and stable connections produce no transitions for hours.
+	if presence == nil {
+		presence = []presenceItem{}
 	}
+	u.post(ctx, "presence", "/internal/presence", presence, func() { u.restorePresence(presence) })
 	if len(audit) > 0 {
 		u.post(ctx, "audit", "/internal/audit", audit, func() { u.restoreAudit(audit) })
 	}

@@ -301,6 +301,13 @@ func (h *hub) activateLocked(ms *machineSession, c *carrier, res *attachResult) 
 	ms.active = c
 	res.activated = true
 	h.setPresenceLocked(ms, true, c.kind, c.hello.GetAddrs())
+	// What the daemon said about itself: its version and OS, and the policy version it holds, which
+	// is the applied state after a restart or a policy accepted while the uplink was down.
+	h.r.uplink.report(map[string]any{
+		"type": "daemon_hello", "machineId": ms.id, "at": nowString(),
+		"daemonVersion": c.hello.GetDaemonVersion(), "os": c.hello.GetOs(),
+		"policyVersion": c.hello.GetPolicyVersion(),
+	})
 }
 
 // setPresenceLocked records a presence transition and queues it for connect-api.

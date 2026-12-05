@@ -335,10 +335,12 @@ Internal to the `hsulab-connect` namespace. Connect runs as `connect-api` and th
 | Call | Direction | Shape (proposal) |
 |---|---|---|
 | `GET /internal/feed?after=seq` | Connect → relay (long-lived) | JSON lines: `{seq, kind, …}` with kinds `machine_key`, `user_chain`, `policy`, `revocation`, `command`, `route_attach`, `route_detach`, `grant_notice`. Items are public or signed material only. |
-| `POST /internal/presence` | relay → Connect, at most every 10 s | `[{machineId, online, transport, addrs[], at}]`. Connect writes Postgres only on a transition. |
+| `POST /internal/presence` | relay → Connect, every 10 s | `[{machineId, online, transport, addrs[], at}]`. Connect writes Postgres only on a transition (online/offline, or a QUIC/TCP switch while online). The batch is posted every flush even when empty: it is the relay heartbeat behind `relayHealthy` (2026-12-06). `last_online_at` is when the machine came online while it is online, and when it was last seen online once offline. |
 | `POST /internal/audit` | relay → Connect, batched | `[{at, machineId, userId?, deviceKeyId?, grantId?, action, transport}]` (session open and close, route attach). |
-| metrics pull | Connect → relay | `GET /internal/machines/{id}/metrics?range=24h` and a live SSE mode that sets `MetricsMode` on the control stream. |
+| metrics pull | Connect → relay | `GET /internal/machines/{id}/metrics?range=24h` and a live SSE mode that sets `MetricsMode` on the control stream. `GET /machines/{id}/live` sends the latest stored sample, then proxies `GET /internal/machines/{id}/metrics/live`, so watching switches the daemon to 2 s samples (2026-12-06). |
 | directory proof | relay → Connect | `GET /internal/directory-proof` → `{body, signature, kid, jwks}`: the last verified Portal P1 envelope and P2 set, forwarded to daemons as `DirectoryProof` and `PortalKeys` (12.1a). |
+
+Reports (`POST /internal/reports`) include `daemon_hello` `{daemonVersion, os, policyVersion}`, sent when a daemon carrier becomes active: Connect stores the version and OS and marks `policyVersion` applied when it is the current version (2026-12-06). A `policy` feed item for version 1 carries the signed enrollment approval bundle; the relay reads its `genesis` as the policy.
 
 The relay can read public material and report presence. It cannot create grants or change policy.
 A feed item that is not a signed document is still checked by the target machine.

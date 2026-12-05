@@ -122,3 +122,80 @@ func postOrGet(t *testing.T, method, url, body string) (*http.Response, error) {
 	}
 	return http.DefaultClient.Do(req)
 }
+
+// TestPresenceTransportSwitchAndLastSeen: a carrier switch while online updates the transport, and
+// going offline records when the machine was last seen online.
+func TestPresenceTransportSwitchAndLastSeen(t *testing.T) {
+	st := storetest.Open(t)
+	machine := storetest.SeedMachine(t, st, "gpu1")
+	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
+	defer srv.Close()
+	post := func(online bool, transport string) {
+		t.Helper()
+		body := fmt.Sprintf(`[{"machineId":%q,"online":%t,"transport":%q,"addrs":[],"at":"2026-11-29T00:00:00Z"}]`, machine.String(), online, transport)
+		resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/presence", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("presence status %d", resp.StatusCode)
+		}
+	}
+	read := func() (online bool, transport *string, last time.Time) {
+		t.Helper()
+		if err := st.Pool().QueryRow(t.Context(), "SELECT online, transport, last_online_at FROM machines WHERE id = $1", machine).Scan(&online, &transport, &last); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	post(true, "tcp")
+	_, _, since := read()
+	post(true, "quic")
+	if online, transport, last := read(); !online || transport == nil || *transport != "quic" || !last.Equal(since) {
+		t.Fatalf("after switch: online %v transport %v last %v (since %v)", online, transport, last, since)
+	}
+	time.Sleep(20 * time.Millisecond)
+	post(false, "")
+	if online, transport, last := read(); online || transport != nil || !last.After(since) {
+		t.Fatalf("after offline: online %v transport %v last %v, want later than %v", online, transport, last, since)
+	}
+	// An empty batch is the relay's heartbeat.
+	resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/presence", "[]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("heartbeat status %d", resp.StatusCode)
+	}
+}
+
+// TestDaemonHelloStoresVersionAndApplied: the Hello report stores the daemon version and OS and
+// marks the held policy version applied when it is the current one.
+func TestDaemonHelloStoresVersionAndApplied(t *testing.T) {
+	st := storetest.Open(t)
+	machine := storetest.SeedMachine(t, st, "gpu1")
+	if _, err := st.Pool().Exec(t.Context(), "UPDATE machines SET policy_version = 2, policy_envelope = '{}' WHERE id = $1", machine); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
+	defer srv.Close()
+	body := fmt.Sprintf(`[{"type":"daemon_hello","machineId":%q,"daemonVersion":"v0.1.18","os":"darwin","policyVersion":2,"at":"2026-12-05T19:03:20Z"}]`, machine.String())
+	resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/reports", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("reports status %d", resp.StatusCode)
+	}
+	var version, os *string
+	var applied *int64
+	if err := st.Pool().QueryRow(t.Context(), "SELECT daemon_version, os, applied_policy_version FROM machines WHERE id = $1", machine).Scan(&version, &os, &applied); err != nil {
+		t.Fatal(err)
+	}
+	if version == nil || *version != "v0.1.18" || os == nil || *os != "darwin" || applied == nil || *applied != 2 {
+		t.Fatalf("daemon_version %v os %v applied %v", version, os, applied)
+	}
+}

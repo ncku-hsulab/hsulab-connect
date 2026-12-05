@@ -290,6 +290,35 @@ func (s *Server) streamLive(w http.ResponseWriter, r *http.Request, p principal)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+	emit := func(sample map[string]any) {
+		raw, _ := json.Marshal(sample)
+		_, _ = fmt.Fprintf(w, "event: sample\ndata: %s\n\n", raw)
+		flusher.Flush()
+	}
+	// The latest stored sample first, so the page has values before the daemon's next live one.
+	if samples, err := s.metrics.Samples(r.Context(), id, s.now().Add(-time.Hour)); err == nil && len(samples) > 0 {
+		emit(samples[len(samples)-1])
+	} else {
+		flusher.Flush()
+	}
+	// The relay's live stream: watching switches the daemon to 2 s samples (PROTOCOL.md 7). Before,
+	// this endpoint only repeated the 60 s history, so a machine without a stored sample in the last
+	// minute never produced an event and the dashboard kept reconnecting (「正在連線…」).
+	if live, ok := s.metrics.(LiveSource); ok {
+		if ch, err := live.Live(r.Context(), id); err == nil {
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case sample, open := <-ch:
+					if !open {
+						return
+					}
+					emit(sample)
+				}
+			}
+		}
+	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -301,9 +330,7 @@ func (s *Server) streamLive(w http.ResponseWriter, r *http.Request, p principal)
 			if err != nil || len(samples) == 0 {
 				continue
 			}
-			raw, _ := json.Marshal(samples[len(samples)-1])
-			_, _ = fmt.Fprintf(w, "event: sample\ndata: %s\n\n", raw)
-			flusher.Flush()
+			emit(samples[len(samples)-1])
 		}
 	}
 }

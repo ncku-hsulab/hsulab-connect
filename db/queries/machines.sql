@@ -57,12 +57,22 @@ SET hostname = @hostname,
 WHERE id = @id AND inventory_hash IS DISTINCT FROM @inventory_hash;
 
 -- name: SetMachineOnlineState :execrows
--- Presence is batched from relay memory; only real transitions reach Postgres.
+-- Presence is batched from relay memory; only real transitions reach Postgres: online or offline,
+-- or a carrier switch while online (QUIC <-> TCP). last_online_at is when it came online while it
+-- is online, and when it was last seen online once it is offline.
 UPDATE machines
-SET online = @online,
-    transport = CASE WHEN @online::boolean THEN @transport ELSE NULL END,
-    last_online_at = CASE WHEN @online::boolean THEN now() ELSE last_online_at END
-WHERE id = @id AND online IS DISTINCT FROM @online;
+SET transport = CASE WHEN @online::boolean THEN @transport ELSE NULL END,
+    last_online_at = CASE WHEN online IS DISTINCT FROM @online THEN now() ELSE last_online_at END,
+    online = @online
+WHERE id = @id
+  AND (online IS DISTINCT FROM @online
+       OR (@online::boolean AND transport IS DISTINCT FROM @transport));
+
+-- name: SetMachineDaemonInfo :execrows
+-- The daemon's version and OS from its Hello, written when they change.
+UPDATE machines
+SET daemon_version = @daemon_version, os = @os, updated_at = now()
+WHERE id = @id AND (daemon_version IS DISTINCT FROM @daemon_version OR os IS DISTINCT FROM @os);
 
 -- name: SetMachinePendingCommand :execrows
 UPDATE machines

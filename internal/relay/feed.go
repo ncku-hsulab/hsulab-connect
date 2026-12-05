@@ -259,7 +259,14 @@ func parsePolicy(machineID string, canonical []byte) (policyRec, error) {
 		return policyRec{}, err
 	}
 	var doc policy.MachinePolicy
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if policy.IsApprovalPayload(raw) {
+		// Version 1 is published as the signed enrollment approval bundle; its genesis is the policy.
+		var bundle policy.EnrollmentApproval
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			return policyRec{}, err
+		}
+		doc = bundle.Genesis
+	} else if err := json.Unmarshal(raw, &doc); err != nil {
 		return policyRec{}, err
 	}
 	if doc.Type != policy.TypeMachinePolicy || doc.MachineID != machineID {
