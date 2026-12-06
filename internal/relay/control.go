@@ -331,7 +331,12 @@ func sampleFromProto(m *controlv1.Metrics) sample {
 		NetworkRxBytesPerSec: m.GetNetworkRxBytesPerSec(), NetworkTxBytesPerSec: m.GetNetworkTxBytesPerSec(),
 	}
 	for _, g := range m.GetGpus() {
-		s.GPUs = append(s.GPUs, gpuUsage{UtilizationPercent: g.GetUtilizationPercent(), MemoryUsedBytes: g.GetMemoryUsedBytes()})
+		u := gpuUsage{MemoryUsedBytes: g.GetMemoryUsedBytes()}
+		if g.UtilizationPercent != nil {
+			pct := g.GetUtilizationPercent()
+			u.UtilizationPercent = &pct
+		}
+		s.GPUs = append(s.GPUs, u)
 	}
 	for _, d := range m.GetDisks() {
 		s.Disks = append(s.Disks, diskUsage{Mount: d.GetMount(), UsedBytes: d.GetUsedBytes()})

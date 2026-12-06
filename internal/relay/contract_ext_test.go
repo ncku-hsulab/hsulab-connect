@@ -271,3 +271,21 @@ func TestAccessServiceEnabledReachesProto(t *testing.T) {
 		t.Fatalf("services enabled flags wrong: %v", svcs)
 	}
 }
+
+// TestSampleLeavesUnknownGPUUtilizationOut checks that a GPU without a utilization reading (a vGPU
+// answering "[N/A]") keeps its memory used and has no utilizationPercent in the JSON payload.
+func TestSampleLeavesUnknownGPUUtilizationOut(t *testing.T) {
+	busy := 37.0
+	s := sampleFromProto(&controlv1.Metrics{Gpus: []*controlv1.GpuUsage{
+		{UtilizationPercent: &busy, MemoryUsedBytes: 1 << 30},
+		{MemoryUsedBytes: 2 << 30},
+	}})
+	raw, err := json.Marshal(s.GPUs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"utilizationPercent":37,"memoryUsedBytes":1073741824},{"memoryUsedBytes":2147483648}]`
+	if string(raw) != want {
+		t.Fatalf("gpus JSON = %s, want %s", raw, want)
+	}
+}

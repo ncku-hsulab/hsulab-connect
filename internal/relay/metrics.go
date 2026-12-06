@@ -30,8 +30,9 @@ type sample struct {
 }
 
 type gpuUsage struct {
-	UtilizationPercent float64 `json:"utilizationPercent"`
-	MemoryUsedBytes    uint64  `json:"memoryUsedBytes"`
+	// UtilizationPercent is nil when the GPU does not report it (a vGPU answers "[N/A]").
+	UtilizationPercent *float64 `json:"utilizationPercent,omitempty"`
+	MemoryUsedBytes    uint64   `json:"memoryUsedBytes"`
 }
 
 type diskUsage struct {

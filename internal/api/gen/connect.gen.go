@@ -2210,7 +2210,9 @@ type MetricsSample struct {
 		UsedBytes  *int    `json:"usedBytes,omitempty"`
 	} `json:"disks,omitempty"`
 	Gpus *[]struct {
-		MemoryUsedBytes    *int     `json:"memoryUsedBytes,omitempty"`
+		MemoryUsedBytes *int `json:"memoryUsedBytes,omitempty"`
+
+		// UtilizationPercent Absent when the GPU does not report utilization.
 		UtilizationPercent *float32 `json:"utilizationPercent,omitempty"`
 	} `json:"gpus,omitempty"`
 	MemoryUsedBytes      int       `json:"memoryUsedBytes"`

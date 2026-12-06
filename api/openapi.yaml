@@ -2388,7 +2388,7 @@ components:
           items:
             type: object
             properties:
-              utilizationPercent: {type: number, minimum: 0, maximum: 100}
+              utilizationPercent: {type: number, minimum: 0, maximum: 100, description: Absent when the GPU does not report utilization.}
               memoryUsedBytes: {type: integer, minimum: 0}
         disks:
           type: array

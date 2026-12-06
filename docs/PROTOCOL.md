@@ -430,6 +430,8 @@ A feed item that is not a signed document is still checked by the target machine
   relay sends the revocations after `Hello.revocations_seen`, the current `Policy`, and any
   `RouteAttach`. The client sends `Inventory` (on change), `HostKeys` (on change), `RouteState`
   (on change) and `Metrics` (60 s, or 2 s when `MetricsMode` says so).
+  `GpuUsage.utilization_percent` is `optional` (2026-12-06): a GPU that cannot report it (a vGPU
+  answering `[N/A]`) still sends its memory used, and the metrics JSON leaves `utilizationPercent` out.
 - `Ping`/`Pong` every 30 s (`AppPingInterval`). A missed pong closes the session.
 - Reconnect backoff: 1 s doubling to 32 s with jitter, reset after 5 min stable.
 
