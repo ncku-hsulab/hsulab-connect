@@ -101,6 +101,8 @@ type Querier interface {
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
 	GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, error)
 	GetSigningRequest(ctx context.Context, id uuid.UUID) (SigningRequest, error)
+	// Whether a pending services_changed of the machine carries a newer policy version than @policy_version.
+	HasNewerPendingServicesChanged(ctx context.Context, arg HasNewerPendingServicesChangedParams) (bool, error)
 	// Counts one redemption. Zero rows means revoked, expired or used up.
 	IncrementJoinTokenUses(ctx context.Context, id uuid.UUID) (int64, error)
 	InsertAccessRequest(ctx context.Context, arg InsertAccessRequestParams) (MachineAccessRequest, error)
@@ -289,6 +291,9 @@ type Querier interface {
 	SetMachineSshdStatus(ctx context.Context, arg SetMachineSshdStatusParams) (int64, error)
 	SignSigningRequest(ctx context.Context, arg SignSigningRequestParams) (SigningRequest, error)
 	StoreEnrollmentApproval(ctx context.Context, arg StoreEnrollmentApprovalParams) (int64, error)
+	// A full service set replaces the pending services_changed copies of the machine at the same or an older policy
+	// version. A pending copy of a newer version (queued by a policy upload while a resync read the older set) is kept.
+	SupersedeOlderServicesChanged(ctx context.Context, arg SupersedeOlderServicesChangedParams) (int64, error)
 	// Coalescing: a newer event of the same type replaces pending ones for that machine.
 	SupersedePendingMachineEvents(ctx context.Context, arg SupersedePendingMachineEventsParams) (int64, error)
 	TouchSessionKey(ctx context.Context, arg TouchSessionKeyParams) error

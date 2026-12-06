@@ -91,8 +91,10 @@ func ServicesChangedPayload(machineID, ownerUserID uuid.UUID, version int64, ser
 	}
 }
 
-// EnqueueServicesChanged queues the full service set of a machine, replacing pending copies of the same
-// event for that machine (the event is full state, so only the newest matters).
+// EnqueueServicesChanged queues the full service set of a machine. The event is full state, so only the newest
+// matters: pending copies at the same or an older policy version are replaced, and nothing is queued when a pending
+// copy already carries a newer version (a resync that read the set before a policy upload must not undo it). The
+// sender delivers it at once, without the per-machine interval of the other events.
 func EnqueueServicesChanged(ctx context.Context, q *db.Queries, machineID, ownerUserID uuid.UUID, version int64, services []ServiceState) error {
 	if version < 1 {
 		return fmt.Errorf("%w: policyVersion %d", ErrServicesInvalid, version)
@@ -100,7 +102,11 @@ func EnqueueServicesChanged(ctx context.Context, q *db.Queries, machineID, owner
 	if err := ValidateServices(services); err != nil {
 		return err
 	}
-	if _, err := q.SupersedePendingMachineEvents(ctx, db.SupersedePendingMachineEventsParams{MachineID: machineID, EventType: TypeServicesChanged}); err != nil {
+	if _, err := q.SupersedeOlderServicesChanged(ctx, db.SupersedeOlderServicesChangedParams{MachineID: machineID, PolicyVersion: version}); err != nil {
+		return err
+	}
+	newer, err := q.HasNewerPendingServicesChanged(ctx, db.HasNewerPendingServicesChangedParams{MachineID: machineID, PolicyVersion: version})
+	if err != nil || newer {
 		return err
 	}
 	return notifybridge.EnqueueMachineEvent(ctx, q, machineID, ServicesChangedPayload(machineID, ownerUserID, version, services), time.Time{})

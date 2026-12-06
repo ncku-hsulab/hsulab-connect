@@ -77,6 +77,29 @@ func (q *Queries) DeleteUnsentBridgeOutbox(ctx context.Context, id string) (int6
 	return result.RowsAffected(), nil
 }
 
+const hasNewerPendingServicesChanged = `-- name: HasNewerPendingServicesChanged :one
+SELECT EXISTS (
+  SELECT 1 FROM bridge_outbox
+  WHERE channel = 'machine_event' AND done_at IS NULL
+    AND machine_id = CAST($1 AS uuid)
+    AND payload->>'type' = 'machine.services_changed'
+    AND (payload->>'policyVersion')::bigint > CAST($2 AS bigint)
+) AS newer
+`
+
+type HasNewerPendingServicesChangedParams struct {
+	MachineID     uuid.UUID
+	PolicyVersion int64
+}
+
+// Whether a pending services_changed of the machine carries a newer policy version than @policy_version.
+func (q *Queries) HasNewerPendingServicesChanged(ctx context.Context, arg HasNewerPendingServicesChangedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasNewerPendingServicesChanged, arg.MachineID, arg.PolicyVersion)
+	var newer bool
+	err := row.Scan(&newer)
+	return newer, err
+}
+
 const insertActionToken = `-- name: InsertActionToken :exec
 INSERT INTO action_tokens (jti, request_id, recipient_user_id, action, expires_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -287,6 +310,29 @@ func (q *Queries) NextBridgeOutboxDue(ctx context.Context, channel string) (pgty
 	var next_at pgtype.Timestamptz
 	err := row.Scan(&next_at)
 	return next_at, err
+}
+
+const supersedeOlderServicesChanged = `-- name: SupersedeOlderServicesChanged :execrows
+DELETE FROM bridge_outbox
+WHERE channel = 'machine_event' AND done_at IS NULL
+  AND machine_id = CAST($1 AS uuid)
+  AND payload->>'type' = 'machine.services_changed'
+  AND (payload->>'policyVersion')::bigint <= CAST($2 AS bigint)
+`
+
+type SupersedeOlderServicesChangedParams struct {
+	MachineID     uuid.UUID
+	PolicyVersion int64
+}
+
+// A full service set replaces the pending services_changed copies of the machine at the same or an older policy
+// version. A pending copy of a newer version (queued by a policy upload while a resync read the older set) is kept.
+func (q *Queries) SupersedeOlderServicesChanged(ctx context.Context, arg SupersedeOlderServicesChangedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeOlderServicesChanged, arg.MachineID, arg.PolicyVersion)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const supersedePendingMachineEvents = `-- name: SupersedePendingMachineEvents :execrows

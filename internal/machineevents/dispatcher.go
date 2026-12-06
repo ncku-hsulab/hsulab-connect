@@ -1,7 +1,9 @@
-// Package machineevents sends machine events to Portal (P5): machine.addresses_changed,
-// machine.removed and service.removed. Events are durable in the outbox. The sender coalesces to
-// at most one event per machine per 60 s. The requests per minute are counted in two budgets: services_changed has
-// 1000 per minute of its own (Portal's P5 budget for that event), and all other events share 60 per minute.
+// Package machineevents sends machine events to Portal (P5): machine.services_changed, machine.addresses_changed,
+// machine.removed and service.removed. Events are durable in the outbox. The requests per minute are counted in two
+// budgets: services_changed has 1000 per minute of its own (Portal's P5 budget for that event), and all other events
+// share 60 per minute. The other events are coalesced to at most one per machine per 60 s and paced one per second.
+// services_changed is full state and goes as soon as it is queued: it has no per-machine interval and no pace, and of
+// several queued for one machine only the newest is sent (PROTOCOL.md 6.1, 2026-12-07).
 package machineevents
 
 import (
@@ -11,6 +13,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -18,6 +22,7 @@ import (
 
 // Limits from P5.
 const (
+	// PerMachineInterval is the coalescing interval of the events other than services_changed.
 	PerMachineInterval = 60 * time.Second
 	// PortalPerMinute is the budget of the events other than services_changed.
 	PortalPerMinute = 60
@@ -25,8 +30,10 @@ const (
 	ServicesChangedPerMinute = 1000
 	machinePath              = "/api/v1/connect-bridge/machine-events"
 	credentialRetry          = 10 * time.Minute
-	// sendPace is the time between two sends while more events are due (one per Flush).
+	// sendPace is the time between two sends of the other events while more are due (one per Flush).
 	sendPace = time.Second
+	// dueRows is how many due rows one Flush reads.
+	dueRows = 50
 )
 
 // Dispatcher sends due machine events.
@@ -52,8 +59,8 @@ func NewDispatcher(st *store.Store, bridge *notifybridge.Bridge, log *slog.Logge
 	return &Dispatcher{st: st, bridge: bridge, log: log, now: now, lastByMachine: map[string]time.Time{}}
 }
 
-// Run sends events until ctx is done: at once when one is queued, then one per second while more are due, and
-// when a held-back event may go.
+// Run sends events until ctx is done: at once when one is queued, then services_changed at once and the other
+// events one per second while more are due, and when a held-back event may go.
 func (d *Dispatcher) Run(ctx context.Context) {
 	notifybridge.OutboxLoop{
 		Store: d.st, Log: d.log, Channel: "machine_event", Poll: sendPace, Now: d.now,
@@ -71,7 +78,8 @@ func (d *Dispatcher) holdUntil(at time.Time) {
 	}
 }
 
-// Flush sends at most one due event per call, respecting the limits.
+// Flush sends at most one due event per call, respecting the limits. A services_changed that a newer queued copy for
+// the same machine supersedes is marked done without being sent.
 func (d *Dispatcher) Flush(ctx context.Context) error {
 	now := d.now()
 	d.gate = time.Time{}
@@ -80,29 +88,60 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 		d.windowCount = 0
 		d.svcWindow = 0
 	}
-	rows, err := d.st.Queries().ListDueBridgeOutbox(ctx, db.ListDueBridgeOutboxParams{Channel: "machine_event", MaxRows: 50})
+	rows, err := d.st.Queries().ListDueBridgeOutbox(ctx, db.ListDueBridgeOutboxParams{Channel: "machine_event", MaxRows: dueRows})
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		if !row.MachineID.Valid {
+	heads := make([]eventHead, len(rows))
+	newest := map[uuid.UUID]int{}
+	for i, row := range rows {
+		heads[i] = readHead(row.Payload)
+		if heads[i].Type != TypeServicesChanged || !row.MachineID.Valid {
+			continue
+		}
+		// Rows come in seq order, so a later row of the same version wins the tie.
+		if j, ok := newest[row.MachineID.UUID]; !ok || heads[i].PolicyVersion >= heads[j].PolicyVersion {
+			newest[row.MachineID.UUID] = i
+		}
+	}
+	superseded := func(i int) bool {
+		return heads[i].Type == TypeServicesChanged && rows[i].MachineID.Valid && newest[rows[i].MachineID.UUID] != i
+	}
+	// Rows without a machine, and full sets a newer one in this read replaces (two copies queued by concurrent
+	// transactions), are done without a send.
+	for i, row := range rows {
+		if !row.MachineID.Valid || superseded(i) {
 			if _, err := d.st.Queries().MarkBridgeOutboxDone(ctx, row.ID); err != nil {
 				return err
 			}
+		}
+	}
+	for i, row := range rows {
+		if !row.MachineID.Valid || superseded(i) {
 			continue
 		}
+		services := heads[i].Type == TypeServicesChanged
 		key := row.MachineID.UUID.String()
-		if last, ok := d.lastByMachine[key]; ok && now.Sub(last) < PerMachineInterval {
-			d.holdUntil(last.Add(PerMachineInterval))
-			continue
+		if !services {
+			if last, ok := d.lastByMachine[key]; ok && now.Sub(last) < PerMachineInterval {
+				d.holdUntil(last.Add(PerMachineInterval))
+				continue
+			}
 		}
-		if !d.admit(row) {
+		if !d.admit(services) {
 			d.holdUntil(d.windowStart.Add(time.Minute))
 			continue
 		}
-		d.lastByMachine[key] = now
-		// More may be due: the next one goes a second later.
-		d.holdUntil(now.Add(sendPace))
+		if services {
+			// More may be due (a resync queues every machine): the next Flush follows at once, the budget bounds it.
+			if i < len(rows)-1 || len(rows) == dueRows {
+				d.holdUntil(now)
+			}
+		} else {
+			d.lastByMachine[key] = now
+			// More may be due: the next one goes a second later.
+			d.holdUntil(now.Add(sendPace))
+		}
 		return d.send(ctx, row)
 	}
 	return nil
@@ -110,8 +149,8 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 
 // admit takes one request from the budget of the row's event type. services_changed and the other events have
 // separate budgets; a row over its budget waits for the next minute and does not block the other budget.
-func (d *Dispatcher) admit(row db.BridgeOutbox) bool {
-	if payloadType(row.Payload) == TypeServicesChanged {
+func (d *Dispatcher) admit(services bool) bool {
+	if services {
 		if d.svcWindow >= ServicesChangedPerMinute {
 			return false
 		}
@@ -125,15 +164,19 @@ func (d *Dispatcher) admit(row db.BridgeOutbox) bool {
 	return true
 }
 
-// payloadType returns the "type" member of an outbox payload, or "" when it cannot be read.
-func payloadType(payload []byte) string {
-	var head struct {
-		Type string `json:"type"`
-	}
+// eventHead is the part of an outbox payload the sender reads: the type, and the policy version of services_changed.
+type eventHead struct {
+	Type          string `json:"type"`
+	PolicyVersion int64  `json:"policyVersion"`
+}
+
+// readHead reads the head of an outbox payload; the zero head when it cannot be read.
+func readHead(payload []byte) eventHead {
+	var head eventHead
 	if json.Unmarshal(payload, &head) != nil {
-		return ""
+		return eventHead{}
 	}
-	return head.Type
+	return head
 }
 
 // send posts one event. Portal answers one event per request (P5):

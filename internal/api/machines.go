@@ -634,7 +634,7 @@ func (s *Server) hostKeys(w http.ResponseWriter, r *http.Request, p principal) {
 }
 
 // enqueueMachineEvent adds a P5 event to the outbox. Pending events of the same type for the same
-// machine are coalesced (<= 1 per machine per 60 s is enforced by the sender).
+// machine are coalesced (the sender enforces <= 1 per machine per 60 s; services_changed is exempt).
 func (s *Server) enqueueMachineEvent(ctx context.Context, q *db.Queries, machineID uuid.UUID, payload map[string]any) error {
 	eventType, _ := payload["type"].(string)
 	if eventType == "machine.addresses_changed" {

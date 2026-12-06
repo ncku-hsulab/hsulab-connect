@@ -268,7 +268,7 @@ Connect never calls any other Portal endpoint.
 | P2 | `GET /api/v1/connect-bridge/stream-keys` | public, cacheable 1 h | Verifies P1 signatures. Refetched on unknown key ID. |
 | P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), `connect.session_signed`, `connect.signing_request`, `connect.automation_signed` (12.4), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
-| P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
+| P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; `machine.services_changed`: sent when queued, newest full set per machine, Portal 1000/min; the other events coalesced to ≤ 1 per machine per 60 s, Portal 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
 | P8 | `POST /api/v1/connect-bridge/machine-changes` | `notify:write`; ≤ 200 changes/request; Portal 120 requests/min | Hints for open dashboards: which machines changed and who may see them. ≤ 1 request/s, a burst merged per machine. Shapes in 6.2. |
 
 ### 6.1 P5 event shapes (decided 2026-11-30)
@@ -317,6 +317,10 @@ A machine whose stored set breaks the rules above is skipped, and the others are
 **Delivery.** The same outbox and retry rules as the other P5 events (400/422 dropped, 501 and transport errors
 retried with backoff, 429 honours `Retry-After`). Pending full-state events of the same type for a machine are
 replaced by the newest one, so the queue holds at most one copy per type per machine.
+`machine.services_changed` (decided 2026-12-07) has no per-machine interval and no pace: it is sent as soon as it is
+queued, within its own 1000/min budget. A queued copy replaces pending copies of the same or an older `policyVersion`
+and is not queued when a newer one is pending, so a resync never undoes a concurrent upload; when two copies are
+pending anyway (concurrent transactions), the sender sends the newest and marks the other done.
 | P6 | token endpoint with `resource=https://connect.hsulab.net` | Portal session cookie + CSRF (dashboard) or refresh token (CLI) | Dashboard reuses a token until 60 s before expiry. |
 | P7 | `GET /.well-known/connect-token-keys.json` | public, cacheable 1 h; refetch on unknown `kid`, at most once a minute | Verifies P6 tokens. |
 
@@ -2233,3 +2237,18 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
     report. Owners and administrators see every account; others only their own `sshLogin.accounts`. `exists: false`
     shows as 「本機沒有這個帳號」.
   `hsulab ssh` uses both to explain a refusal before connecting.
+
+### 12.6 services_changed without the per-machine interval (2026-12-07, branch `services-now`, not released)
+
+- **Problem.** All P5 events shared the per-machine 60 s interval. `hsulab expose --via connect`, Ctrl-C, and expose
+  again sent the removal at once but held the new set up to 60 s, so the CLI waited for Portal to learn the service.
+- **Decision (owner approved 2026-12-07).** `machine.services_changed` is exempt from the per-machine interval and
+  the 1 s pace of the other events. It is full state and idempotent, Portal ignores versions older than it stores,
+  and it keeps its own 1000/min budget. `machine.addresses_changed`, `machine.removed` and `service.removed` keep
+  ≤ 1 per machine per 60 s and 60/min, and a services_changed send does not start a machine's interval.
+- **Coalescing.** `EnqueueServicesChanged` deletes pending copies with `policyVersion` ≤ the new one and queues
+  nothing when a newer copy is pending, in the policy upload's transaction. The insert wakes the sender on commit
+  (`connect_wake_outbox`). The sender marks a copy done without sending it when a newer one for the machine is due.
+- **Latency.** Normal case: the Flush woken by the commit sends it (measured 2–18 ms from queueing to Portal in
+  `TestServicesChangedLatency`, local database). A resync drains one machine per Flush, about 50 ms apart.
+- **Tests.** `internal/machineevents/services_now_test.go`, `internal/machineevents/services_budget_test.go`.

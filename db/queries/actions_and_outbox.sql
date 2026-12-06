@@ -54,6 +54,25 @@ WHERE channel = 'machine_event' AND done_at IS NULL
   AND machine_id = CAST(@machine_id AS uuid)
   AND payload->>'type' = CAST(@event_type AS text);
 
+-- name: SupersedeOlderServicesChanged :execrows
+-- A full service set replaces the pending services_changed copies of the machine at the same or an older policy
+-- version. A pending copy of a newer version (queued by a policy upload while a resync read the older set) is kept.
+DELETE FROM bridge_outbox
+WHERE channel = 'machine_event' AND done_at IS NULL
+  AND machine_id = CAST(@machine_id AS uuid)
+  AND payload->>'type' = 'machine.services_changed'
+  AND (payload->>'policyVersion')::bigint <= CAST(@policy_version AS bigint);
+
+-- name: HasNewerPendingServicesChanged :one
+-- Whether a pending services_changed of the machine carries a newer policy version than @policy_version.
+SELECT EXISTS (
+  SELECT 1 FROM bridge_outbox
+  WHERE channel = 'machine_event' AND done_at IS NULL
+    AND machine_id = CAST(@machine_id AS uuid)
+    AND payload->>'type' = 'machine.services_changed'
+    AND (payload->>'policyVersion')::bigint > CAST(@policy_version AS bigint)
+) AS newer;
+
 -- name: DeleteBridgeOutboxDoneBefore :execrows
 DELETE FROM bridge_outbox WHERE done_at IS NOT NULL AND done_at < @cutoff;
 
