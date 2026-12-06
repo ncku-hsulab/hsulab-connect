@@ -2223,7 +2223,7 @@ components:
           type: boolean
           description: >-
             True when the account map does not name the caller and accounts is the same-name default (the caller's Portal
-            username). An account-map entry for the caller, directly or through a role, replaces it.
+            username). An account-map entry for the caller replaces it.
 
     SshdStatus:
       type: object

@@ -2436,7 +2436,7 @@ type SshLogin struct {
 	// Accounts Empty when nothing maps, which POST /ssh/certificates answers with 422 no_principals.
 	Accounts []string `json:"accounts"`
 
-	// SameNameDefault True when the account map does not name the caller and accounts is the same-name default (the caller's Portal username). An account-map entry for the caller, directly or through a role, replaces it.
+	// SameNameDefault True when the account map does not name the caller and accounts is the same-name default (the caller's Portal username). An account-map entry for the caller replaces it.
 	SameNameDefault bool `json:"sameNameDefault"`
 }
 

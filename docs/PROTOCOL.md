@@ -2165,8 +2165,8 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   `hsulab ssh` uses the code to say what to turn on (sshd, macOS Remote Login) instead of a raw 404.
 - hsulabd re-reads its host keys every minute and reports them when the set changes, so a machine whose
   sshd is turned on after the daemon started publishes them without a restart (CLI change).
-- **Same-name default (同名帳號).** A person with SSH access whom the signed `ssh.accountMap` names nowhere (not
-  directly, not through a role) logs in as the local account with their Portal username
+- **Same-name default (同名帳號).** A person with SSH access whom the signed `ssh.accountMap` names nowhere
+  logs in as the local account with their Portal username
   (`policy.DefaultSSHAccount` in hsulab-connect-protocol). An accountMap entry for the person replaces the default.
   Names that are not portable POSIX account names, start with `_`, or are reserved (`root`, `daemon`, `nobody`, ...)
   never map by default, and the daemon also refuses system accounts in its principals index (Linux uid < 1000; macOS
