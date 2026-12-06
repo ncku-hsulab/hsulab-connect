@@ -40,11 +40,12 @@ func (s *Server) confirmationAllowed(ctx context.Context, q *db.Queries, a acces
 	if !doc.SSH.SharedServer.Enabled {
 		return "", unprocessable("shared_server_disabled", "shared-server mode is off for this machine")
 	}
-	accounts, grantID := principalsFor(p, doc, grants, a.owner, s.now())
-	if !slices.Contains(accounts, account) {
+	// Explicit mappings only: the same-name default never creates an account.
+	login := mappedPrincipals(p, doc, grants, a.owner, s.now())
+	if !slices.Contains(login.Accounts, account) {
 		return "", forbidden("account_not_mapped")
 	}
-	return grantID, nil
+	return login.GrantID, nil
 }
 
 // postAccountConfirmation handles POST /machines/{id}/account-confirmations {account, pending?}. The caller asks

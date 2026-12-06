@@ -12,7 +12,15 @@ import (
 func TestHostKeysReturnStoredEnvelope(t *testing.T) {
 	f := newFixture(t)
 	gpu := f.enrollMachine("owner", "gpu1", "PERSONAL")
-	f.expect(f.call("GET", "/api/v1/machines/"+gpu.String()+"/ssh-host-keys", "owner", nil), http.StatusNotFound, "no host keys yet")
+	missing := f.call("GET", "/api/v1/machines/"+gpu.String()+"/ssh-host-keys", "owner", nil)
+	f.expect(missing, http.StatusNotFound, "no host keys yet")
+	var problem struct {
+		Code string `json:"code"`
+	}
+	mustJSON(t, missing.body, &problem)
+	if problem.Code != "host_keys_not_reported" {
+		t.Fatalf("no host keys yet: code %q, want host_keys_not_reported", problem.Code)
+	}
 
 	payload := []byte(`{"hostKeys":[{"algorithm":"ssh-ed25519","publicKey":"ssh-ed25519 AAAA"}],"issuedAt":"2026-11-29T00:00:00Z","machineId":"` + gpu.String() + `","type":"hsulab.host-keys/1"}`)
 	envelope := []byte(`{"payload":"e30","signatures":[]}`)

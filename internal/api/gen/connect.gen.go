@@ -1726,11 +1726,17 @@ type EnrollmentApproval struct {
 		ReportedAt time.Time                           `json:"reportedAt"`
 		RouteId    openapi_types.UUID                  `json:"routeId"`
 	} `json:"routeHealth,omitempty"`
-	Services               []ServiceView                `json:"services"`
-	SignerChainFingerprint string                       `json:"signerChainFingerprint"`
-	SignerChainWords       string                       `json:"signerChainWords"`
-	Signers                []SignerInfo                 `json:"signers"`
-	Transport              *EnrollmentApprovalTransport `json:"transport"`
+	Services               []ServiceView `json:"services"`
+	SignerChainFingerprint string        `json:"signerChainFingerprint"`
+	SignerChainWords       string        `json:"signerChainWords"`
+	Signers                []SignerInfo  `json:"signers"`
+
+	// SshLogin The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
+	SshLogin *SshLogin `json:"sshLogin"`
+
+	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
+	Sshd      *SshdStatus                  `json:"sshd"`
+	Transport *EnrollmentApprovalTransport `json:"transport"`
 }
 
 // EnrollmentApprovalKind defines model for EnrollmentApproval.Kind.
@@ -2037,7 +2043,13 @@ type MachineByName struct {
 		ReportedAt time.Time                      `json:"reportedAt"`
 		RouteId    openapi_types.UUID             `json:"routeId"`
 	} `json:"routeHealth,omitempty"`
-	Services  []ServiceView           `json:"services"`
+	Services []ServiceView `json:"services"`
+
+	// SshLogin The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
+	SshLogin *SshLogin `json:"sshLogin"`
+
+	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
+	Sshd      *SshdStatus             `json:"sshd"`
 	Transport *MachineByNameTransport `json:"transport"`
 }
 
@@ -2150,7 +2162,13 @@ type MachineDetail struct {
 		ReportedAt time.Time                      `json:"reportedAt"`
 		RouteId    openapi_types.UUID             `json:"routeId"`
 	} `json:"routeHealth,omitempty"`
-	Services  []ServiceView           `json:"services"`
+	Services []ServiceView `json:"services"`
+
+	// SshLogin The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
+	SshLogin *SshLogin `json:"sshLogin"`
+
+	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
+	Sshd      *SshdStatus             `json:"sshd"`
 	Transport *MachineDetailTransport `json:"transport"`
 }
 
@@ -2534,6 +2552,35 @@ type SshCertificateRequest struct {
 
 	// PublicKey OpenSSH public key line (ed25519 or ecdsa-sha2-nistp256).
 	PublicKey string `json:"publicKey"`
+}
+
+// SshLogin defines model for SshLogin.
+type SshLogin struct {
+	// Accounts Empty when nothing maps, which POST /ssh/certificates answers with 422 no_principals.
+	Accounts []string `json:"accounts"`
+
+	// SameNameDefault True when the account map does not name the caller and accounts is the same-name default (the caller's Portal username). An account-map entry for the caller replaces it.
+	SameNameDefault bool `json:"sameNameDefault"`
+}
+
+// SshdStatus defines model for SshdStatus.
+type SshdStatus struct {
+	// Accounts Whether the account names the policy and the same-name default would map exist on the machine. Owner and administrators see all of them; anyone else sees only the accounts in their own sshLogin.
+	Accounts []struct {
+		// Exists False shows as 「本機沒有這個帳號」.
+		Exists bool `json:"exists"`
+
+		// System A system account (Linux uid below 1000, macOS below 500 or a leading _); never mapped by default.
+		System   bool   `json:"system"`
+		Username string `json:"username"`
+	} `json:"accounts"`
+
+	// HostKeys The machine has SSH host keys.
+	HostKeys bool `json:"hostKeys"`
+
+	// Listening sshd accepts connections on 127.0.0.1:22.
+	Listening  bool       `json:"listening"`
+	ReportedAt *time.Time `json:"reportedAt"`
 }
 
 // ValidationProblem defines model for ValidationProblem.

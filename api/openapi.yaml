@@ -758,7 +758,9 @@ paths:
       summary: "SSH host keys reported by hsulabd, verified against the machine key."
       description: |
         The server stores the host keys only after they verify against the machine key. The response is
-        the stored, verified document. Returns 404 until the machine has reported its host keys.
+        the stored, verified document. Until the machine has reported its host keys, a caller who can see
+        the machine gets 404 with code `host_keys_not_reported` (sshd is likely not running there); an
+        unknown or hidden machine is 404 `not_found`.
       security:
         - bearerAuth: []
       parameters:
@@ -2198,6 +2200,54 @@ components:
                   routeId: {type: string, format: uuid}
                   health: {type: string, enum: [UNSPECIFIED, OK, SERVICE_DOWN, PORT_NOT_LISTENING]}
                   reportedAt: {type: string, format: date-time}
+            sshLogin:
+              description: >-
+                The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null
+                when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
+              oneOf:
+                - type: "null"
+                - {$ref: "#/components/schemas/SshLogin"}
+            sshd:
+              description: >-
+                The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in
+                (PROTOCOL.md 12.5).
+              oneOf:
+                - type: "null"
+                - {$ref: "#/components/schemas/SshdStatus"}
+
+    SshLogin:
+      type: object
+      required: [accounts, sameNameDefault]
+      properties:
+        accounts:
+          type: array
+          description: Empty when nothing maps, which POST /ssh/certificates answers with 422 no_principals.
+          items: {type: string}
+        sameNameDefault:
+          type: boolean
+          description: >-
+            True when the account map does not name the caller and accounts is the same-name default (the caller's Portal
+            username). An account-map entry for the caller replaces it.
+
+    SshdStatus:
+      type: object
+      required: [listening, hostKeys, accounts, reportedAt]
+      properties:
+        listening: {type: boolean, description: "sshd accepts connections on 127.0.0.1:22."}
+        hostKeys: {type: boolean, description: "The machine has SSH host keys."}
+        accounts:
+          type: array
+          description: >-
+            Whether the account names the policy and the same-name default would map exist on the machine. Owner and
+            administrators see all of them; anyone else sees only the accounts in their own sshLogin.
+          items:
+            type: object
+            required: [username, exists, system]
+            properties:
+              username: {type: string}
+              exists: {type: boolean, description: "False shows as 「本機沒有這個帳號」."}
+              system: {type: boolean, description: "A system account (Linux uid below 1000, macOS below 500 or a leading _); never mapped by default."}
+        reportedAt: {type: [string, "null"], format: date-time}
 
     MachinePolicySummary:
       type: object

@@ -283,6 +283,8 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 		r.reportDirectoryStatus(c.machineID, body.DirectoryStatus)
 	case *controlv1.Envelope_HostKeys:
 		r.handleHostKeys(c, body.HostKeys)
+	case *controlv1.Envelope_SshdStatus:
+		r.reportSshdStatus(c.machineID, body.SshdStatus)
 	case *controlv1.Envelope_CommandResult:
 		r.hub.finishCommand(c.machineID, body.CommandResult.GetId())
 		r.uplink.report(map[string]any{

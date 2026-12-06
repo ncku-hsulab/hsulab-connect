@@ -83,6 +83,33 @@ func TestLocalAccountsReportedAsFullList(t *testing.T) {
 	})
 }
 
+// TestSshdStatusForwarded checks the sshd_status report: both flags and the account presence list.
+func TestSshdStatusForwarded(t *testing.T) {
+	r := startRelay(t, nil)
+	mach := newClientIdentity(t, 0x74, r.pki.roots)
+	mid := uuidOf(42)
+	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-sshd-000000"))
+
+	dm.send(t, &controlv1.Envelope{Body: &controlv1.Envelope_SshdStatus{SshdStatus: &controlv1.SshdStatus{
+		Listening: false, HostKeys: true,
+		Accounts: []*controlv1.SshAccountPresence{{Username: "alice", Exists: true}, {Username: "bob"}, {Username: "daemon", Exists: true, System: true}},
+	}}})
+	item := waitReport(t, r, "sshd_status", func(it map[string]any) bool { return it["machineId"] == mid })
+	if item["listening"] != false || item["hostKeys"] != true {
+		t.Fatalf("flags = %v", item)
+	}
+	accs, ok := item["accounts"].([]any)
+	if !ok || len(accs) != 3 {
+		t.Fatalf("accounts = %v", item["accounts"])
+	}
+	if a := accs[0].(map[string]any); a["username"] != "alice" || a["exists"] != true || a["system"] != false {
+		t.Fatalf("alice = %v", a)
+	}
+	if a := accs[2].(map[string]any); a["system"] != true {
+		t.Fatalf("daemon = %v", a)
+	}
+}
+
 // TestSessionReportedWhenForwardStreamEnds checks the session report of a spliced FORWARD stream:
 // its kind, service, requester, and byte counts per direction.
 func TestSessionReportedWhenForwardStreamEnds(t *testing.T) {

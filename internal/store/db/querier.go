@@ -285,6 +285,8 @@ type Querier interface {
 	// is online, and when it was last seen online once it is offline.
 	SetMachineOnlineState(ctx context.Context, arg SetMachineOnlineStateParams) (int64, error)
 	SetMachinePendingCommand(ctx context.Context, arg SetMachinePendingCommandParams) (int64, error)
+	// Written on every sshd_status report; the daemon sends one only when the status changes.
+	SetMachineSshdStatus(ctx context.Context, arg SetMachineSshdStatusParams) (int64, error)
 	SignSigningRequest(ctx context.Context, arg SignSigningRequestParams) (SigningRequest, error)
 	StoreEnrollmentApproval(ctx context.Context, arg StoreEnrollmentApprovalParams) (int64, error)
 	// Coalescing: a newer event of the same type replaces pending ones for that machine.

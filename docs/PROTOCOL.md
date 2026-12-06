@@ -2194,3 +2194,32 @@ ones included, so `POST /device-keys/reset` with a Passkey that had been in the 
 - Remaining unique violations on chain inserts answer 409 `device_key_duplicate`, never 500.
 
 Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedBefore`, `TestResetWithTheSameCLIKey`.
+
+### 12.5 SSH first run (2026-12-06, branch `ssh-first-run`, not released)
+
+- **`GET /machines/{id}/ssh-host-keys` before the machine reported keys** answers 404 with code
+  `host_keys_not_reported` (it was the generic `not_found`). An unknown or hidden machine stays `not_found`.
+  `hsulab ssh` uses the code to say what to turn on (sshd, macOS Remote Login) instead of a raw 404.
+- hsulabd re-reads its host keys every minute and reports them when the set changes, so a machine whose
+  sshd is turned on after the daemon started publishes them without a restart (CLI change).
+- **Same-name default (同名帳號).** A person with SSH access whom the signed `ssh.accountMap` names nowhere
+  logs in as the local account with their Portal username
+  (`policy.DefaultSSHAccount` in hsulab-connect-protocol). An accountMap entry for the person replaces the default.
+  Names that are not portable POSIX account names, start with `_`, or are reserved (`root`, `daemon`, `nobody`, ...)
+  never map by default, and the daemon also refuses system accounts in its principals index (Linux uid < 1000; macOS
+  uid < 500 or a leading `_`). A grant's `sshAccounts`, when it names any, still narrow the default. The default is
+  not a widening: it needs the same SSH permission, the same signed policy (`ssh.enabled`, `ssh.portalCert`), and
+  never creates an account: shared-server account confirmations use the explicit accountMap only.
+  `POST /ssh/certificates` puts the default in `principals`.
+- **`SshdStatus` (Envelope field 18, daemon → relay).** `listening` (sshd accepts on 127.0.0.1:22), `host_keys`
+  (host key files exist), and `accounts[]` = `{username, exists, system}` for the names the policy and the
+  same-name default would map, never the full passwd. The daemon checks every minute and sends only on change
+  (and once per session). The relay forwards it as report `sshd_status`; connect-api stores it in
+  `machines.sshd_status` / `sshd_status_at`.
+- **MachineDetail** gains two fields, also in limited views for callers with SSH:
+  - `sshLogin: {accounts: string[], sameNameDefault: bool} | null`: the principals the caller's certificate would
+    carry; null without SSH access. Empty `accounts` is what `no_principals` (422) means.
+  - `sshd: {listening, hostKeys, accounts: [{username, exists, system}], reportedAt} | null`: null before the first
+    report. Owners and administrators see every account; others only their own `sshLogin.accounts`. `exists: false`
+    shows as 「本機沒有這個帳號」.
+  `hsulab ssh` uses both to explain a refusal before connecting.
