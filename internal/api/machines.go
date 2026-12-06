@@ -198,7 +198,7 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 	out["addresses"] = stringsOrEmpty(a.machine.Addresses)
 	out["services"] = svc
 	out["grants"] = grants
-	out["inventory"] = rawJSONOrNil(a.machine.Inventory)
+	out["inventory"] = inventoryOut(a.machine.Inventory)
 	if err := s.machineExtras(ctx, a, out); err != nil {
 		return nil, err
 	}

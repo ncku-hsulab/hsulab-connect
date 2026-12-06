@@ -2175,9 +2175,10 @@ components:
               allOf:
                 - {$ref: "#/components/schemas/MachinePolicySummary"}
             inventory:
-              type: [object, "null"]
-              description: Hardware inventory (CPU, RAM, GPU, disks). Written only when it changes.
-              additionalProperties: true
+              description: Hardware inventory, written only when it changes. Null until the machine reports one.
+              oneOf:
+                - {$ref: "#/components/schemas/Inventory"}
+                - {type: "null"}
             addresses:
               type: array
               items: {type: string}
@@ -2223,6 +2224,70 @@ components:
         signers:
           type: array
           items: {$ref: "#/components/schemas/SignerInfo"}
+
+    Inventory:
+      type: object
+      description: "The machine's hardware as hsulabd read it. A fact it could not read is absent, never zero or empty. No serial numbers, UUIDs or MAC addresses."
+      required: [gpus, drives, interfaces, disks]
+      properties:
+        cpu:
+          type: object
+          properties:
+            vendor: {type: string}
+            model: {type: string}
+            cores: {type: integer, description: Physical cores.}
+            threads: {type: integer, description: Logical processors.}
+            baseHz: {type: integer, format: int64}
+            maxHz: {type: integer, format: int64}
+        memory:
+          type: object
+          properties:
+            totalBytes: {type: integer, format: int64}
+            type: {type: string, description: "DDR5, LPDDR5, ..."}
+            speedMTs: {type: integer}
+        system:
+          type: object
+          description: The computer or board maker and model.
+          properties:
+            vendor: {type: string}
+            model: {type: string}
+        gpus:
+          type: array
+          description: In the order of MetricsSample.gpus.
+          items:
+            type: object
+            properties:
+              vendor: {type: string}
+              model: {type: string}
+              memoryBytes: {type: integer, format: int64}
+              driverVersion: {type: string}
+        drives:
+          type: array
+          description: Physical disks.
+          items:
+            type: object
+            properties:
+              model: {type: string}
+              sizeBytes: {type: integer, format: int64}
+              kind: {type: string, enum: [nvme, ssd, hdd]}
+        interfaces:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              kind: {type: string, enum: [ethernet, wifi, other]}
+              speedMbps: {type: integer}
+        disks:
+          type: array
+          description: Mounted filesystems.
+          items:
+            type: object
+            required: [mount]
+            properties:
+              mount: {type: string}
+              totalBytes: {type: integer, format: int64}
 
     SignerInfo:
       type: object

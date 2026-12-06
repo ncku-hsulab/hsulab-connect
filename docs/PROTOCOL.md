@@ -454,6 +454,14 @@ A feed item that is not a signed document is still checked by the target machine
 - `Command{id, kind: RESTART|UPDATE|REMOVE, version}`. Result: `CommandResult{id, ok, error_code}`.
   `UPDATE` installs only a release whose cosign identity verifies, as `hsulab update` does.
 - `Inventory` carries a hash. The relay writes the document to Postgres only when the hash changes.
+- `Inventory` (protocol v0.4.0 fields, decided 2026-12-06, user request for the 硬體 page) also carries
+  the CPU vendor, physical cores, base and maximum frequency, memory type and speed, system maker and
+  model, each GPU's vendor and driver version, physical drives (model, size, nvme/ssd/hdd) and network
+  interfaces (name, ethernet/wifi/other, link speed). Hardware facts only: never serial numbers, UUIDs,
+  asset tags or MAC addresses. hsulabd reads them at start and re-checks hourly, never per sample; a
+  fact it cannot read is empty or zero, which the relay drops and the API leaves out (`Inventory`
+  schema: `cpu`, `memory`, `system`, `gpus`, `drives`, `interfaces`, `disks`). `cpu_cores` stays the
+  logical count (`cpu.threads` in the API). Older daemons send only the first six fields.
 
 ### 8.7 Data streams
 

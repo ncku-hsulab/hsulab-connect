@@ -491,6 +491,48 @@ func (e HostKeysDocumentType) Valid() bool {
 	}
 }
 
+// Defines values for InventoryDrivesKind.
+const (
+	Hdd  InventoryDrivesKind = "hdd"
+	Nvme InventoryDrivesKind = "nvme"
+	Ssd  InventoryDrivesKind = "ssd"
+)
+
+// Valid indicates whether the value is a known member of the InventoryDrivesKind enum.
+func (e InventoryDrivesKind) Valid() bool {
+	switch e {
+	case Hdd:
+		return true
+	case Nvme:
+		return true
+	case Ssd:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InventoryInterfacesKind.
+const (
+	Ethernet InventoryInterfacesKind = "ethernet"
+	Other    InventoryInterfacesKind = "other"
+	Wifi     InventoryInterfacesKind = "wifi"
+)
+
+// Valid indicates whether the value is a known member of the InventoryInterfacesKind enum.
+func (e InventoryInterfacesKind) Valid() bool {
+	switch e {
+	case Ethernet:
+		return true
+	case Other:
+		return true
+	case Wifi:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for JoinTokenKind.
 const (
 	JoinTokenKindLAB JoinTokenKind = "LAB"
@@ -1621,8 +1663,8 @@ type EnrollmentApproval struct {
 	Hostname *string            `json:"hostname"`
 	Id       openapi_types.UUID `json:"id"`
 
-	// Inventory Hardware inventory (CPU, RAM, GPU, disks). Written only when it changes.
-	Inventory     *map[string]any        `json:"inventory"`
+	// Inventory Hardware inventory, written only when it changes. Null until the machine reports one.
+	Inventory     *Inventory             `json:"inventory"`
 	Kind          EnrollmentApprovalKind `json:"kind"`
 	LastOnlineAt  *time.Time             `json:"lastOnlineAt"`
 	LatestVersion *string                `json:"latestVersion"`
@@ -1772,6 +1814,67 @@ type HostKeysDocument struct {
 // HostKeysDocumentType defines model for HostKeysDocument.Type.
 type HostKeysDocumentType string
 
+// Inventory The machine's hardware as hsulabd read it. A fact it could not read is absent, never zero or empty. No serial numbers, UUIDs or MAC addresses.
+type Inventory struct {
+	Cpu *struct {
+		BaseHz *int64 `json:"baseHz,omitempty"`
+
+		// Cores Physical cores.
+		Cores *int    `json:"cores,omitempty"`
+		MaxHz *int64  `json:"maxHz,omitempty"`
+		Model *string `json:"model,omitempty"`
+
+		// Threads Logical processors.
+		Threads *int    `json:"threads,omitempty"`
+		Vendor  *string `json:"vendor,omitempty"`
+	} `json:"cpu,omitempty"`
+
+	// Disks Mounted filesystems.
+	Disks []struct {
+		Mount      string `json:"mount"`
+		TotalBytes *int64 `json:"totalBytes,omitempty"`
+	} `json:"disks"`
+
+	// Drives Physical disks.
+	Drives []struct {
+		Kind      *InventoryDrivesKind `json:"kind,omitempty"`
+		Model     *string              `json:"model,omitempty"`
+		SizeBytes *int64               `json:"sizeBytes,omitempty"`
+	} `json:"drives"`
+
+	// Gpus In the order of MetricsSample.gpus.
+	Gpus []struct {
+		DriverVersion *string `json:"driverVersion,omitempty"`
+		MemoryBytes   *int64  `json:"memoryBytes,omitempty"`
+		Model         *string `json:"model,omitempty"`
+		Vendor        *string `json:"vendor,omitempty"`
+	} `json:"gpus"`
+	Interfaces []struct {
+		Kind      *InventoryInterfacesKind `json:"kind,omitempty"`
+		Name      string                   `json:"name"`
+		SpeedMbps *int                     `json:"speedMbps,omitempty"`
+	} `json:"interfaces"`
+	Memory *struct {
+		SpeedMTs   *int   `json:"speedMTs,omitempty"`
+		TotalBytes *int64 `json:"totalBytes,omitempty"`
+
+		// Type DDR5, LPDDR5, ...
+		Type *string `json:"type,omitempty"`
+	} `json:"memory,omitempty"`
+
+	// System The computer or board maker and model.
+	System *struct {
+		Model  *string `json:"model,omitempty"`
+		Vendor *string `json:"vendor,omitempty"`
+	} `json:"system,omitempty"`
+}
+
+// InventoryDrivesKind defines model for Inventory.Drives.Kind.
+type InventoryDrivesKind string
+
+// InventoryInterfacesKind defines model for Inventory.Interfaces.Kind.
+type InventoryInterfacesKind string
+
 // JoinToken defines model for JoinToken.
 type JoinToken struct {
 	CreatedAt time.Time          `json:"createdAt"`
@@ -1872,8 +1975,8 @@ type MachineByName struct {
 	Hostname *string            `json:"hostname"`
 	Id       openapi_types.UUID `json:"id"`
 
-	// Inventory Hardware inventory (CPU, RAM, GPU, disks). Written only when it changes.
-	Inventory     *map[string]any   `json:"inventory"`
+	// Inventory Hardware inventory, written only when it changes. Null until the machine reports one.
+	Inventory     *Inventory        `json:"inventory"`
 	Kind          MachineByNameKind `json:"kind"`
 	LastOnlineAt  *time.Time        `json:"lastOnlineAt"`
 	LatestVersion *string           `json:"latestVersion"`
@@ -1988,8 +2091,8 @@ type MachineDetail struct {
 	Hostname *string            `json:"hostname"`
 	Id       openapi_types.UUID `json:"id"`
 
-	// Inventory Hardware inventory (CPU, RAM, GPU, disks). Written only when it changes.
-	Inventory     *map[string]any   `json:"inventory"`
+	// Inventory Hardware inventory, written only when it changes. Null until the machine reports one.
+	Inventory     *Inventory        `json:"inventory"`
 	Kind          MachineDetailKind `json:"kind"`
 	LastOnlineAt  *time.Time        `json:"lastOnlineAt"`
 	LatestVersion *string           `json:"latestVersion"`
