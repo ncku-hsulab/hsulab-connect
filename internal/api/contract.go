@@ -47,6 +47,16 @@ func (s *Server) userName(ctx context.Context, q *db.Queries, id uuid.UUID) stri
 	return personName(du)
 }
 
+// userUsername is a person's Portal username from the mirrored directory, or "" when unknown. The SSH page
+// offers it as the default local account (the same-name account).
+func (s *Server) userUsername(ctx context.Context, q *db.Queries, id uuid.UUID) string {
+	du, err := q.GetDirectoryUser(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return du.Username
+}
+
 // relayHealthy reports whether the relay sent a presence batch recently.
 func (s *Server) relayHealthy(ctx context.Context, q *db.Queries) (bool, error) {
 	seen, err := q.GetRelayHeartbeat(ctx)
@@ -114,11 +124,11 @@ func (s *Server) machineExtras(ctx context.Context, a access, out map[string]any
 	if doc, ok := decodePolicy(m.PolicyEnvelope); ok {
 		signers := make([]map[string]any, 0, len(doc.Signers))
 		for _, sg := range doc.Signers {
-			name := ""
+			name, username := "", ""
 			if uid, err := uuid.Parse(sg.UserID); err == nil {
-				name = s.userName(ctx, q, uid)
+				name, username = s.userName(ctx, q, uid), s.userUsername(ctx, q, uid)
 			}
-			signers = append(signers, map[string]any{"userId": sg.UserID, "name": name, "chainRootKeyId": sg.RootKeyID})
+			signers = append(signers, map[string]any{"userId": sg.UserID, "name": name, "username": username, "chainRootKeyId": sg.RootKeyID})
 		}
 		out["policy"] = map[string]any{
 			"ssh": map[string]any{

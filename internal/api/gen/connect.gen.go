@@ -1656,8 +1656,11 @@ type EnrollmentApproval struct {
 	OwnerName *string `json:"ownerName,omitempty"`
 
 	// OwnerUserId Present only when the caller may see the full record.
-	OwnerUserId    *openapi_types.UUID `json:"ownerUserId,omitempty"`
-	PendingCommand *map[string]any     `json:"pendingCommand"`
+	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
+
+	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
+	OwnerUsername  *string         `json:"ownerUsername,omitempty"`
+	PendingCommand *map[string]any `json:"pendingCommand"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -1728,13 +1731,16 @@ type Grant struct {
 	Grantee Grantee `json:"grantee"`
 
 	// GranteeName The grantee's display name (a person) or the role's name.
-	GranteeName   *string             `json:"granteeName,omitempty"`
-	Id            openapi_types.UUID  `json:"id"`
-	Permissions   []GrantPermissions  `json:"permissions"`
-	PolicyVersion int                 `json:"policyVersion"`
-	RequestId     *openapi_types.UUID `json:"requestId"`
-	RevokedAt     *time.Time          `json:"revokedAt"`
-	SshAccounts   []string            `json:"sshAccounts"`
+	GranteeName *string `json:"granteeName,omitempty"`
+
+	// GranteeUsername A person's Portal username, the default local account for SSH (the same-name account); "" for a role or when unknown.
+	GranteeUsername *string             `json:"granteeUsername,omitempty"`
+	Id              openapi_types.UUID  `json:"id"`
+	Permissions     []GrantPermissions  `json:"permissions"`
+	PolicyVersion   int                 `json:"policyVersion"`
+	RequestId       *openapi_types.UUID `json:"requestId"`
+	RevokedAt       *time.Time          `json:"revokedAt"`
+	SshAccounts     []string            `json:"sshAccounts"`
 }
 
 // GrantPermissions defines model for Grant.Permissions.
@@ -1810,6 +1816,9 @@ type Machine struct {
 
 	// OwnerUserId Present only when the caller may see the full record.
 	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
+
+	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
+	OwnerUsername *string `json:"ownerUsername,omitempty"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -1894,8 +1903,11 @@ type MachineByName struct {
 	OwnerName *string `json:"ownerName,omitempty"`
 
 	// OwnerUserId Present only when the caller may see the full record.
-	OwnerUserId    *openapi_types.UUID `json:"ownerUserId,omitempty"`
-	PendingCommand *map[string]any     `json:"pendingCommand"`
+	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
+
+	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
+	OwnerUsername  *string         `json:"ownerUsername,omitempty"`
+	PendingCommand *map[string]any `json:"pendingCommand"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -2007,8 +2019,11 @@ type MachineDetail struct {
 	OwnerName *string `json:"ownerName,omitempty"`
 
 	// OwnerUserId Present only when the caller may see the full record.
-	OwnerUserId    *openapi_types.UUID `json:"ownerUserId,omitempty"`
-	PendingCommand *map[string]any     `json:"pendingCommand"`
+	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
+
+	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
+	OwnerUsername  *string         `json:"ownerUsername,omitempty"`
+	PendingCommand *map[string]any `json:"pendingCommand"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -2354,6 +2369,9 @@ type SignerInfo struct {
 	ChainRootKeyId string             `json:"chainRootKeyId"`
 	Name           string             `json:"name"`
 	UserId         openapi_types.UUID `json:"userId"`
+
+	// Username Portal username (the same-name local account); empty when unknown.
+	Username *string `json:"username,omitempty"`
 }
 
 // SigningRequest defines model for SigningRequest.

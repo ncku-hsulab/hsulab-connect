@@ -2116,6 +2116,9 @@ components:
         ownerName:
           type: string
           description: "Full views only. The owner's display name."
+        ownerUsername:
+          type: string
+          description: "Full views only. The owner's Portal username (\"\" when unknown): the default local account for SSH (the same-name account)."
         canSign:
           type: boolean
           description: "Full views only. True when the caller's chain is a pinned signer of the machine's current policy."
@@ -2227,6 +2230,7 @@ components:
       properties:
         userId: {type: string, format: uuid}
         name: {type: string}
+        username: {type: string, description: "Portal username (the same-name local account); empty when unknown."}
         chainRootKeyId: {type: string}
 
     EnrollmentApproval:
@@ -2264,6 +2268,7 @@ components:
         revokedAt: {type: [string, "null"], format: date-time}
         createdAt: {type: string, format: date-time}
         granteeName: {type: string, description: "The grantee's display name (a person) or the role's name."}
+        granteeUsername: {type: string, description: "A person's Portal username, the default local account for SSH (the same-name account); \"\" for a role or when unknown."}
         deviceLabel:
           type: [string, "null"]
           description: "Label of the bound device (for example 「MacBook Air」); null for grants without a device."

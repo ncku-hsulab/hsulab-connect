@@ -18,12 +18,14 @@ import (
 func (s *Server) grantOut(ctx context.Context, q *db.Queries, g db.MachineGrant) map[string]any {
 	out := grantJSON(g)
 	out["granteeName"] = ""
+	out["granteeUsername"] = ""
 	if g.GranteeRoleID.Valid {
 		if role, err := q.GetDirectoryRole(ctx, g.GranteeRoleID.UUID); err == nil {
 			out["granteeName"] = role.Name
 		}
 	} else if g.GranteeUserID.Valid {
 		out["granteeName"] = s.userName(ctx, q, g.GranteeUserID.UUID)
+		out["granteeUsername"] = s.userUsername(ctx, q, g.GranteeUserID.UUID)
 	}
 	out["deviceLabel"] = nil
 	if g.DeviceKeyID.Valid {
@@ -72,6 +74,7 @@ func activeUserCount(a access, now time.Time) int {
 // daemon must re-pin the Portal key (needsPortalKeyRepin).
 func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p principal, a access, m db.Machine, out map[string]any) error {
 	out["ownerName"] = s.userName(ctx, q, m.OwnerUserID)
+	out["ownerUsername"] = s.userUsername(ctx, q, m.OwnerUserID)
 	out["canSign"] = false
 	if doc, ok := decodePolicy(m.PolicyEnvelope); ok {
 		for _, sg := range doc.Signers {
