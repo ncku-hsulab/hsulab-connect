@@ -228,6 +228,26 @@ func rawJSONOrNil(raw []byte) any {
 	return v
 }
 
+// contractSample turns a relay sample into the API's MetricsSample: the relay's internal payload
+// names the time "at", the contract (and the dashboard) "t". Without it every sample failed the
+// dashboard's parser, so 即時 stayed at 「正在連線…」 and 24 小時 stayed empty (2026-12-06).
+func contractSample(sample map[string]any) map[string]any {
+	at, ok := sample["at"]
+	if !ok {
+		return sample
+	}
+	out := make(map[string]any, len(sample))
+	for key, value := range sample {
+		if key != "at" {
+			out[key] = value
+		}
+	}
+	if _, has := out["t"]; !has {
+		out["t"] = at
+	}
+	return out
+}
+
 // getMetrics handles GET /machines/{id}/metrics. Samples live in relay memory only.
 func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request, p principal) {
 	id, err := pathUUID(r)
@@ -258,7 +278,9 @@ func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request, p principal)
 			s.fail(w, &problemError{status: http.StatusServiceUnavailable, code: "metrics_unavailable", title: "Metrics unavailable"})
 			return
 		}
-		samples = append(samples, got...)
+		for _, sample := range got {
+			samples = append(samples, contractSample(sample))
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"range": rng, "samples": samples})
 }
@@ -291,7 +313,7 @@ func (s *Server) streamLive(w http.ResponseWriter, r *http.Request, p principal)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	emit := func(sample map[string]any) {
-		raw, _ := json.Marshal(sample)
+		raw, _ := json.Marshal(contractSample(sample))
 		_, _ = fmt.Fprintf(w, "event: sample\ndata: %s\n\n", raw)
 		flusher.Flush()
 	}
