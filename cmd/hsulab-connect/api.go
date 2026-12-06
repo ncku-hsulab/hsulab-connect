@@ -19,6 +19,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/directory"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/leases"
+	"github.com/ncku-hsulab/hsulab-connect/internal/machinechanges"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/retention"
@@ -189,6 +190,8 @@ func startWorkers(ctx context.Context, cfg apiConfig, st *store.Store, log *slog
 	go directory.NewClient(st, cfg.PortalBridgeURL, cfg.BridgeToken, log, nil).Run(ctx)
 	go notifybridge.NewDispatcher(st, bridge, log, nil).Run(ctx)
 	go machineevents.NewDispatcher(st, bridge, log, nil).Run(ctx)
+	// Open dashboards hear about machine changes through Portal's realtime channel (P8).
+	go machinechanges.NewSender(st, bridge, log, nil).Run(ctx)
 	go leases.NewRenewer(st, bridge, nil, log, nil).Run(ctx)
 }
 
