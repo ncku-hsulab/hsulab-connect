@@ -1466,6 +1466,11 @@ not in this repository.
 - Server side, three changes:
   1. The feed stream of connect-api wakes on each commit made through `store.InTx` (`Store.Changed`), instead of after its 500 ms
      poll. The poll stays as the fallback for writes outside a transaction.
+     Since 2026-12-06 (migration 00022) inserts into `feed_items` and `bridge_outbox` also `NOTIFY connect_wake` at commit
+     (payload `feed` or `outbox:<channel>`, no data). connect-api keeps one pooled connection on `LISTEN` (`store.Listen`), so
+     the feed and the notify / machine-event senders wake on rows from any writer or replica. While it listens, the feed reads
+     every 30 s as a safety net and the senders set timers from the queue (`NextBridgeOutboxDue`) and their own rate gates;
+     while the listener is down they poll as before (500 ms, 2 s, 1 s). The wire behaviour of the feed and P3/P5 is unchanged.
   2. The relay ends the affected data streams itself when a reduction lands, before the daemon's cut: `disable_ssh` (SSH pipes of
      the machine), `remove_service` (FORWARD pipes and HTTP routes of that service), `unpublish_route` (HTTP route pipes of that
      service), `disable_admins` (pipes on the admin pseudo-grant). Reason `reduced`.

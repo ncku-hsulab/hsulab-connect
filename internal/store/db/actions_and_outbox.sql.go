@@ -276,6 +276,19 @@ func (q *Queries) MarkBridgeOutboxRetry(ctx context.Context, arg MarkBridgeOutbo
 	return result.RowsAffected(), nil
 }
 
+const nextBridgeOutboxDue = `-- name: NextBridgeOutboxDue :one
+SELECT min(next_attempt_at)::timestamptz AS next_at FROM bridge_outbox
+WHERE channel = $1 AND done_at IS NULL AND next_attempt_at > now()
+`
+
+// When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
+func (q *Queries) NextBridgeOutboxDue(ctx context.Context, channel string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, nextBridgeOutboxDue, channel)
+	var next_at pgtype.Timestamptz
+	err := row.Scan(&next_at)
+	return next_at, err
+}
+
 const supersedePendingMachineEvents = `-- name: SupersedePendingMachineEvents :execrows
 DELETE FROM bridge_outbox
 WHERE channel = 'machine_event' AND done_at IS NULL

@@ -25,6 +25,8 @@ const (
 	ServicesChangedPerMinute = 1000
 	machinePath              = "/api/v1/connect-bridge/machine-events"
 	credentialRetry          = 10 * time.Minute
+	// sendPace is the time between two sends while more events are due (one per Flush).
+	sendPace = time.Second
 )
 
 // Dispatcher sends due machine events.
@@ -38,6 +40,8 @@ type Dispatcher struct {
 	windowStart   time.Time
 	windowCount   int
 	svcWindow     int
+	// gate is when a due event the last Flush held back (pace, per-machine interval, budget) may go.
+	gate time.Time
 }
 
 // NewDispatcher creates the sender. now may be nil.
@@ -48,25 +52,29 @@ func NewDispatcher(st *store.Store, bridge *notifybridge.Bridge, log *slog.Logge
 	return &Dispatcher{st: st, bridge: bridge, log: log, now: now, lastByMachine: map[string]time.Time{}}
 }
 
-// Run sends events until ctx is done.
+// Run sends events until ctx is done: at once when one is queued, then one per second while more are due, and
+// when a held-back event may go.
 func (d *Dispatcher) Run(ctx context.Context) {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if err := d.Flush(ctx); err != nil && ctx.Err() == nil {
-				d.log.Warn("machine event flush failed", "error", err.Error())
-			}
-		}
+	notifybridge.OutboxLoop{
+		Store: d.st, Log: d.log, Channel: "machine_event", Poll: sendPace, Now: d.now,
+		Flush: d.Flush, Gate: d.Gate,
+	}.Run(ctx)
+}
+
+// Gate is when a due event the last Flush held back may go, or zero.
+func (d *Dispatcher) Gate() time.Time { return d.gate }
+
+// holdUntil keeps the earliest time a held-back event may go.
+func (d *Dispatcher) holdUntil(at time.Time) {
+	if d.gate.IsZero() || at.Before(d.gate) {
+		d.gate = at
 	}
 }
 
 // Flush sends at most one due event per call, respecting the limits.
 func (d *Dispatcher) Flush(ctx context.Context) error {
 	now := d.now()
+	d.gate = time.Time{}
 	if now.Sub(d.windowStart) >= time.Minute {
 		d.windowStart = now
 		d.windowCount = 0
@@ -85,12 +93,16 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 		}
 		key := row.MachineID.UUID.String()
 		if last, ok := d.lastByMachine[key]; ok && now.Sub(last) < PerMachineInterval {
+			d.holdUntil(last.Add(PerMachineInterval))
 			continue
 		}
 		if !d.admit(row) {
+			d.holdUntil(d.windowStart.Add(time.Minute))
 			continue
 		}
 		d.lastByMachine[key] = now
+		// More may be due: the next one goes a second later.
+		d.holdUntil(now.Add(sendPace))
 		return d.send(ctx, row)
 	}
 	return nil

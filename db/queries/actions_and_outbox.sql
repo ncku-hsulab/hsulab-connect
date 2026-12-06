@@ -69,3 +69,8 @@ ON CONFLICT (id) DO NOTHING;
 -- name: DeleteUnsentBridgeOutbox :execrows
 -- Undo: removes a notification that has not been delivered (or claimed) yet.
 DELETE FROM bridge_outbox WHERE id = @id AND done_at IS NULL AND attempts = 0;
+
+-- name: NextBridgeOutboxDue :one
+-- When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
+SELECT min(next_attempt_at)::timestamptz AS next_at FROM bridge_outbox
+WHERE channel = @channel AND done_at IS NULL AND next_attempt_at > now();

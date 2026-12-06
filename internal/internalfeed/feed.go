@@ -31,8 +31,11 @@ const (
 	MaxPresenceBatch = 1000
 	MaxAuditBatch    = 1000
 	feedBatch        = 200
-	feedPoll         = 500 * time.Millisecond
-	feedMaxAge       = 25 * time.Minute
+	// feedPoll is the read interval while the wake listener is down (store.Listening is false).
+	feedPoll = 500 * time.Millisecond
+	// feedFallback is the safety read while notifications arrive: a new row wakes the stream at once.
+	feedFallback = 30 * time.Second
+	feedMaxAge   = 25 * time.Minute
 )
 
 // Handler returns the internal mux.
@@ -92,12 +95,19 @@ func (h *handler) feed(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	deadline := time.Now().Add(feedMaxAge)
-	ticker := time.NewTicker(feedPoll)
-	defer ticker.Stop()
+	timer := time.NewTimer(feedPoll)
+	defer timer.Stop()
 	enc := json.NewEncoder(w)
 	for {
-		// Taken before the read: a commit that lands after the read closes it, so the wait below returns.
-		committed := h.st.Changed()
+		// Taken before the read: a commit or notification that lands after the read closes them, so the wait
+		// below returns. A new feed row notifies every replica (trigger connect_wake_feed); while that listener is
+		// down, this process's own commits and the short poll stand in for it.
+		listening := h.st.Listening()
+		woken := h.st.Wake(store.TopicFeed)
+		var committed <-chan struct{}
+		if !listening {
+			committed = h.st.Changed()
+		}
 		items, err := h.st.Queries().ListFeedItemsAfter(r.Context(), db.ListFeedItemsAfterParams{AfterSeq: after, MaxRows: feedBatch})
 		if err != nil {
 			if r.Context().Err() == nil {
@@ -122,11 +132,17 @@ func (h *handler) feed(w http.ResponseWriter, r *http.Request) {
 		if time.Now().After(deadline) {
 			return
 		}
+		wait := feedPoll
+		if listening {
+			wait = feedFallback
+		}
+		timer.Reset(wait)
 		select {
 		case <-r.Context().Done():
 			return
+		case <-woken:
 		case <-committed:
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

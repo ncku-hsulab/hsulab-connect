@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/url"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -32,10 +33,13 @@ const StatementTimeout = "5000"
 type Store struct {
 	pool *pgxpool.Pool
 
-	// wakeMu guards wake. wake is closed after each committed transaction made through InTx, so
-	// that the feed stream of this process wakes at once instead of waiting for its poll.
-	wakeMu sync.Mutex
-	wake   chan struct{}
+	// wakeMu guards wake and topics. wake is closed after each committed transaction made through InTx, so
+	// that the feed stream of this process wakes at once instead of waiting for its poll. topics are closed by
+	// notifications on WakeChannel (wake.go), which reach every replica.
+	wakeMu    sync.Mutex
+	wake      chan struct{}
+	topics    map[string]chan struct{}
+	listening atomic.Bool
 }
 
 // Changed returns a channel that is closed when the next transaction of this process commits. A

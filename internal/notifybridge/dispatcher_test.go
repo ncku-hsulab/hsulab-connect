@@ -102,11 +102,19 @@ func TestDispatcherBatchesAndRetries(t *testing.T) {
 	if got := fp.batches(); len(got) != 1 || len(got[0]) != notifybridge.MaxBatch {
 		t.Fatalf("first batch %d calls, sizes %v", len(got), len(got))
 	}
+	// A full batch: the sender comes back when the interval allows, without a poll.
+	sentAt := clock
+	if want := sentAt.Add(notifybridge.MinInterval); !d.Gate().Equal(want) {
+		t.Fatalf("gate after a full batch %v, want %v", d.Gate(), want)
+	}
 	// Within 10 s nothing is sent.
 	clock = clock.Add(5 * time.Second)
 	_ = d.Flush(context.Background())
 	if len(fp.batches()) != 1 {
 		t.Fatalf("sent within 10 s")
+	}
+	if want := sentAt.Add(notifybridge.MinInterval); !d.Gate().Equal(want) {
+		t.Fatalf("gate while held back %v, want %v", d.Gate(), want)
 	}
 	clock = clock.Add(6 * time.Second)
 	_ = d.Flush(context.Background())

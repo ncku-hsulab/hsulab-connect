@@ -230,6 +230,8 @@ type Querier interface {
 	MaxFeedSeq(ctx context.Context) (int64, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
 	NextAccessViewVersion(ctx context.Context) (int64, error)
+	// When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
+	NextBridgeOutboxDue(ctx context.Context, channel string) (pgtype.Timestamptz, error)
 	// A re-bind replaces the delegation of a live key (PROTOCOL.md 12.3.2).
 	RebindSessionKey(ctx context.Context, arg RebindSessionKeyParams) (SessionKey, error)
 	// Undo: only inside the window, only for a denial that is not final and not undone yet.

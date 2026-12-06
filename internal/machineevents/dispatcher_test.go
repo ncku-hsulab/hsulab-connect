@@ -89,6 +89,10 @@ func TestMachineEventsCoalescePerMachine(t *testing.T) {
 	clock := time.Now()
 	d := machineevents.NewDispatcher(st, notifybridge.NewBridge(srv.URL, "t"), slog.Default(), func() time.Time { return clock })
 	_ = d.Flush(context.Background())
+	if want := clock.Add(time.Second); !d.Gate().Equal(want) {
+		t.Fatalf("after a send the next goes a second later: gate %v, want %v", d.Gate(), want)
+	}
+	first := clock
 	clock = clock.Add(30 * time.Second)
 	_ = d.Flush(context.Background())
 	mu.Lock()
@@ -96,6 +100,10 @@ func TestMachineEventsCoalescePerMachine(t *testing.T) {
 		t.Fatalf("sent %d within 60 s, want 1", sent)
 	}
 	mu.Unlock()
+	// The held-back event wakes the sender when its machine's interval ends, not at a poll.
+	if want := first.Add(machineevents.PerMachineInterval); !d.Gate().Equal(want) {
+		t.Fatalf("gate %v, want the end of the per-machine interval %v", d.Gate(), want)
+	}
 	clock = clock.Add(31 * time.Second)
 	_ = d.Flush(context.Background())
 	mu.Lock()

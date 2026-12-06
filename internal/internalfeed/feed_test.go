@@ -199,3 +199,41 @@ func TestDaemonHelloStoresVersionAndApplied(t *testing.T) {
 		t.Fatalf("daemon_version %v os %v applied %v", version, os, applied)
 	}
 }
+
+// TestFeedWakesOnAnotherWriter: with the wake listener up, the stream waits 30 s between safety reads, so a row
+// written outside this process's transactions (another replica, a plain query) arrives through NOTIFY.
+func TestFeedWakesOnAnotherWriter(t *testing.T) {
+	st := storetest.Open(t)
+	machine := storetest.SeedMachine(t, st, "gpu1")
+	ctx, cancel := context.WithCancel(context.Background())
+	listened := make(chan struct{})
+	go func() { st.Listen(ctx, slog.Default()); close(listened) }()
+	t.Cleanup(func() { cancel(); <-listened })
+	for deadline := time.Now().Add(5 * time.Second); !st.Listening(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the wake listener did not start")
+		}
+	}
+	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
+	defer srv.Close()
+	reqCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+"/internal/feed?after=0", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	time.Sleep(100 * time.Millisecond) // The stream read nothing and waits.
+	written := time.Now()
+	if _, err := store.AppendFeed(t.Context(), st.Queries(), "revocation", &machine, map[string]any{"kind": "grant", "grantId": uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	if !sc.Scan() {
+		t.Fatalf("no feed line: %v", sc.Err())
+	}
+	if took := time.Since(written); took > 2*time.Second {
+		t.Fatalf("the feed line took %v", took)
+	}
+}

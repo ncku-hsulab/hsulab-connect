@@ -16,6 +16,7 @@ const (
 	MinInterval    = 10 * time.Second
 	MaxBatch       = 200
 	MaxEventsPerHr = 2000
+	// dispatchPeriod is the read interval while the wake listener is down (see OutboxLoop).
 	dispatchPeriod = 2 * time.Second
 	notifyPath     = "/api/v1/connect-bridge/notify"
 	// credentialRetry is how long a rejected bridge credential pauses sending (see Portal P1-P5).
@@ -34,6 +35,8 @@ type Dispatcher struct {
 	hourStart    time.Time
 	hourCount    int
 	batchLimit   int
+	// gate is when the limits next allow a send that the last Flush held back (zero: none held back).
+	gate time.Time
 }
 
 // NewDispatcher creates the sender. now may be nil.
@@ -44,29 +47,27 @@ func NewDispatcher(st *store.Store, bridge *Bridge, log *slog.Logger, now func()
 	return &Dispatcher{st: st, bridge: bridge, log: log, now: now, batchLimit: MaxBatch}
 }
 
-// Run sends batches until ctx is done.
+// Run sends batches until ctx is done: at once when an event is queued, and when a retry or a limit comes due.
 func (d *Dispatcher) Run(ctx context.Context) {
-	t := time.NewTicker(dispatchPeriod)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if err := d.Flush(ctx); err != nil && ctx.Err() == nil {
-				d.log.Warn("notify flush failed", "error", err.Error())
-			}
-		}
-	}
+	OutboxLoop{
+		Store: d.st, Log: d.log, Channel: "notify", Poll: dispatchPeriod, Now: d.now,
+		Flush: d.Flush, Gate: d.Gate,
+	}.Run(ctx)
 }
+
+// Gate is when the limits next allow a send that the last Flush held back, or zero.
+func (d *Dispatcher) Gate() time.Time { return d.gate }
 
 // Flush sends at most one batch if the rate limits allow.
 func (d *Dispatcher) Flush(ctx context.Context) error {
 	now := d.now()
+	d.gate = time.Time{}
 	if now.Before(d.blockedUntil) {
+		d.gate = d.blockedUntil
 		return nil
 	}
 	if !d.lastSent.IsZero() && now.Sub(d.lastSent) < MinInterval {
+		d.gate = d.lastSent.Add(MinInterval)
 		return nil
 	}
 	if now.Sub(d.hourStart) >= time.Hour {
@@ -75,6 +76,7 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	}
 	budget := MaxEventsPerHr - d.hourCount
 	if budget <= 0 {
+		d.gate = d.hourStart.Add(time.Hour)
 		return nil
 	}
 	limit := min(budget, d.batchLimit)
@@ -94,6 +96,10 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 		return err
 	}
 	d.lastSent = now
+	if len(rows) == limit {
+		// A full batch: more may be due, after the interval.
+		d.gate = now.Add(MinInterval)
+	}
 	resp, err := d.bridge.Post(ctx, notifyPath, body)
 	if err != nil {
 		return d.retryAll(ctx, rows, "transport error", 0)

@@ -54,6 +54,11 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		return err
 	}
 	defer st.Close()
+	// One pooled connection stays on LISTEN so the feed and the outbox senders wake on new rows (store.Wake). It is
+	// stopped before the pool closes, which waits for it.
+	listenCtx, stopListening := context.WithCancel(ctx)
+	defer stopListening()
+	go st.Listen(listenCtx, log)
 
 	keys := auth.NewJWKSSource(cfg.PortalOrigin+"/.well-known/connect-token-keys.json", nil, nil)
 	verifier := auth.NewVerifier(auth.VerifierConfig{Issuer: cfg.Issuer, Audience: cfg.Audience}, keys, nil)
