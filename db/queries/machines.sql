@@ -253,3 +253,7 @@ WHERE id = @id AND addresses IS DISTINCT FROM @addresses;
 -- name: ListMachinePolicyVersions :many
 -- Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
 SELECT id, policy_version, owner_user_id FROM machines WHERE policy_version > 0 ORDER BY id;
+
+-- name: SetMachineSshdStatus :execrows
+-- Written on every sshd_status report; the daemon sends one only when the status changes.
+UPDATE machines SET sshd_status = @sshd_status, sshd_status_at = @at WHERE id = @id;

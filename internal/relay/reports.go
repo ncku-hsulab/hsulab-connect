@@ -138,6 +138,29 @@ func (r *Relay) reportLocalAccounts(machineID string, la *controlv1.LocalAccount
 	r.uplink.report(map[string]any{"type": "local_accounts", "machineId": machineID, "accounts": accounts})
 }
 
+// maxSshdAccounts bounds one sshd_status report. The daemon lists only would-be-mapped names, a few per
+// member; a longer list is cut rather than refused so the listening and host-key flags still arrive.
+const maxSshdAccounts = 256
+
+// reportSshdStatus forwards the daemon's sshd status (PROTOCOL.md 12.5). The daemon sends it only when it
+// changes, so every report is forwarded.
+func (r *Relay) reportSshdStatus(machineID string, st *controlv1.SshdStatus) {
+	accounts := make([]map[string]any, 0, len(st.GetAccounts()))
+	for _, a := range st.GetAccounts() {
+		if a == nil || a.GetUsername() == "" {
+			continue
+		}
+		if len(accounts) == maxSshdAccounts {
+			break
+		}
+		accounts = append(accounts, map[string]any{"username": a.GetUsername(), "exists": a.GetExists(), "system": a.GetSystem()})
+	}
+	r.uplink.report(map[string]any{
+		"type": "sshd_status", "machineId": machineID, "at": nowString(),
+		"listening": st.GetListening(), "hostKeys": st.GetHostKeys(), "accounts": accounts,
+	})
+}
+
 // sessionKind maps a data stream kind to the kind of its session report. UDP streams are not reported.
 func sessionKind(k controlv1.StreamHeader_Kind) (string, bool) {
 	switch k {

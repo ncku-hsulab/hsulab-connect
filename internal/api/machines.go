@@ -160,6 +160,13 @@ func (s *Server) getMachine(w http.ResponseWriter, r *http.Request, p principal)
 // machineDetail builds the MachineDetail body. Limited views carry no details.
 func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, error) {
 	out := machineJSON(a)
+	// SSH readiness is shown to anyone who may log in, a limited view included (PROTOCOL.md 12.5).
+	login, logins := sshLoginJSON(a, s.now())
+	out["sshLogin"] = login
+	out["sshd"] = nil
+	if a.full || login != nil {
+		out["sshd"] = sshdJSON(a, logins)
+	}
 	if !a.full {
 		out["addresses"] = []string{}
 		out["services"] = []any{}

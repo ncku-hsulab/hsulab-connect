@@ -170,6 +170,8 @@ type Machine struct {
 	HostKeysEnvelope     []byte
 	DirectoryTrusted     bool
 	DirectoryKid         pgtype.Text
+	SshdStatus           []byte
+	SshdStatusAt         pgtype.Timestamptz
 }
 
 type MachineAccessRequest struct {

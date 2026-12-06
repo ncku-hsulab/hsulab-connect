@@ -13,12 +13,36 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
+// sshLogin is what a caller may log in as on one machine.
+type sshLogin struct {
+	// Accounts are the certificate principals.
+	Accounts []string
+	// GrantID is the grant the accounts come through, or "owner".
+	GrantID string
+	// SameName is true when the account map does not name the caller and Accounts is the same-name default.
+	SameName bool
+}
+
 // principalsFor computes the local accounts a caller may log in as: the accountMap of the signed
 // policy for the caller (user or role), intersected with the grant's sshAccounts when the grant
-// names any. The owner has no grant and uses the accountMap alone.
-func principalsFor(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time) (accounts []string, grantID string) {
-	grantID = "owner"
+// names any. The owner has no grant and uses the accountMap alone. When the accountMap names the
+// caller nowhere, the same-name default stands in for it (policy.DefaultSSHAccount, PROTOCOL.md 12.5);
+// an explicit entry replaces the default. The default is not a widening: a grant that names accounts
+// still narrows it, and the machine refuses system accounts in its principals index.
+func principalsFor(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time) sshLogin {
+	return loginFor(p, doc, grants, owner, now, true)
+}
+
+// mappedPrincipals is principalsFor without the same-name default. Shared-server account creation uses
+// it: the default only lets a person into an account that already exists, never creates one.
+func mappedPrincipals(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time) sshLogin {
+	return loginFor(p, doc, grants, owner, now, false)
+}
+
+func loginFor(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time, sameName bool) sshLogin {
+	out := sshLogin{GrantID: "owner"}
 	var allowed []string
+	named := false
 	for _, entry := range doc.SSH.AccountMap {
 		match := (entry.Grantee.Type == "user" && entry.Grantee.ID == p.UserID.String())
 		for _, r := range p.RoleIDs {
@@ -27,30 +51,42 @@ func principalsFor(p principal, doc policy.MachinePolicy, grants []db.MachineGra
 			}
 		}
 		if match {
+			named = true
 			allowed = append(allowed, entry.Accounts...)
 		}
 	}
+	if !named && sameName {
+		if account, ok := policy.DefaultSSHAccount(p.Username); ok {
+			allowed = []string{account}
+			out.SameName = true
+		}
+	}
 	if owner {
-		return dedupe(allowed), grantID
+		out.Accounts = dedupe(allowed)
+		return out
 	}
 	var granted []string
 	for _, g := range grants {
 		if !granteeMatches(p, g) || !grantActive(g, now) || !slices.Contains(g.Permissions, permSSH) {
 			continue
 		}
-		grantID = g.ID.String()
+		out.GrantID = g.ID.String()
 		granted = append(granted, g.SshAccounts...)
 	}
 	if len(granted) == 0 {
-		return dedupe(allowed), grantID
+		out.Accounts = dedupe(allowed)
+		return out
 	}
-	var out []string
 	for _, a := range allowed {
 		if slices.Contains(granted, a) {
-			out = append(out, a)
+			out.Accounts = append(out.Accounts, a)
 		}
 	}
-	return dedupe(out), grantID
+	out.Accounts = dedupe(out.Accounts)
+	if len(out.Accounts) == 0 {
+		out.SameName = false
+	}
+	return out
 }
 
 func dedupe(in []string) []string {
@@ -116,7 +152,8 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		s.fail(w, conflict("portal_cert_not_offered", "Portal-certificate login is not offered on this machine"))
 		return
 	}
-	accounts, grantID := principalsFor(p, doc, grants, a.owner, s.now())
+	login := principalsFor(p, doc, grants, a.owner, s.now())
+	accounts, grantID := login.Accounts, login.GrantID
 	if len(accounts) == 0 {
 		s.fail(w, unprocessable("no_principals", "no local account is allowed for this caller"))
 		return

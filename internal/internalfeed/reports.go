@@ -150,6 +150,8 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 		return nil
 	case "local_accounts":
 		return h.storeLocalAccounts(ctx, q, machineID, it)
+	case "sshd_status":
+		return h.storeSshdStatus(ctx, q, machineID, it)
 	case "session":
 		return h.storeSession(ctx, q, machineID, it)
 	case "daemon_hello":

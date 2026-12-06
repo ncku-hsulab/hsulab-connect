@@ -26,6 +26,53 @@ func TestSSHCertificates(t *testing.T) {
 	f := newFixtureWith(t, authority)
 	gpu := f.enrollMachine("owner", "gpu1", "PERSONAL")
 
+	pub, _, err := ed25519Key(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// With no account map entry the owner logs in as the same-name account (PROTOCOL.md 12.5).
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) {
+		p.SSH.Enabled = true
+		p.SSH.PortalCert = true
+	}), http.StatusCreated, "enable portal cert, no map")
+	r := f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{"machineId": gpu.String(), "publicKey": pub})
+	f.expect(r, http.StatusOK, "same-name certificate")
+	var same struct {
+		Principals []string `json:"principals"`
+	}
+	mustJSON(t, r.body, &same)
+	if len(same.Principals) != 1 || same.Principals[0] != "owner" {
+		t.Fatalf("same-name principals %v", same.Principals)
+	}
+	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE machines SET sshd_status = '{"listening":false,"hostKeys":true,"accounts":[{"username":"owner","exists":false,"system":false}]}', sshd_status_at = now() WHERE id = $1`, gpu); err != nil {
+		t.Fatal(err)
+	}
+	r = f.call("GET", "/api/v1/machines/"+gpu.String(), "owner", nil)
+	f.expect(r, http.StatusOK, "detail")
+	var detail struct {
+		SSHLogin struct {
+			Accounts        []string `json:"accounts"`
+			SameNameDefault bool     `json:"sameNameDefault"`
+		} `json:"sshLogin"`
+		Sshd struct {
+			Listening bool `json:"listening"`
+			HostKeys  bool `json:"hostKeys"`
+			Accounts  []struct {
+				Username string `json:"username"`
+				Exists   bool   `json:"exists"`
+			} `json:"accounts"`
+			ReportedAt *string `json:"reportedAt"`
+		} `json:"sshd"`
+	}
+	mustJSON(t, r.body, &detail)
+	if len(detail.SSHLogin.Accounts) != 1 || detail.SSHLogin.Accounts[0] != "owner" || !detail.SSHLogin.SameNameDefault {
+		t.Fatalf("sshLogin %+v", detail.SSHLogin)
+	}
+	if detail.Sshd.Listening || !detail.Sshd.HostKeys || len(detail.Sshd.Accounts) != 1 || detail.Sshd.Accounts[0].Exists || detail.Sshd.ReportedAt == nil {
+		t.Fatalf("sshd %+v", detail.Sshd)
+	}
+
 	// Enable Portal-certificate SSH for the owner with account "alice".
 	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) {
 		p.SSH.Enabled = true
@@ -36,11 +83,7 @@ func TestSSHCertificates(t *testing.T) {
 		}}
 	}), http.StatusCreated, "enable portal cert")
 
-	pub, _, err := ed25519Key(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
+	r = f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
 		"machineId": gpu.String(), "publicKey": pub,
 	})
 	f.expect(r, http.StatusOK, "owner certificate")
