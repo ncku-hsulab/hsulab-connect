@@ -758,7 +758,9 @@ paths:
       summary: "SSH host keys reported by hsulabd, verified against the machine key."
       description: |
         The server stores the host keys only after they verify against the machine key. The response is
-        the stored, verified document. Returns 404 until the machine has reported its host keys.
+        the stored, verified document. Until the machine has reported its host keys, a caller who can see
+        the machine gets 404 with code `host_keys_not_reported` (sshd is likely not running there); an
+        unknown or hidden machine is 404 `not_found`.
       security:
         - bearerAuth: []
       parameters:

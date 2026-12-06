@@ -2157,3 +2157,11 @@ ones included, so `POST /device-keys/reset` with a Passkey that had been in the 
 - Remaining unique violations on chain inserts answer 409 `device_key_duplicate`, never 500.
 
 Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedBefore`, `TestResetWithTheSameCLIKey`.
+
+### 12.5 SSH first run (2026-12-06, branch `ssh-first-run`, not released)
+
+- **`GET /machines/{id}/ssh-host-keys` before the machine reported keys** answers 404 with code
+  `host_keys_not_reported` (it was the generic `not_found`). An unknown or hidden machine stays `not_found`.
+  `hsulab ssh` uses the code to say what to turn on (sshd, macOS Remote Login) instead of a raw 404.
+- hsulabd re-reads its host keys every minute and reports them when the set changes, so a machine whose
+  sshd is turned on after the daemon started publishes them without a restart (CLI change).

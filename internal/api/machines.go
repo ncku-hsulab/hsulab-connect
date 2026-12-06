@@ -585,6 +585,16 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, result)
 }
 
+// hostKeysNotReported is the 404 of a machine the caller can see that has not reported host keys yet:
+// sshd is not running there (macOS Remote Login off, no openssh-server), or its hsulabd has not sent
+// them. Clients tell it from an unknown machine by the code and say what to turn on.
+func hostKeysNotReported() error {
+	return &problemError{
+		status: http.StatusNotFound, code: "host_keys_not_reported", title: "No host keys yet",
+		detail: "The machine has not reported SSH host keys. Its sshd may not be running.",
+	}
+}
+
 // hostKeys handles GET /machines/{id}/ssh-host-keys. The keys come from the machine's signed
 // host-keys report, verified when stored (internalfeed reports).
 func (s *Server) hostKeys(w http.ResponseWriter, r *http.Request, p principal) {
@@ -602,18 +612,14 @@ func (s *Server) hostKeys(w http.ResponseWriter, r *http.Request, p principal) {
 		s.fail(w, internalErr(err))
 		return
 	}
-	if len(m.HostKeys) == 0 {
-		s.fail(w, notFound())
+	if len(m.HostKeys) == 0 || len(m.HostKeysEnvelope) == 0 {
+		s.fail(w, hostKeysNotReported())
 		return
 	}
 	// The verified payload, with the machine-signed envelope as stored. Clients verify the envelope only.
 	var out map[string]json.RawMessage
 	if err := json.Unmarshal(m.HostKeys, &out); err != nil {
 		s.fail(w, internalErr(err))
-		return
-	}
-	if len(m.HostKeysEnvelope) == 0 {
-		s.fail(w, notFound())
 		return
 	}
 	out["envelope"] = json.RawMessage(m.HostKeysEnvelope)
