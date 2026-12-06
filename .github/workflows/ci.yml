@@ -17,6 +17,24 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # A disposable PostgreSQL 17 (the production major) so the database tests run instead of skipping.
+    # The password is a CI-only value for this throwaway container, not a secret.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: connect
+          POSTGRES_PASSWORD: connect-ci-only
+          POSTGRES_DB: connect_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U connect -d connect_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CONNECT_TEST_DATABASE_URL: postgres://connect:connect-ci-only@localhost:5432/connect_test?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
