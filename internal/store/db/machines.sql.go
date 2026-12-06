@@ -1507,8 +1507,11 @@ func (q *Queries) UpsertMachineSession(ctx context.Context, arg UpsertMachineSes
 const upsertRelayHeartbeat = `-- name: UpsertRelayHeartbeat :exec
 INSERT INTO relay_heartbeat (id, seen_at) VALUES (1, now())
 ON CONFLICT (id) DO UPDATE SET seen_at = EXCLUDED.seen_at
+WHERE relay_heartbeat.seen_at < EXCLUDED.seen_at - interval '25 seconds'
 `
 
+// The relay posts every 10 s; relayHealthy allows 60 s. Writing at most every 25 s keeps it well inside that window
+// and saves two of every three writes.
 func (q *Queries) UpsertRelayHeartbeat(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, upsertRelayHeartbeat)
 	return err

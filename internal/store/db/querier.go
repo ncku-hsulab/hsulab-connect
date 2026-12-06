@@ -301,6 +301,8 @@ type Querier interface {
 	UpsertPolicyGrant(ctx context.Context, arg UpsertPolicyGrantParams) error
 	// Zero rows means the stored pin is newer than this one (a rollback), so nothing changes.
 	UpsertPortalKeyPin(ctx context.Context, arg UpsertPortalKeyPinParams) (int64, error)
+	// The relay posts every 10 s; relayHealthy allows 60 s. Writing at most every 25 s keeps it well inside that window
+	// and saves two of every three writes.
 	UpsertRelayHeartbeat(ctx context.Context) error
 	UpsertRevokedSession(ctx context.Context, arg UpsertRevokedSessionParams) error
 	UpsertServiceMount(ctx context.Context, arg UpsertServiceMountParams) error
