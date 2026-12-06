@@ -269,6 +269,7 @@ Connect never calls any other Portal endpoint.
 | P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), `connect.session_signed`, `connect.signing_request`, `connect.automation_signed` (12.4), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
 | P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; coalesced to ≤ 1 per machine per 60 s; Portal total 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
+| P8 | `POST /api/v1/connect-bridge/machine-changes` | `notify:write`; ≤ 200 changes/request; Portal 120 requests/min | Hints for open dashboards: which machines changed and who may see them. ≤ 1 request/s, a burst merged per machine. Shapes in 6.2. |
 
 ### 6.1 P5 event shapes (decided 2026-11-30)
 
@@ -318,6 +319,32 @@ retried with backoff, 429 honours `Retry-After`). Pending full-state events of t
 replaced by the newest one, so the queue holds at most one copy per type per machine.
 | P6 | token endpoint with `resource=https://connect.hsulab.net` | Portal session cookie + CSRF (dashboard) or refresh token (CLI) | Dashboard reuses a token until 60 s before expiry. |
 | P7 | `GET /.well-known/connect-token-keys.json` | public, cacheable 1 h; refetch on unknown `kid`, at most once a minute | Verifies P6 tokens. |
+
+### 6.2 P8 machine changes (decided 2026-12-06, user request: Connect state over Portal's realtime channel)
+
+Open dashboards update when a machine changes instead of polling. Connect tells Portal *which* machine changed and
+*who may see it*; Portal publishes a realtime event (`connect`, data `{machineId, kinds}`) to those people and to
+administrators, and each page refetches through the Connect API, which checks access again. No machine data crosses
+the bridge or reaches the browser on this path.
+
+- **Capture.** Triggers (migration `00023_machine_changes.sql`) note a change in `machine_changes`, one UNLOGGED row
+  per machine, kinds merged: `state` (online, transport, daemon version and OS, inventory, addresses, pending
+  command, auto update, name, kind, disabled, directory trust, host keys), `policy` (accepted or applied version),
+  `services`, `access` (grants, reductions, owner), `requests` (access requests; deletes by retention are not
+  noted), `accounts` (local accounts and account confirmations), `removed`. Writes that change none of these note
+  nothing. A grantee whose grant changed or ended, the requester of a request and the owner of a removed machine are
+  noted with the change; retention deleting an already ended grant is not a change.
+- **Audience.** At send time: the owner and the users and roles of active grants with `VIEW` (the rule of
+  `GET /machines?scope=mine`). The people noted besides them get a second change with only `access`, `requests` and
+  `removed`. Portal adds administrators (they read every machine with `scope=all`). Lab machines are not broadcast to
+  every member: their limited view (name, kind) has nothing a change would update.
+- **Body.** `{"changes":[{"machineId","kinds":[…],"userIds":[…],"roleIds":[…]}]}`, at most 200 changes, 1,000 user
+  IDs and 100 role IDs per change (more are cut and logged), kinds from the list above.
+- **Delivery.** The sender wakes on `connect_wake` (`machine_change`), waits 300 ms for the rest of a burst, and
+  sends every pending machine in one request, at most one request a second. A row is deleted only if it did not
+  merge a newer change during the send. 200: done. 400: a bug here, logged and dropped. 404/501 (Portal without
+  P8): dropped, paused 10 minutes. 401/403: kept, paused 10 minutes. 429: `Retry-After`. Else backoff 1 s → 60 s.
+  Rows are hints: a crash or a drop costs a refetch on the page's next focus or stream reconnect.
 
 **Failure behaviour.** If Portal is unreachable, Connect keeps its last verified snapshot. Access
 that increases continues only within the JWT lifetime. P3 and P4 queue with backoff. TEMPORARY
@@ -403,6 +430,8 @@ A feed item that is not a signed document is still checked by the target machine
   relay sends the revocations after `Hello.revocations_seen`, the current `Policy`, and any
   `RouteAttach`. The client sends `Inventory` (on change), `HostKeys` (on change), `RouteState`
   (on change) and `Metrics` (60 s, or 2 s when `MetricsMode` says so).
+  `GpuUsage.utilization_percent` is `optional` (2026-12-06): a GPU that cannot report it (a vGPU
+  answering `[N/A]`) still sends its memory used, and the metrics JSON leaves `utilizationPercent` out.
 - `Ping`/`Pong` every 30 s (`AppPingInterval`). A missed pong closes the session.
 - Reconnect backoff: 1 s doubling to 32 s with jitter, reset after 5 min stable.
 
@@ -427,6 +456,14 @@ A feed item that is not a signed document is still checked by the target machine
 - `Command{id, kind: RESTART|UPDATE|REMOVE, version}`. Result: `CommandResult{id, ok, error_code}`.
   `UPDATE` installs only a release whose cosign identity verifies, as `hsulab update` does.
 - `Inventory` carries a hash. The relay writes the document to Postgres only when the hash changes.
+- `Inventory` (protocol v0.4.0 fields, decided 2026-12-06, user request for the 硬體 page) also carries
+  the CPU vendor, physical cores, base and maximum frequency, memory type and speed, system maker and
+  model, each GPU's vendor and driver version, physical drives (model, size, nvme/ssd/hdd) and network
+  interfaces (name, ethernet/wifi/other, link speed). Hardware facts only: never serial numbers, UUIDs,
+  asset tags or MAC addresses. hsulabd reads them at start and re-checks hourly, never per sample; a
+  fact it cannot read is empty or zero, which the relay drops and the API leaves out (`Inventory`
+  schema: `cpu`, `memory`, `system`, `gpus`, `drives`, `interfaces`, `disks`). `cpu_cores` stays the
+  logical count (`cpu.threads` in the API). Older daemons send only the first six fields.
 
 ### 8.7 Data streams
 

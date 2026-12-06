@@ -53,6 +53,8 @@ type Querier interface {
 	DeleteMachineSessionsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRevokedSessionsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRouteStateForMachine(ctx context.Context, machineID uuid.UUID) error
+	// Removes a change once Portal took it, unless it merged a newer change meanwhile (rev moved).
+	DeleteSentMachineChange(ctx context.Context, arg DeleteSentMachineChangeParams) (int64, error)
 	DeleteSessionKeysExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Expiry job: drops tombstones whose removal reported a result, expired, or whose window ended.
 	DeleteSettledTombstones(ctx context.Context) (int64, error)
@@ -185,6 +187,11 @@ type Querier interface {
 	ListJoinTokensForIssuer(ctx context.Context, issuedByUserID uuid.UUID) ([]JoinToken, error)
 	// TEMPORARY routes only: persistent machine routes are never renewed.
 	ListLeasedRouteIDs(ctx context.Context, maxRows int32) ([]uuid.UUID, error)
+	// Who may see each machine now: its owner, and the people and roles of active grants with VIEW (the rule of
+	// ListMachinesVisibleToUser). Administrators are added by Portal. Removed machines have no row.
+	ListMachineAudiences(ctx context.Context, machineIds []uuid.UUID) ([]ListMachineAudiencesRow, error)
+	// The pending machine changes (P8), oldest first. Each row is one machine with its merged kinds.
+	ListMachineChanges(ctx context.Context, maxRows int32) ([]MachineChange, error)
 	// Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
 	ListMachinePolicyVersions(ctx context.Context) ([]ListMachinePolicyVersionsRow, error)
 	ListMachineRoutes(ctx context.Context, machineID uuid.UUID) ([]DirectoryMachineRoute, error)

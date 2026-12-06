@@ -9,7 +9,7 @@ import (
 )
 
 // WakeChannel is the NOTIFY channel the wake triggers of db/migrations use. The payload is a topic: TopicFeed,
-// or TopicOutbox followed by the outbox channel. It carries no data; readers query as before.
+// TopicMachineChange, or TopicOutbox followed by the outbox channel. It carries no data; readers query as before.
 const WakeChannel = "connect_wake"
 
 // Wake topics.
@@ -18,6 +18,8 @@ const (
 	TopicFeed = "feed"
 	// TopicOutbox prefixes the bridge_outbox channel that got rows: "outbox:notify", "outbox:machine_event".
 	TopicOutbox = "outbox:"
+	// TopicMachineChange is notified when machine_changes gets a change (P8, internal/machinechanges).
+	TopicMachineChange = "machine_change"
 )
 
 // Listener reconnect timing.

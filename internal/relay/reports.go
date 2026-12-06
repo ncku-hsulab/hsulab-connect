@@ -21,24 +21,62 @@ func (r *Relay) pinnedMachineKey(machineID string) (policy.PinnedKey, string, er
 	return policy.PinnedKey{ID: transport.KeyID(pub), Type: policy.KeyTypeEd25519, Public: pub}, owner, nil
 }
 
-// handleInventory forwards inventory when its hash changed. connect-api writes only changes.
+// handleInventory forwards inventory when its hash changed. connect-api writes only changes. Facts the
+// machine could not read (empty, zero) are left out; the API reads absent fields as unknown.
 func (r *Relay) handleInventory(c *carrier, inv *controlv1.Inventory) {
 	if !r.hub.setInventoryHash(c.machineID, inv.GetHash()) {
 		return
 	}
 	gpus := make([]map[string]any, 0, len(inv.GetGpus()))
 	for _, g := range inv.GetGpus() {
-		gpus = append(gpus, map[string]any{"name": g.GetName(), "memoryTotalBytes": g.GetMemoryTotalBytes()})
+		gpus = append(gpus, present(map[string]any{
+			"name": g.GetName(), "memoryTotalBytes": g.GetMemoryTotalBytes(),
+			"vendor": g.GetVendor(), "driverVersion": g.GetDriverVersion(),
+		}))
 	}
 	disks := make([]map[string]any, 0, len(inv.GetDisks()))
 	for _, d := range inv.GetDisks() {
 		disks = append(disks, map[string]any{"mount": d.GetMount(), "totalBytes": d.GetTotalBytes()})
 	}
-	r.uplink.report(map[string]any{
-		"type": "inventory", "machineId": c.machineID, "at": nowString(), "hash": inv.GetHash(),
+	drives := make([]map[string]any, 0, len(inv.GetDrives()))
+	for _, d := range inv.GetDrives() {
+		drives = append(drives, present(map[string]any{"model": d.GetModel(), "sizeBytes": d.GetSizeBytes(), "kind": d.GetKind()}))
+	}
+	interfaces := make([]map[string]any, 0, len(inv.GetInterfaces()))
+	for _, i := range inv.GetInterfaces() {
+		interfaces = append(interfaces, present(map[string]any{"name": i.GetName(), "kind": i.GetKind(), "speedMbps": i.GetSpeedMbps()}))
+	}
+	report := present(map[string]any{
 		"cpuModel": inv.GetCpuModel(), "cpuCores": inv.GetCpuCores(), "memoryTotalBytes": inv.GetMemoryTotalBytes(),
-		"gpus": gpus, "disks": disks,
+		"cpuVendor": inv.GetCpuVendor(), "cpuPhysicalCores": inv.GetCpuPhysicalCores(),
+		"cpuBaseHz": inv.GetCpuBaseHz(), "cpuMaxHz": inv.GetCpuMaxHz(),
+		"memoryType": inv.GetMemoryType(), "memorySpeedMTs": inv.GetMemorySpeedMts(),
+		"systemVendor": inv.GetSystemVendor(), "systemModel": inv.GetSystemModel(),
 	})
+	report["type"], report["machineId"], report["at"], report["hash"] = "inventory", c.machineID, nowString(), inv.GetHash()
+	report["gpus"], report["disks"], report["drives"], report["interfaces"] = gpus, disks, drives, interfaces
+	r.uplink.report(report)
+}
+
+// present drops the empty strings and zero numbers of a fact map.
+func present(m map[string]any) map[string]any {
+	for k, v := range m {
+		switch v := v.(type) {
+		case string:
+			if v == "" {
+				delete(m, k)
+			}
+		case uint32:
+			if v == 0 {
+				delete(m, k)
+			}
+		case uint64:
+			if v == 0 {
+				delete(m, k)
+			}
+		}
+	}
+	return m
 }
 
 // handleHostKeys verifies the signed host keys against the machine key and forwards them. A
