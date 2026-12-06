@@ -432,6 +432,16 @@ A feed item that is not a signed document is still checked by the target machine
   (on change) and `Metrics` (60 s, or 2 s when `MetricsMode` says so).
   `GpuUsage.utilization_percent` is `optional` (2026-12-06): a GPU that cannot report it (a vGPU
   answering `[N/A]`) still sends its memory used, and the metrics JSON leaves `utilizationPercent` out.
+- `Metrics` (protocol v0.4.1, approved 2026-12-06, additive) also carries the load average
+  (`load1/5/15`), swap used and total, the reclaimable file cache (`memory_cache_bytes`: Linux
+  buff/cache, macOS file-backed pages), per-interface throughput (`interfaces`: busiest first, at
+  most 8, no loopback, container veths or idle interfaces; bridges and tunnels are listed, so the
+  entries may add up to more than the totals) and per GPU the temperature, power draw, power limit
+  and SM clock. Every new scalar is proto3 `optional`; an unknown value (a vGPU's `[N/A]`, Windows
+  load, an older daemon) stays unset, and the relay JSON and the API leave its key out, never 0.
+  NVIDIA values come from the same single `nvidia-smi` query (the `-lms` stream while watched), so
+  they add no process. The relay keeps them in the 24 h ring like the other fields and drops a
+  non-finite or negative reading, an unnamed interface and interfaces past 8.
 - `Ping`/`Pong` every 30 s (`AppPingInterval`). A missed pong closes the session.
 - Reconnect backoff: 1 s doubling to 32 s with jitter, reset after 5 min stable.
 

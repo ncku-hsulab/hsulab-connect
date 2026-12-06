@@ -2228,15 +2228,44 @@ type MetricsSample struct {
 		UsedBytes  *int    `json:"usedBytes,omitempty"`
 	} `json:"disks,omitempty"`
 	Gpus *[]struct {
-		MemoryUsedBytes *int `json:"memoryUsedBytes,omitempty"`
+		MemoryUsedBytes *int     `json:"memoryUsedBytes,omitempty"`
+		PowerLimitWatts *float32 `json:"powerLimitWatts,omitempty"`
+		PowerWatts      *float32 `json:"powerWatts,omitempty"`
+
+		// SmClockMhz Current streaming-multiprocessor (shader) clock.
+		SmClockMhz *int `json:"smClockMhz,omitempty"`
+
+		// TemperatureCelsius Absent when the GPU does not report it (a vGPU's [N/A]); likewise power and clock.
+		TemperatureCelsius *float32 `json:"temperatureCelsius,omitempty"`
 
 		// UtilizationPercent Absent when the GPU does not report utilization.
 		UtilizationPercent *float32 `json:"utilizationPercent,omitempty"`
 	} `json:"gpus,omitempty"`
-	MemoryUsedBytes      int       `json:"memoryUsedBytes"`
-	NetworkRxBytesPerSec *float32  `json:"networkRxBytesPerSec,omitempty"`
-	NetworkTxBytesPerSec *float32  `json:"networkTxBytesPerSec,omitempty"`
-	T                    time.Time `json:"t"`
+
+	// Interfaces Throughput per interface since the previous sample, busiest first. Loopback, container veths
+	// and idle interfaces are left out. Virtual interfaces (bridges, VPN tunnels) are listed, so
+	// the entries can add up to more than networkRx/TxBytesPerSec.
+	Interfaces *[]struct {
+		Name          string  `json:"name"`
+		RxBytesPerSec float32 `json:"rxBytesPerSec"`
+		TxBytesPerSec float32 `json:"txBytesPerSec"`
+	} `json:"interfaces,omitempty"`
+
+	// Load1 1-minute load average. Absent when unknown (Windows, older daemons); likewise every field below.
+	Load1  *float32 `json:"load1,omitempty"`
+	Load15 *float32 `json:"load15,omitempty"`
+	Load5  *float32 `json:"load5,omitempty"`
+
+	// MemoryCacheBytes Reclaimable file cache (Linux buff/cache, macOS file-backed pages), not part of memoryUsedBytes.
+	MemoryCacheBytes     *int     `json:"memoryCacheBytes,omitempty"`
+	MemoryUsedBytes      int      `json:"memoryUsedBytes"`
+	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec,omitempty"`
+	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec,omitempty"`
+
+	// SwapTotalBytes 0 when the machine has no swap.
+	SwapTotalBytes *int      `json:"swapTotalBytes,omitempty"`
+	SwapUsedBytes  *int      `json:"swapUsedBytes,omitempty"`
+	T              time.Time `json:"t"`
 }
 
 // P256Signature A browser session key's signature (PROTOCOL.md 12.3.3): ECDSA P-256, SHA-256, r||s.

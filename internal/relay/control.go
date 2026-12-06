@@ -3,7 +3,9 @@ package relay
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -333,17 +335,53 @@ func sampleFromProto(m *controlv1.Metrics) sample {
 		NetworkRxBytesPerSec: m.GetNetworkRxBytesPerSec(), NetworkTxBytesPerSec: m.GetNetworkTxBytesPerSec(),
 	}
 	for _, g := range m.GetGpus() {
-		u := gpuUsage{MemoryUsedBytes: g.GetMemoryUsedBytes()}
-		if g.UtilizationPercent != nil {
-			pct := g.GetUtilizationPercent()
-			u.UtilizationPercent = &pct
+		u := gpuUsage{
+			MemoryUsedBytes:    g.GetMemoryUsedBytes(),
+			UtilizationPercent: finite(g.UtilizationPercent),
+			TemperatureCelsius: finite(g.TemperatureCelsius),
+			PowerWatts:         finite(g.PowerWatts),
+			PowerLimitWatts:    finite(g.PowerLimitWatts),
+			SMClockMHz:         copyOf(g.SmClockMhz),
 		}
 		s.GPUs = append(s.GPUs, u)
 	}
 	for _, d := range m.GetDisks() {
 		s.Disks = append(s.Disks, diskUsage{Mount: d.GetMount(), UsedBytes: d.GetUsedBytes()})
 	}
+	s.Load1, s.Load5, s.Load15 = finite(m.Load1), finite(m.Load5), finite(m.Load15)
+	s.SwapUsedBytes, s.SwapTotalBytes = copyOf(m.SwapUsedBytes), copyOf(m.SwapTotalBytes)
+	s.MemoryCacheBytes = copyOf(m.MemoryCacheBytes)
+	for _, i := range m.GetInterfaces() {
+		if len(s.Interfaces) == maxSampleInterfaces {
+			break
+		}
+		rx, tx := finite(&i.RxBytesPerSec), finite(&i.TxBytesPerSec)
+		name := i.GetName()
+		if name == "" || len(name) > maxInterfaceName || !utf8.ValidString(name) || rx == nil || tx == nil {
+			continue
+		}
+		s.Interfaces = append(s.Interfaces, interfaceUsage{Name: name, RxBytesPerSec: *rx, TxBytesPerSec: *tx})
+	}
 	return s
+}
+
+// finite copies a reported reading, dropping one that is not a finite, non-negative number: the
+// stored sample must always encode as JSON (NaN does not), and no reading here is negative.
+func finite(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+// copyOf copies an optional integer so the sample does not keep the protobuf message alive.
+func copyOf[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 func boolLabel(b bool) string {

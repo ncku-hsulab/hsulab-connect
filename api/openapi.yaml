@@ -2433,6 +2433,29 @@ components:
         memoryUsedBytes: {type: integer, minimum: 0}
         networkRxBytesPerSec: {type: number, minimum: 0}
         networkTxBytesPerSec: {type: number, minimum: 0}
+        load1: {type: number, minimum: 0, description: "1-minute load average. Absent when unknown (Windows, older daemons); likewise every field below."}
+        load5: {type: number, minimum: 0}
+        load15: {type: number, minimum: 0}
+        swapUsedBytes: {type: integer, minimum: 0}
+        swapTotalBytes: {type: integer, minimum: 0, description: 0 when the machine has no swap.}
+        memoryCacheBytes:
+          type: integer
+          minimum: 0
+          description: Reclaimable file cache (Linux buff/cache, macOS file-backed pages), not part of memoryUsedBytes.
+        interfaces:
+          type: array
+          maxItems: 8
+          description: |
+            Throughput per interface since the previous sample, busiest first. Loopback, container veths
+            and idle interfaces are left out. Virtual interfaces (bridges, VPN tunnels) are listed, so
+            the entries can add up to more than networkRx/TxBytesPerSec.
+          items:
+            type: object
+            required: [name, rxBytesPerSec, txBytesPerSec]
+            properties:
+              name: {type: string, maxLength: 64}
+              rxBytesPerSec: {type: number, minimum: 0}
+              txBytesPerSec: {type: number, minimum: 0}
         gpus:
           type: array
           items:
@@ -2440,6 +2463,10 @@ components:
             properties:
               utilizationPercent: {type: number, minimum: 0, maximum: 100, description: Absent when the GPU does not report utilization.}
               memoryUsedBytes: {type: integer, minimum: 0}
+              temperatureCelsius: {type: number, minimum: 0, description: "Absent when the GPU does not report it (a vGPU's [N/A]); likewise power and clock."}
+              powerWatts: {type: number, minimum: 0}
+              powerLimitWatts: {type: number, minimum: 0}
+              smClockMhz: {type: integer, minimum: 0, description: Current streaming-multiprocessor (shader) clock.}
         disks:
           type: array
           items:

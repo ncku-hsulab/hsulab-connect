@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -314,5 +317,64 @@ func TestSampleLeavesUnknownGPUUtilizationOut(t *testing.T) {
 	want := `[{"utilizationPercent":37,"memoryUsedBytes":1073741824},{"memoryUsedBytes":2147483648}]`
 	if string(raw) != want {
 		t.Fatalf("gpus JSON = %s, want %s", raw, want)
+	}
+}
+
+// TestSampleCarriesV041Extras checks load, swap, cache, per-interface rates and GPU temperature,
+// power and clock from the metrics message to the JSON payload (protocol v0.4.1); a value the
+// daemon left unset (a vGPU's "[N/A]", an older daemon) is absent, never 0; a non-finite or
+// negative reading, an unnamed interface and interfaces past the limit are dropped.
+func TestSampleCarriesV041Extras(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	u := func(v uint64) *uint64 { return &v }
+	clock := uint32(1785)
+	ifaces := []*controlv1.InterfaceUsage{
+		{Name: "eth0", RxBytesPerSec: 1000, TxBytesPerSec: 20},
+		{Name: "", RxBytesPerSec: 1},
+		{Name: "bad0", RxBytesPerSec: math.NaN()},
+	}
+	for i := range 10 {
+		ifaces = append(ifaces, &controlv1.InterfaceUsage{Name: fmt.Sprintf("tun%d", i), RxBytesPerSec: 1})
+	}
+	s := sampleFromProto(&controlv1.Metrics{
+		Load1: f(1.5), Load5: f(0), Load15: f(math.Inf(1)),
+		SwapUsedBytes: u(0), SwapTotalBytes: u(0), MemoryCacheBytes: u(3 << 30),
+		Interfaces: ifaces,
+		Gpus: []*controlv1.GpuUsage{
+			{MemoryUsedBytes: 1, TemperatureCelsius: f(61), PowerWatts: f(250.5), PowerLimitWatts: f(450), SmClockMhz: &clock},
+			{MemoryUsedBytes: 2, SmClockMhz: &clock, PowerWatts: f(-1)},
+		},
+	})
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["load1"] != 1.5 || got["load5"] != float64(0) || got["load15"] != nil {
+		t.Fatalf("load: %s", raw)
+	}
+	if got["swapTotalBytes"] != float64(0) || got["memoryCacheBytes"] != float64(3<<30) {
+		t.Fatalf("no swap is a known 0, cache kept: %s", raw)
+	}
+	list := got["interfaces"].([]any)
+	if len(list) != maxSampleInterfaces || list[0].(map[string]any)["name"] != "eth0" {
+		t.Fatalf("interfaces: %v", list)
+	}
+	gpus, _ := json.Marshal(s.GPUs)
+	want := `[{"memoryUsedBytes":1,"temperatureCelsius":61,"powerWatts":250.5,"powerLimitWatts":450,"smClockMhz":1785},` +
+		`{"memoryUsedBytes":2,"smClockMhz":1785}]`
+	if string(gpus) != want {
+		t.Fatalf("gpus JSON = %s, want %s", gpus, want)
+	}
+
+	// An older daemon: none of the new keys.
+	raw, _ = json.Marshal(sampleFromProto(&controlv1.Metrics{CpuPercent: 1}))
+	for _, key := range []string{"load1", "swapUsedBytes", "memoryCacheBytes", "interfaces"} {
+		if strings.Contains(string(raw), `"`+key+`"`) {
+			t.Fatalf("%s present for an older daemon: %s", key, raw)
+		}
 	}
 }

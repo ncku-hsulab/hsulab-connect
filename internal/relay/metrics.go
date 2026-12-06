@@ -27,13 +27,41 @@ type sample struct {
 	// Network throughput of the machine, bytes per second, as the daemon measured it.
 	NetworkRxBytesPerSec float64 `json:"networkRxBytesPerSec"`
 	NetworkTxBytesPerSec float64 `json:"networkTxBytesPerSec"`
+	// Protocol v0.4.1 (2026-12-06). Each is left out when the daemon did not send it: an older
+	// daemon, or a value the machine cannot read. Never 0 for unknown.
+	Load1            *float64         `json:"load1,omitempty"`
+	Load5            *float64         `json:"load5,omitempty"`
+	Load15           *float64         `json:"load15,omitempty"`
+	SwapUsedBytes    *uint64          `json:"swapUsedBytes,omitempty"`
+	SwapTotalBytes   *uint64          `json:"swapTotalBytes,omitempty"`
+	MemoryCacheBytes *uint64          `json:"memoryCacheBytes,omitempty"`
+	Interfaces       []interfaceUsage `json:"interfaces,omitempty"`
 }
 
 type gpuUsage struct {
 	// UtilizationPercent is nil when the GPU does not report it (a vGPU answers "[N/A]").
 	UtilizationPercent *float64 `json:"utilizationPercent,omitempty"`
 	MemoryUsedBytes    uint64   `json:"memoryUsedBytes"`
+	// Nil when the GPU does not report them (a vGPU answers "[N/A]" for temperature and power).
+	TemperatureCelsius *float64 `json:"temperatureCelsius,omitempty"`
+	PowerWatts         *float64 `json:"powerWatts,omitempty"`
+	PowerLimitWatts    *float64 `json:"powerLimitWatts,omitempty"`
+	SMClockMHz         *uint32  `json:"smClockMhz,omitempty"`
 }
+
+// interfaceUsage is one named interface's throughput, bytes per second.
+type interfaceUsage struct {
+	Name          string  `json:"name"`
+	RxBytesPerSec float64 `json:"rxBytesPerSec"`
+	TxBytesPerSec float64 `json:"txBytesPerSec"`
+}
+
+// Limits on what a daemon may put in one sample's interface list (the daemon sends at most 8,
+// named as the OS names them; Linux and macOS names are at most 15 bytes).
+const (
+	maxSampleInterfaces = 8
+	maxInterfaceName    = 64
+)
 
 type diskUsage struct {
 	Mount     string `json:"mount"`
