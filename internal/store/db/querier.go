@@ -273,10 +273,14 @@ type Querier interface {
 	RevokeTerminalKey(ctx context.Context, arg RevokeTerminalKeyParams) (TerminalKey, error)
 	// The Passkey or session key that signed them was revoked.
 	RevokeTerminalKeysBySigner(ctx context.Context, arg RevokeTerminalKeysBySignerParams) ([]TerminalKey, error)
+	// The person lost SSH on one machine (a revoked SSH grant): that machine's live terminal keys end.
+	RevokeTerminalKeysOfMachineRights(ctx context.Context, arg RevokeTerminalKeysOfMachineRightsParams) ([]TerminalKey, error)
 	// Sign-out, 登出全部 and administrator revocations end the terminals of that sign-in.
 	RevokeTerminalKeysOfRevokedSessions(ctx context.Context) ([]TerminalKey, error)
 	// The account was disabled or removed.
 	RevokeTerminalKeysOfUser(ctx context.Context, userID uuid.UUID) ([]TerminalKey, error)
+	// The person lost administrator rights or an SSH grant: every live terminal key of the person ends.
+	RevokeTerminalKeysOfUserRights(ctx context.Context, userID uuid.UUID) ([]TerminalKey, error)
 	// People search for pickers: ACTIVE users only, matched on username or display name.
 	SearchActiveDirectoryUsers(ctx context.Context, arg SearchActiveDirectoryUsersParams) ([]DirectoryUser, error)
 	SessionKeyWasRevoked(ctx context.Context, arg SessionKeyWasRevokedParams) (bool, error)

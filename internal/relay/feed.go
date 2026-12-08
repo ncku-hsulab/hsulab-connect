@@ -291,6 +291,8 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		UserID            string `json:"userId"`
 		RevokedAtChainSeq uint64 `json:"revokedAtChainSeq"`
 		RevokedAtHeadHash string `json:"revokedAtHeadHash"`
+		// Reason is set on a terminal key that ended because its owner lost rights (PROTOCOL.md 12.8).
+		Reason string `json:"reason"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
@@ -305,7 +307,7 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		rec := revocationRec{seq: head.Seq, kind: "grant", grantID: p.GrantID, subjectID: p.GrantID}
 		r.dir.recordRevocation(machineID, rec)
 		grant := p.GrantID
-		return r.revocationEffects(machineID, rec, func(pp *pipe) bool { return pp.grantID == grant })
+		return r.revocationEffects(machineID, rec, goodbyeRevoked, func(pp *pipe) bool { return pp.grantID == grant })
 	case "device_key":
 		if p.KeyID == "" {
 			return nil
@@ -320,7 +322,12 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		}
 		r.dir.recordRevocation(machineID, rec)
 		keyID, grant := p.KeyID, p.GrantID
-		return append(r.revocationEffects(machineID, rec, func(pp *pipe) bool {
+		// A browser stream whose key ended with the owner's rights is cut as "reduced", the reason the browser shows.
+		cutReason := goodbyeRevoked
+		if p.Reason == "rights_reduced" {
+			cutReason = goodbyeReduced
+		}
+		return append(r.revocationEffects(machineID, rec, cutReason, func(pp *pipe) bool {
 			return pp.keyID == keyID || (grant != "" && pp.grantID == grant)
 		}), func() {
 			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
@@ -353,9 +360,9 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 // revocationEffects builds the effects of a revocation: cut matching pipes, and push the item to
 // the machine so that it applies the revocation without waiting for a reconnect. A global
 // device_key item (no machine) is pushed to every online machine.
-func (r *Relay) revocationEffects(machineID string, rec revocationRec, match func(*pipe) bool) []func() {
+func (r *Relay) revocationEffects(machineID string, rec revocationRec, reason string, match func(*pipe) bool) []func() {
 	return []func(){func() {
-		r.hub.cutPipes(match, goodbyeRevoked)
+		r.hub.cutPipes(match, reason)
 		msg := &controlv1.Envelope{Body: &controlv1.Envelope_Revocations{
 			Revocations: &controlv1.Revocations{Seq: rec.seq, Items: []*controlv1.Revocation{revocationMsg(rec)}},
 		}}

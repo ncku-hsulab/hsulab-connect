@@ -389,9 +389,11 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		// Lab machines give current administrators an "admin" access-view entry, so a change of the admin set
 		// recomputes the views of everyone who was or is an administrator (unchanged views are skipped).
 		adminViews := map[uuid.UUID]bool{}
+		var formerAdmins []uuid.UUID
 		for _, u := range previous {
 			if u.Admin {
 				adminViews[u.ID] = true
+				formerAdmins = append(formerAdmins, u.ID)
 			}
 			wasActive[u.ID.String()] = u.Status == "ACTIVE"
 			if u.Automation {
@@ -437,6 +439,23 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		for _, a := range admins {
 			adminViews[a.ID] = true
+		}
+		// A user who was an administrator and is still ACTIVE, but no longer is one, loses the lab SSH rights their
+		// browser terminals rely on. Their live terminal keys end with reason rights_reduced (PROTOCOL.md 12.8). A user
+		// who left ACTIVE is handled with the disabled path below.
+		activeAdmin := map[uuid.UUID]bool{}
+		for _, a := range admins {
+			activeAdmin[a.ID] = true
+		}
+		for _, id := range formerAdmins {
+			if !keep[id.String()] || activeAdmin[id] {
+				continue
+			}
+			if n, err := sessionkeys.RevokeTerminalsForRights(ctx, q, id, nil); err != nil {
+				return err
+			} else if n > 0 {
+				c.log.Info("terminal keys revoked: administrator rights reduced", "user", id.String(), "keys", n)
+			}
 		}
 		if err := accessview.Recompute(ctx, q, sortedUUIDs(adminViews)); err != nil {
 			return err

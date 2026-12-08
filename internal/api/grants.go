@@ -2,10 +2,12 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -67,6 +69,13 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 		out = revoked
 		if _, err := store.AppendFeed(ctx, tx, "revocation", &id, map[string]any{"revocationKind": "grant", "grantId": gid.String()}); err != nil {
 			return internalErr(err)
+		}
+		// A grantee who loses an SSH grant loses that machine's SSH: their browser terminals on it end (PROTOCOL.md 12.8).
+		if g.GranteeUserID.Valid && slices.Contains(g.Permissions, permSSH) {
+			mid := id
+			if _, err := sessionkeys.RevokeTerminalsForRights(ctx, tx, g.GranteeUserID.UUID, &mid); err != nil {
+				return internalErr(err)
+			}
 		}
 		if err := s.refreshAccessViews(ctx, tx, id); err != nil {
 			return err

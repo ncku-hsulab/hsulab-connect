@@ -392,6 +392,32 @@ func TestBrowserRevocationCutsStream(t *testing.T) {
 	waitFor(t, 5*time.Second, "pipe released", func() bool { return r.hub.pipeCount() == 0 })
 }
 
+// TestBrowserRightsReducedCutsAsReduced checks that a terminal key ended because its owner lost rights is cut with
+// the reduced reason, the one the browser shows for a rights change.
+func TestBrowserRightsReducedCutsAsReduced(t *testing.T) {
+	r := startBrowserRelay(t, nil)
+	mach := newClientIdentity(t, 0xa3, r.pki.roots)
+	mid := uuidOf(98)
+	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-browser-005"))
+	acceptTargetStreams(t, dm.sess, echo)
+	k := newTerminalKey(0xa4)
+	liveTerminalKey(t, r, k, ownerA, mid)
+	c := dialBrowser(t, r, testPortalOrigin)
+	sendHello(t, c, k.keyID, k.priv, sshHeader(mid))
+	if _, err := c.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c, make([]byte, 4)); err != nil {
+		t.Fatalf("echo: %v", err)
+	}
+	_ = c.SetDeadline(time.Time{})
+
+	r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": k.keyID, "userId": ownerA, "reason": "rights_reduced"})
+	wantRefusal(t, c, goodbyeReduced)
+	waitFor(t, 5*time.Second, "pipe released", func() bool { return r.hub.pipeCount() == 0 })
+}
+
 // TestBrowserStreamEndsAtExpiry checks that the relay closes a browser stream when its key expires.
 func TestBrowserStreamEndsAtExpiry(t *testing.T) {
 	r := startBrowserRelay(t, nil)

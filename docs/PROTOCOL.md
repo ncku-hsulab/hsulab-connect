@@ -2338,6 +2338,13 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - The key is revoked when the sign-in ends (the sid appears in `directory_revoked_sessions`), when the user is
   disabled, when the signing Passkey or session key is revoked, or by `DELETE /terminal-keys/{keyId}` (the tab
   closing sends this best effort). Revocation goes out as a `device_key` revocation item.
+- **Lost rights (2026-12-08 security review).** A user who is no longer a Portal administrator while still ACTIVE (a
+  directory snapshot), or who loses an SSH grant on a machine (`POST .../grants/{id}/revoke`), has their live terminal
+  keys ended with reason `rights_reduced`: all of the user's keys after a demotion, the machine's keys after a grant
+  revocation. Each one is a device-key revocation item carrying `reason`; the relay cuts the browser stream with reason
+  `reduced`, and hsulabd closes the SSH session. Connect audits `terminal_key.revoked` once per event with the count. A
+  demotion ends the keys of every machine, not only lab machines: the user registers a new key after a fresh Passkey
+  check. A disabled user's keys end as `user_disabled`.
 - `POST /ssh/certificates` accepts a live terminal key of the caller for that machine as `deviceKeyId`, named by its
   row ID (`POST /terminal-keys` returns it as `id`), like device keys. The certificate key ID is
   `<user>:<grant>:<terminal key sha256 key ID>` (2026-12-08: it was the row ID, which hsulabd's revocations never

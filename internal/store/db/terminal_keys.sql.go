@@ -282,6 +282,55 @@ func (q *Queries) RevokeTerminalKeysBySigner(ctx context.Context, arg RevokeTerm
 	return items, nil
 }
 
+const revokeTerminalKeysOfMachineRights = `-- name: RevokeTerminalKeysOfMachineRights :many
+UPDATE terminal_keys SET revoked_at = now(), revoke_reason = 'rights_reduced'
+WHERE user_id = $1 AND machine_id = $2 AND revoked_at IS NULL AND expires_at > now()
+RETURNING id, user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document, issued_at, open_until, expires_at, created_at, revoked_at, revoke_reason
+`
+
+type RevokeTerminalKeysOfMachineRightsParams struct {
+	UserID    uuid.UUID
+	MachineID uuid.UUID
+}
+
+// The person lost SSH on one machine (a revoked SSH grant): that machine's live terminal keys end.
+func (q *Queries) RevokeTerminalKeysOfMachineRights(ctx context.Context, arg RevokeTerminalKeysOfMachineRightsParams) ([]TerminalKey, error) {
+	rows, err := q.db.Query(ctx, revokeTerminalKeysOfMachineRights, arg.UserID, arg.MachineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TerminalKey{}
+	for rows.Next() {
+		var i TerminalKey
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.MachineID,
+			&i.KeyID,
+			&i.PublicKey,
+			&i.NoiseKey,
+			&i.Label,
+			&i.Sid,
+			&i.SignerKeyID,
+			&i.Document,
+			&i.IssuedAt,
+			&i.OpenUntil,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeTerminalKeysOfRevokedSessions = `-- name: RevokeTerminalKeysOfRevokedSessions :many
 UPDATE terminal_keys SET revoked_at = now(), revoke_reason = 'signed_out'
 WHERE revoked_at IS NULL AND expires_at > now() AND sid IN (SELECT r.sid FROM directory_revoked_sessions r)
@@ -335,6 +384,50 @@ RETURNING id, user_id, machine_id, key_id, public_key, noise_key, label, sid, si
 // The account was disabled or removed.
 func (q *Queries) RevokeTerminalKeysOfUser(ctx context.Context, userID uuid.UUID) ([]TerminalKey, error) {
 	rows, err := q.db.Query(ctx, revokeTerminalKeysOfUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TerminalKey{}
+	for rows.Next() {
+		var i TerminalKey
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.MachineID,
+			&i.KeyID,
+			&i.PublicKey,
+			&i.NoiseKey,
+			&i.Label,
+			&i.Sid,
+			&i.SignerKeyID,
+			&i.Document,
+			&i.IssuedAt,
+			&i.OpenUntil,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const revokeTerminalKeysOfUserRights = `-- name: RevokeTerminalKeysOfUserRights :many
+UPDATE terminal_keys SET revoked_at = now(), revoke_reason = 'rights_reduced'
+WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
+RETURNING id, user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document, issued_at, open_until, expires_at, created_at, revoked_at, revoke_reason
+`
+
+// The person lost administrator rights or an SSH grant: every live terminal key of the person ends.
+func (q *Queries) RevokeTerminalKeysOfUserRights(ctx context.Context, userID uuid.UUID) ([]TerminalKey, error) {
+	rows, err := q.db.Query(ctx, revokeTerminalKeysOfUserRights, userID)
 	if err != nil {
 		return nil, err
 	}
