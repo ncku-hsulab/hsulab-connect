@@ -406,6 +406,25 @@ type SshCaKey struct {
 	CreatedAt        pgtype.Timestamptz
 }
 
+type TerminalKey struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	MachineID    uuid.UUID
+	KeyID        string
+	PublicKey    []byte
+	NoiseKey     []byte
+	Label        string
+	Sid          string
+	SignerKeyID  string
+	Document     []byte
+	IssuedAt     pgtype.Timestamptz
+	OpenUntil    pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	CreatedAt    pgtype.Timestamptz
+	RevokedAt    pgtype.Timestamptz
+	RevokeReason pgtype.Text
+}
+
 type UserDeviceKey struct {
 	ID                uuid.UUID
 	UserID            uuid.UUID

@@ -28,6 +28,7 @@ type Querier interface {
 	CountOpenSigningRequests(ctx context.Context, arg CountOpenSigningRequestsParams) (int32, error)
 	CountPendingAccessRequestsForMachine(ctx context.Context, machineID uuid.UUID) (int64, error)
 	CountPendingAccessRequestsForRequester(ctx context.Context, requesterUserID uuid.UUID) (int64, error)
+	CountTerminalKeysSince(ctx context.Context, arg CountTerminalKeysSinceParams) (int64, error)
 	// Only a PENDING request can be decided. Zero rows means it already moved on.
 	DecideAccessRequest(ctx context.Context, arg DecideAccessRequestParams) (MachineAccessRequest, error)
 	DeleteAccountRemovalDocumentsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
@@ -62,6 +63,7 @@ type Querier interface {
 	// Expiry job: drops tombstones whose removal reported a result, expired, or whose window ended.
 	DeleteSettledTombstones(ctx context.Context) (int64, error)
 	DeleteSigningRequestsCreatedBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
+	DeleteTerminalKeysExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Undo: removes a notification that has not been delivered (or claimed) yet.
 	DeleteUnsentBridgeOutbox(ctx context.Context, id string) (int64, error)
 	DenySigningRequest(ctx context.Context, arg DenySigningRequestParams) (SigningRequest, error)
@@ -104,6 +106,7 @@ type Querier interface {
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
 	GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, error)
 	GetSigningRequest(ctx context.Context, id uuid.UUID) (SigningRequest, error)
+	GetTerminalKeyByKeyID(ctx context.Context, keyID string) (TerminalKey, error)
 	// Whether a pending services_changed of the machine carries a newer policy version than @policy_version.
 	HasNewerPendingServicesChanged(ctx context.Context, arg HasNewerPendingServicesChangedParams) (bool, error)
 	// Counts one redemption. Zero rows means revoked, expired or used up.
@@ -140,6 +143,7 @@ type Querier interface {
 	InsertSSHCAKey(ctx context.Context, arg InsertSSHCAKeyParams) (SshCaKey, error)
 	InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (SessionKey, error)
 	InsertSigningRequest(ctx context.Context, arg InsertSigningRequestParams) (SigningRequest, error)
+	InsertTerminalKey(ctx context.Context, arg InsertTerminalKeyParams) (TerminalKey, error)
 	IsSessionRevoked(ctx context.Context, sid string) (bool, error)
 	ListAccessViewStates(ctx context.Context) ([]AccessViewState, error)
 	// Administrators for lab signers: admin and ACTIVE in the directory mirror (I2 questions).
@@ -192,6 +196,8 @@ type Querier interface {
 	ListJoinTokensForIssuer(ctx context.Context, issuedByUserID uuid.UUID) ([]JoinToken, error)
 	// TEMPORARY routes only: persistent machine routes are never renewed.
 	ListLeasedRouteIDs(ctx context.Context, maxRows int32) ([]uuid.UUID, error)
+	// Unrevoked, unexpired terminal keys, for the relay snapshot.
+	ListLiveTerminalKeys(ctx context.Context, now pgtype.Timestamptz) ([]TerminalKey, error)
 	// Who may see each machine now: its owner, and the people and roles of active grants with VIEW (the rule of
 	// ListMachinesVisibleToUser). Administrators are added by Portal. Removed machines have no row.
 	ListMachineAudiences(ctx context.Context, machineIds []uuid.UUID) ([]ListMachineAudiencesRow, error)
@@ -259,6 +265,14 @@ type Querier interface {
 	RevokeSessionKeysByPasskey(ctx context.Context, arg RevokeSessionKeysByPasskeyParams) ([]SessionKey, error)
 	// Sign-out, 登出全部 and administrator revocations reach Connect as directory_revoked_sessions.
 	RevokeSessionKeysOfRevokedSessions(ctx context.Context) ([]SessionKey, error)
+	// The person's own tab closed (DELETE /terminal-keys/{keyId}).
+	RevokeTerminalKey(ctx context.Context, arg RevokeTerminalKeyParams) (TerminalKey, error)
+	// The Passkey or session key that signed them was revoked.
+	RevokeTerminalKeysBySigner(ctx context.Context, arg RevokeTerminalKeysBySignerParams) ([]TerminalKey, error)
+	// Sign-out, 登出全部 and administrator revocations end the terminals of that sign-in.
+	RevokeTerminalKeysOfRevokedSessions(ctx context.Context) ([]TerminalKey, error)
+	// The account was disabled or removed.
+	RevokeTerminalKeysOfUser(ctx context.Context, userID uuid.UUID) ([]TerminalKey, error)
 	// People search for pickers: ACTIVE users only, matched on username or display name.
 	SearchActiveDirectoryUsers(ctx context.Context, arg SearchActiveDirectoryUsersParams) ([]DirectoryUser, error)
 	SessionKeyWasRevoked(ctx context.Context, arg SessionKeyWasRevokedParams) (bool, error)

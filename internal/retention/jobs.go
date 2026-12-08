@@ -180,6 +180,8 @@ func (j *Job) Sweep(ctx context.Context) error {
 		// after they were made (PROTOCOL.md 12.3.9).
 		func() (int64, error) { return q.DeleteSessionKeysExpiredBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteSigningRequestsCreatedBefore(ctx, pgTS(cutoff)) },
+		// Web terminal keys last at most 8 hours; their rows go 30 days after expiry (PROTOCOL.md 12.8).
+		func() (int64, error) { return q.DeleteTerminalKeysExpiredBefore(ctx, pgTS(cutoff)) },
 	}
 	for _, step := range steps {
 		if _, err := step(); err != nil {

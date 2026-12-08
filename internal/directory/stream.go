@@ -407,6 +407,11 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		// A sign-in that ended (sign-out, 登出全部, an administrator) takes its browser signing keys with it
 		// (PROTOCOL.md 12.3.5). The revocations go out on the device-key feed.
+		if n, err := sessionkeys.RevokeTerminalsSignedOut(ctx, q); err != nil {
+			return err
+		} else if n > 0 {
+			c.log.Info("terminal keys revoked with their sign-in", "count", n)
+		}
 		if n, err := sessionkeys.RevokeSignedOut(ctx, q); err != nil {
 			return err
 		} else if n > 0 {
@@ -532,6 +537,9 @@ func revokeUserGrants(ctx context.Context, q *db.Queries, userID uuid.UUID) erro
 		if _, err := store.AppendFeed(ctx, q, "revocation", &m, map[string]any{"revocationKind": "user_disabled", "userId": userID.String()}); err != nil {
 			return err
 		}
+	}
+	if err := sessionkeys.RevokeTerminalsOfUser(ctx, q, userID); err != nil {
+		return err
 	}
 	return accessview.Recompute(ctx, q, []uuid.UUID{userID})
 }

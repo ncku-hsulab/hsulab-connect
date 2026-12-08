@@ -301,6 +301,9 @@ func (s *Server) revokeSessionKey(w http.ResponseWriter, r *http.Request, p prin
 		if err := sessionkeys.FeedRevocations(ctx, q, []db.SessionKey{revoked}); err != nil {
 			return internalErr(err)
 		}
+		if err := sessionkeys.RevokeTerminalsBySigner(ctx, q, p.UserID, []string{revoked.KeyID}); err != nil {
+			return internalErr(err)
+		}
 		if err := s.audit(ctx, q, p.UserID, nil, "session_key.revoked", id.String(), map[string]any{"reason": "user"}); err != nil {
 			return err
 		}

@@ -176,12 +176,15 @@ func revokeSessionKeysOfPasskey(ctx context.Context, q *db.Queries, userID uuid.
 	if err != nil {
 		return err
 	}
+	signers := []string{passkeyKeyID}
 	for _, k := range keys {
 		if err := sessionkeys.FeedRevocation(ctx, q, k.KeyID, pos); err != nil {
 			return err
 		}
+		signers = append(signers, k.KeyID)
 	}
-	return nil
+	// Terminal keys the Passkey or one of its session keys signed end with them (PROTOCOL.md 12.8).
+	return sessionkeys.RevokeTerminalsBySigner(ctx, q, userID, signers)
 }
 
 // feedGrantRevocation announces one revoked grant to its machine and recomputes the AccessView of every user who owns
