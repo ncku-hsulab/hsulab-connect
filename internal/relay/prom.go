@@ -68,7 +68,22 @@ type relayMetrics struct {
 	samples          *counter
 	uplinkFailures   *counterVec
 	uplinkDropped    *counter
+	controlMessages  *counterVec
 	gauges           []gauge
+	gaugeVecs        []gaugeVec
+}
+
+// gaugeVec is a labelled gauge family computed at scrape time.
+type gaugeVec struct {
+	name, help string
+	labels     []string
+	values     func() []labelled
+}
+
+// labelled is one series of a gaugeVec: label values in the family's label order.
+type labelled struct {
+	values []string
+	v      float64
 }
 
 func newRelayMetrics() *relayMetrics {
@@ -89,6 +104,7 @@ func newRelayMetrics() *relayMetrics {
 		samples:          &counter{name: "relay_metrics_samples_total", help: "Metrics samples received from daemons."},
 		uplinkFailures:   newCounterVec("relay_uplink_failures_total", "Failed batch posts to connect-api, by channel.", "channel"),
 		uplinkDropped:    &counter{name: "relay_uplink_dropped_total", help: "Queued uplink items dropped at the queue limit."},
+		controlMessages:  newCounterVec("relay_control_messages_total", "Control frames received from daemons and CLIs, by message type.", "type"),
 	}
 }
 
@@ -110,8 +126,23 @@ func (m *relayMetrics) write(w io.Writer) {
 	writeCounter(w, m.samples)
 	writeCounterVec(w, m.uplinkFailures)
 	writeCounter(w, m.uplinkDropped)
+	writeCounterVec(w, m.controlMessages)
 	for _, g := range m.gauges {
 		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", g.name, g.help, g.name, g.name, g.value())
+	}
+	for _, g := range m.gaugeVecs {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n", g.name, g.help, g.name)
+		for _, s := range g.values() {
+			pairs := make([]string, len(g.labels))
+			for i, l := range g.labels {
+				v := ""
+				if i < len(s.values) {
+					v = s.values[i]
+				}
+				pairs[i] = fmt.Sprintf("%s=%q", l, strings.ReplaceAll(v, `"`, ""))
+			}
+			fmt.Fprintf(w, "%s{%s} %g\n", g.name, strings.Join(pairs, ","), s.v)
+		}
 	}
 }
 

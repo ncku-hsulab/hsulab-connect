@@ -2,8 +2,13 @@ package relay
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
+
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // Internal API served to connect-api (PROTOCOL.md section 7, metrics pull). It is mTLS-protected on
@@ -144,5 +149,73 @@ func (r *Relay) gauges() []gauge {
 		{name: "relay_feed_seq", help: "Last applied connect-api feed sequence number.", value: func() float64 {
 			return float64(r.dir.lastFeedSeq())
 		}},
+	}
+}
+
+// controlType names a control frame for metrics: the oneof variant, e.g. "route_state".
+func controlType(env *controlv1.Envelope) string {
+	name := fmt.Sprintf("%T", env.GetBody())
+	i := strings.LastIndex(name, ".Envelope_")
+	if i < 0 {
+		return "unknown"
+	}
+	name = name[i+len(".Envelope_"):]
+	if name == "" {
+		return "unknown"
+	}
+	var b strings.Builder
+	for i, ch := range name {
+		if unicode.IsUpper(ch) {
+			if i > 0 {
+				b.WriteByte('_')
+			}
+			ch = unicode.ToLower(ch)
+		}
+		b.WriteRune(ch)
+	}
+	return b.String()
+}
+
+// metricLabel keeps a daemon-reported string to a short, safe label value.
+func metricLabel(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	if len(s) > 32 {
+		return "other"
+	}
+	for _, ch := range s {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_' || ch == '+') {
+			return "other"
+		}
+	}
+	return s
+}
+
+// gaugeVecs returns the labelled gauges computed at scrape time.
+func (r *Relay) gaugeVecs() []gaugeVec {
+	return []gaugeVec{
+		{
+			name:   "relay_machines_by_version",
+			help:   "Online machines by daemon version, OS and transport of the control carrier.",
+			labels: []string{"version", "os", "transport"},
+			values: func() []labelled {
+				counts := map[[3]string]float64{}
+				r.hub.mu.Lock()
+				for _, ms := range r.hub.machines {
+					c := ms.active
+					if c == nil || c.hello == nil {
+						continue
+					}
+					counts[[3]string{metricLabel(c.hello.GetDaemonVersion()), metricLabel(c.hello.GetOs()), string(c.kind)}]++
+				}
+				r.hub.mu.Unlock()
+				out := make([]labelled, 0, len(counts))
+				for k, v := range counts {
+					out = append(out, labelled{values: []string{k[0], k[1], k[2]}, v: v})
+				}
+				return out
+			},
+		},
 	}
 }

@@ -3,6 +3,8 @@ package relay
 import (
 	"testing"
 	"time"
+
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // TestRingKeeps24hAt60s checks the retention rule: one stored sample per 60 s, at most 24 h of them,
@@ -72,5 +74,22 @@ func TestRingGrowsWithSamples(t *testing.T) {
 	}
 	if got := rg.since(base); len(got) != 3 {
 		t.Fatalf("since returned %d samples, want 3", len(got))
+	}
+}
+
+// TestControlTypeAndLabels checks the control frame names and the daemon label guard.
+func TestControlTypeAndLabels(t *testing.T) {
+	cases := map[string]*controlv1.Envelope{
+		"ping":        {Body: &controlv1.Envelope_Ping{Ping: &controlv1.Ping{}}},
+		"route_state": {Body: &controlv1.Envelope_RouteState{RouteState: &controlv1.RouteState{}}},
+		"unknown":     {},
+	}
+	for want, env := range cases {
+		if got := controlType(env); got != want {
+			t.Errorf("controlType = %q, want %q", got, want)
+		}
+	}
+	if metricLabel("0.1.14") != "0.1.14" || metricLabel("") != "unknown" || metricLabel(`a"b`) != "other" {
+		t.Error("metricLabel guard")
 	}
 }

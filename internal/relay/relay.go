@@ -100,6 +100,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 	r.meta = newMetricsStore(func(id string, watching bool) { r.hub.setMetricsMode(id, watching) })
 	r.uplink = newUplink(r, cfg.FeedURL, feedHTTP)
 	r.metrics.gauges = r.gauges()
+	r.metrics.gaugeVecs = r.gaugeVecs()
 	if err := r.bindListeners(); err != nil {
 		r.closeListeners()
 		return nil, err

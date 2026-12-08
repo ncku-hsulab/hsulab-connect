@@ -218,6 +218,7 @@ func (r *Relay) controlLoop(c *carrier) error {
 			return err
 		}
 		c.touch()
+		r.metrics.controlMessages.Inc(controlType(&env))
 		if err := r.dispatchControl(c, &env); err != nil {
 			return err
 		}
