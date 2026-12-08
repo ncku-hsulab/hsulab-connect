@@ -91,15 +91,15 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 		return nil, err
 	}
 	r := &Relay{
-		cfg:      cfg,
-		log:      log,
-		certs:    certs,
-		dir:      newDirectory(),
-		metrics:  newRelayMetrics(),
-		adm:      transportserver.NewAdmission(cfg.admissionClock),
+		cfg:            cfg,
+		log:            log,
+		certs:          certs,
+		dir:            newDirectory(),
+		metrics:        newRelayMetrics(),
+		adm:            transportserver.NewAdmission(cfg.admissionClock),
 		browserPending: newBrowserPending(cfg.BrowserPendingLimit, cfg.BrowserPendingPerSource),
-		feedHTTP: feedHTTP,
-		closing:  make(chan struct{}),
+		feedHTTP:       feedHTTP,
+		closing:        make(chan struct{}),
 	}
 	r.hub = newHub(r)
 	r.meta = newMetricsStore(func(id string, watching bool) { r.hub.setMetricsMode(id, watching) })

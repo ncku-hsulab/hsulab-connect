@@ -2,12 +2,12 @@ package relay
 
 import (
 	"context"
-	"log/slog"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"

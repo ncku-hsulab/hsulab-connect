@@ -179,8 +179,8 @@ func (u *uplink) restoreAudit(items []auditItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
 	if over := len(items) + len(u.auditQ) - uplinkQueueLimit; over > 0 {
-		u.r.metrics.auditDropped.Add(uint64(over)) //nolint:gosec // positive by the check above
-		u.auditDroppedUnlogged += uint64(over)     //nolint:gosec // positive by the check above
+		u.r.metrics.auditDropped.Add(uint64(over))
+		u.auditDroppedUnlogged += uint64(over)
 	}
 	u.auditQ = prependBounded(items, u.auditQ, u.r.metrics.uplinkDropped)
 }

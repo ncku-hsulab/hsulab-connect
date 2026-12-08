@@ -51,8 +51,10 @@ func TestSignCapsValidityAndAddsSourceAddress(t *testing.T) {
 	}
 
 	short := now.Add(20 * time.Minute)
-	res, err := a.Sign(t.Context(), Request{PublicKey: line, KeyID: "u:g:sha256:x", Principals: []string{"alice"},
-		ValidUntil: short, SourceAddress: "127.0.0.1/32,::1/128"})
+	res, err := a.Sign(t.Context(), Request{
+		PublicKey: line, KeyID: "u:g:sha256:x", Principals: []string{"alice"},
+		ValidUntil: short, SourceAddress: "127.0.0.1/32,::1/128",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

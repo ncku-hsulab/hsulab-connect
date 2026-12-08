@@ -154,9 +154,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		cfg.MaxStreamsPerMachine = n
 	}
 	for name, dst := range map[string]*int{
-		"MAX_STREAMS_PER_USER":   &cfg.MaxStreamsPerUserPerMachine,
-		"MAX_STREAMS_PER_DEVICE": &cfg.MaxStreamsPerDevicePerMachine,
-		"MAX_PUBLIC_STREAMS":     &cfg.MaxPublicStreamsPerMachine,
+		"MAX_STREAMS_PER_USER":       &cfg.MaxStreamsPerUserPerMachine,
+		"MAX_STREAMS_PER_DEVICE":     &cfg.MaxStreamsPerDevicePerMachine,
+		"MAX_PUBLIC_STREAMS":         &cfg.MaxPublicStreamsPerMachine,
 		"BROWSER_PENDING":            &cfg.BrowserPendingLimit,
 		"BROWSER_PENDING_PER_SOURCE": &cfg.BrowserPendingPerSource,
 	} {
