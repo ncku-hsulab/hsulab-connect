@@ -2340,7 +2340,12 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - `POST /ssh/certificates` accepts a terminal key ID as `deviceKeyId`. The certificate key ID is
   `<user>:<grant>:<terminalKeyId>`. The browser's SSH user key is a separate non-extractable Ed25519 WebCrypto key.
 
-**Relay browser endpoint `wss://relay.hsulab.net/v1/browser`.**
+**Relay browser endpoint `wss://connect.hsulab.net/v1/browser`.**
+- Why not `relay.hsulab.net`: it is SNI passthrough, and its TLS requires a client certificate for the whole
+  listener. A browser cannot finish that handshake, and some would show a certificate picker.
+- Instead, apps-wan Traefik terminates TLS for `connect.hsulab.net` and routes path `/v1/browser` to the relay's
+  plain internal browser port (`HSULAB_RELAY_BROWSER_ADDR`). Traefik only sees Noise ciphertext.
+- The client IP comes from `X-Forwarded-For`, trusted only from `HSULAB_RELAY_PROXY_TRUSTED_CIDRS`.
 - No client certificate. `Origin` must be in `HSULAB_RELAY_BROWSER_ORIGINS` (production: `https://portal.hsulab.net`).
 - Normal admission limits apply.
 - One WebSocket carries one SSH stream, with no yamux. Binary messages carry length-prefixed protobuf frames, then
@@ -2384,7 +2389,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   or as a pop-out window; phone opens it full screen.
 - Headers: `Cross-Origin-Opener-Policy: same-origin`, and an enforced CSP of `default-src 'none'; script-src 'self'
   'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'
-  https://connect.hsulab.net wss://relay.hsulab.net; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`.
+  https://connect.hsulab.net wss://connect.hsulab.net; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`.
 - The WASM and JS are versioned files from this module, checked by SRI.
 - The terminal is xterm.js. All keys are forwarded (Tab completion and history are the remote shell's). Phones get a
   key bar: Esc, Tab, sticky Ctrl/Alt, arrows, Home/End, PgUp/PgDn, `| ~ / -`, F1–F12, paste.
