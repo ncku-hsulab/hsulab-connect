@@ -1738,7 +1738,7 @@ type EnrollmentApproval struct {
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
-	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
+	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views. A current administrator of a lab machine whose policy offers admin logins (sshLogin) is shown SSH here; this list is display only and decides nothing (PROTOCOL.md 12.7).
 	Permissions []EnrollmentApprovalPermissions `json:"permissions"`
 
 	// Policy Summary of the current signed policy. Null when no policy is stored.
@@ -1963,7 +1963,7 @@ type Machine struct {
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
-	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
+	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views. A current administrator of a lab machine whose policy offers admin logins (sshLogin) is shown SSH here; this list is display only and decides nothing (PROTOCOL.md 12.7).
 	Permissions []MachinePermissions `json:"permissions"`
 
 	// PolicyVersion 0 in the limited view that a caller without full access gets.
@@ -2055,7 +2055,7 @@ type MachineByName struct {
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
-	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
+	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views. A current administrator of a lab machine whose policy offers admin logins (sshLogin) is shown SSH here; this list is display only and decides nothing (PROTOCOL.md 12.7).
 	Permissions []MachineByNamePermissions `json:"permissions"`
 
 	// Policy Summary of the current signed policy. Null when no policy is stored.
@@ -2180,7 +2180,7 @@ type MachineDetail struct {
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
 
-	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
+	// Permissions Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views. A current administrator of a lab machine whose policy offers admin logins (sshLogin) is shown SSH here; this list is display only and decides nothing (PROTOCOL.md 12.7).
 	Permissions []MachineDetailPermissions `json:"permissions"`
 
 	// Policy Summary of the current signed policy. Null when no policy is stored.

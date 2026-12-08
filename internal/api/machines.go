@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
@@ -17,6 +18,19 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
+// listedPermissions are the permissions a machine view shows the caller (the "permissions" field). Decisions never
+// read this list; they use a.perms and adminLogin. A current administrator whose lab machine offers admin logins
+// is shown SSH, because clients that gate SSH on this list (CLI v0.1.23) would otherwise refuse them (PROTOCOL.md 12.7).
+func listedPermissions(a access) []string {
+	out := append([]string{}, a.perms...)
+	if doc, ok := decodePolicy(a.machine.PolicyEnvelope); ok {
+		if _, ok := adminLogin(a, doc); ok && !slices.Contains(out, permSSH) {
+			out = append(out, permSSH)
+		}
+	}
+	return out
+}
+
 // machineJSON is the wire shape of a Machine (openapi Machine). Limited views fill only the
 // fields a lab member may see: name, kind and the request action (D3).
 func machineJSON(a access) map[string]any {
@@ -26,14 +40,11 @@ func machineJSON(a access) map[string]any {
 		"name":          m.Name,
 		"kind":          m.Kind,
 		"mine":          a.owner,
-		"permissions":   a.perms,
+		"permissions":   listedPermissions(a),
 		"online":        false,
 		"policyVersion": m.PolicyVersion,
 		"disabled":      m.DisabledAt.Valid,
 		"ownerUserId":   nil,
-	}
-	if a.perms == nil {
-		out["permissions"] = []string{}
 	}
 	if !a.full {
 		out["policyVersion"] = 0

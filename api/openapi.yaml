@@ -2176,7 +2176,7 @@ components:
         mine: {type: boolean, description: "True when the caller owns the machine."}
         permissions:
           type: array
-          description: Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views.
+          description: "Permissions the caller holds on the machine (VIEW, FORWARD, SSH). Empty for read-only administrator views. A current administrator of a lab machine whose policy offers admin logins (sshLogin) is shown SSH here; this list is display only and decides nothing (PROTOCOL.md 12.7)."
           items: {type: string, enum: [VIEW, FORWARD, SSH]}
         ownerName:
           type: string

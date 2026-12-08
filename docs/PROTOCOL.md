@@ -2273,7 +2273,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   <machine> --ssh root`, which also turns on `ssh.enabled` and `ssh.portalCert`).
   - `POST /ssh/certificates`: a current administrator on a LAB machine gets `adminsAllowed.sshAccounts` under key ID
     `<user>:admin:<device>`.
-  - MachineDetail: `grantId` is `"admin"`, and `sshLogin` lists those accounts.
+  - MachineDetail: `grantId` is `"admin"`, and `sshLogin` lists those accounts. The list and detail `permissions` also show `SSH` to such an administrator (display only, so clients that gate on it, CLI v0.1.23, can log in); decisions never read it.
   - Access views: every current administrator gets an `admin` entry per LAB machine whose policy allows admins.
     Directory snapshots recompute the views of everyone who was or is an administrator.
 - **hsulabd.**
