@@ -35,6 +35,13 @@ const (
 	// TopicAutomationSigned tells Portal that a chain key of an automation account signed an accepted upload
 	// (PROTOCOL.md 6, P3, 2026-12-04). Portal audits each event and notifies administrators.
 	TopicAutomationSigned = "connect.automation_signed"
+	// TopicAuthorityOffered tells a person that a machine is offered to them (PROTOCOL.md 12.1b, handover). Portal must
+	// allow the topic before Connect sends it; see CONNECT_AUTHORITY_NOTIFY.
+	TopicAuthorityOffered = "connect.authority_offered"
+	// TopicAuthorityDecided tells the proposer that the offered person accepted or declined (PROTOCOL.md 12.1b).
+	TopicAuthorityDecided = "connect.authority_decided"
+	// TopicMachineBecameLab tells the administrators that a machine is now a lab machine (PROTOCOL.md 12.1b).
+	TopicMachineBecameLab = "connect.machine_became_lab"
 )
 
 // Action is an action button attached to a push notification (D4).

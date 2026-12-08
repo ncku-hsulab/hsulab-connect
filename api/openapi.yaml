@@ -52,6 +52,8 @@ tags:
     description: Directory search for granting access.
   - name: mounts
     description: The caller's own service mount preferences.
+  - name: authority
+    description: Change of authority (handover) of a machine between a user and the lab (PROTOCOL.md 12.1b).
 
 paths:
   /healthz:
@@ -986,6 +988,198 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/authority-changes:
+    post:
+      tags: [authority]
+      operationId: proposeAuthorityChange
+      summary: "Propose a change of authority (current signers only)."
+      description: |
+        Only the owner of a personal machine, or an administrator of a lab machine, may propose. A lab target needs the caller
+        to be an administrator with a chain (the caller becomes the recorded administrator); a user target needs an active user
+        with a device chain. The offer is the next version with the new kind, owner and signer set, and `previousOwner` decides the old
+        owner's grants. Nothing changes on the machine until the change is applied. A stale open change (the head moved) is cancelled
+        by a new proposal. `409 authority_change_pending` while another change is open.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ProposeAuthorityRequest"}
+      responses:
+        "201":
+          description: The change, with `payload` (the offer) and `challenge`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChange"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+    get:
+      tags: [authority]
+      operationId: listMachineAuthorityChanges
+      summary: "Recent changes of authority of a machine (current signers only)."
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+      responses:
+        "200":
+          description: Newest first, at most 50. Open changes have status PENDING_ACCEPTANCE or PENDING_SIGNATURE.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChangeList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/authority-changes/{cid}:
+    get:
+      tags: [authority]
+      operationId: getMachineAuthorityChange
+      summary: "One change of authority. The current signers and its target see it."
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {name: cid, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: The change, with `payload` (the offer before acceptance, the final version once ready to sign).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/authority-changes/{cid}/accept:
+    post:
+      tags: [authority]
+      operationId: acceptMachineAuthorityChange
+      summary: "The target accepts the offer with a signature from its own chain."
+      description: |
+        The body is a `hsulab.machine-authority-accept/1` envelope signed by a device of the target's chain. Connect checks it
+        against the offer (version, prevHash, offerHash, owner) and the target's pinned chain, then stores it. The machine does
+        not change here: the final version is ready for a current signer, who submits it (POST .../submit). `409
+        authority_change_stale` when the machine's head moved after the offer; `422 authority_not_accepted` when the acceptance
+        does not match.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {name: cid, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "200":
+          description: The change, now PENDING_SIGNATURE, with the final version as `payload`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/authority-changes/{cid}/decline:
+    post:
+      tags: [authority]
+      operationId: declineMachineAuthorityChange
+      summary: "The target declines the offer. The proposer is told."
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {name: cid, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: The change, DECLINED.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/authority-changes/{cid}/cancel:
+    post:
+      tags: [authority]
+      operationId: cancelMachineAuthorityChange
+      summary: "Cancel an open change. The proposer or a current signer may."
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {name: cid, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: The change, CANCELED.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /machines/{id}/authority-changes/{cid}/submit:
+    post:
+      tags: [authority]
+      operationId: submitMachineAuthorityChange
+      summary: "A current signer submits the signed final version of a change."
+      description: |
+        The envelope payload must be exactly the change's final document (`payload` of GET). The version then goes through the
+        ordinary policy path: every signature, the acceptance (user target) and the head are checked there, and the change is
+        APPLIED in the same transaction. The machine's kind and owner change with it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: "#/components/parameters/Id"}
+        - {name: cid, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "201":
+          description: Applied.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityApplied"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Head conflict (`policy_version_conflict`), stale change, or the change is not ready to sign.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/VersionConflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /me/authority-changes:
+    get:
+      tags: [authority]
+      operationId: listMyAuthorityOffers
+      summary: "Machines offered to the caller that wait for their acceptance."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Each item is an AuthorityChange with `payload` (the offer to review) and `machineName`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuthorityChangeList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
         default: {$ref: "#/components/responses/Error"}
 
   /people:
@@ -2223,6 +2417,27 @@ components:
               type: array
               description: "Active reductions (POST /machines/{id}/reductions), oldest first. The signed policy summary is the document without them."
               items: {$ref: "#/components/schemas/Reduction"}
+            authority:
+              description: "Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b)."
+              oneOf:
+                - type: "null"
+                - type: object
+                  required: [type, userId]
+                  properties:
+                    type: {type: string, enum: [user, lab]}
+                    userId: {type: string, format: uuid}
+            pendingAuthorityChange:
+              description: "The open change of authority, without its document, or null. Null in limited views."
+              oneOf:
+                - type: "null"
+                - {$ref: "#/components/schemas/AuthorityChange"}
+            capabilities:
+              description: >-
+                What the caller may do on this machine (PROTOCOL.md 12.1b): view_all (full view), reduce (reduce access,
+                commands, delete), sign (current signer), approve (decide access requests), handover (propose or cancel a change
+                of authority). Always present; empty when the caller has no access. Computed from the caller's access, not stored.
+              type: array
+              items: {type: string, enum: [view_all, reduce, sign, approve, handover]}
             machineKey: {type: string, description: "base64url Ed25519 machine public key."}
             machineKeyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
             genesisBundle:
@@ -2282,6 +2497,78 @@ components:
               oneOf:
                 - type: "null"
                 - {$ref: "#/components/schemas/SshdStatus"}
+
+    AuthorityTarget:
+      description: "The new authority. A user target names the user by userId, or by username when exactly one directory user has it."
+      type: object
+      required: [type]
+      properties:
+        type: {type: string, enum: [user, lab]}
+        userId: {type: string, format: uuid}
+        username: {type: string, minLength: 1, maxLength: 32}
+
+    ProposeAuthorityRequest:
+      type: object
+      required: [target, previousOwner]
+      additionalProperties: false
+      properties:
+        target: {$ref: "#/components/schemas/AuthorityTarget"}
+        previousOwner:
+          description: "keep: the old owner becomes a normal grantee with the SSH accounts they hold now (VIEW and FORWARD, SSH when they have an account). remove: the old owner loses every grant and account."
+          type: string
+          enum: [keep, remove]
+
+    AuthorityChange:
+      type: object
+      required: [id, machineId, status, previousOwner, target, proposedBy, version, prevHash, offerHash, signers, stale]
+      properties:
+        id: {type: string, format: uuid}
+        machineId: {type: string, format: uuid}
+        status:
+          type: string
+          enum: [PENDING_ACCEPTANCE, PENDING_SIGNATURE, APPLIED, DECLINED, CANCELED]
+        previousOwner: {type: string, enum: [keep, remove]}
+        target: {$ref: "#/components/schemas/AuthorityTarget"}
+        proposedBy:
+          type: object
+          required: [userId]
+          properties:
+            userId: {type: string, format: uuid}
+            name: {type: string}
+            username: {type: string}
+        version: {type: integer, format: int64, description: "The machine policy version the change would take."}
+        prevHash: {type: string}
+        offerHash: {type: string, description: "Hash of the offer without an acceptance: what the target signs."}
+        signers:
+          type: array
+          items: {$ref: "#/components/schemas/SignerChain"}
+        stale: {type: boolean, description: "True while the change is open and the machine's head moved after it was made."}
+        payload:
+          description: "base64url of the document this step works on, or null in summaries. Before acceptance the offer; from PENDING_SIGNATURE the final version (with the acceptance) a current signer signs."
+          type: [string, "null"]
+        challenge: {type: string, description: "The hash of payload (what a signer signs over)."}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        decidedAt: {type: [string, "null"], format: date-time}
+        appliedVersion: {type: [integer, "null"], format: int64}
+        machineName: {type: string, description: "Only in GET /me/authority-changes."}
+
+    AuthorityChangeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AuthorityChange"}
+
+    AuthorityApplied:
+      type: object
+      required: [machineId, version, headHash, status]
+      properties:
+        machineId: {type: string, format: uuid}
+        version: {type: integer, format: int64}
+        headHash: {type: string}
+        status: {type: string, enum: [APPLIED]}
 
     SshLogin:
       type: object

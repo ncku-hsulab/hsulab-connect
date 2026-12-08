@@ -176,6 +176,84 @@ func (e ApproveEnrollmentRequestKind) Valid() bool {
 	}
 }
 
+// Defines values for AuthorityAppliedStatus.
+const (
+	AuthorityAppliedStatusAPPLIED AuthorityAppliedStatus = "APPLIED"
+)
+
+// Valid indicates whether the value is a known member of the AuthorityAppliedStatus enum.
+func (e AuthorityAppliedStatus) Valid() bool {
+	switch e {
+	case AuthorityAppliedStatusAPPLIED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuthorityChangePreviousOwner.
+const (
+	AuthorityChangePreviousOwnerKeep   AuthorityChangePreviousOwner = "keep"
+	AuthorityChangePreviousOwnerRemove AuthorityChangePreviousOwner = "remove"
+)
+
+// Valid indicates whether the value is a known member of the AuthorityChangePreviousOwner enum.
+func (e AuthorityChangePreviousOwner) Valid() bool {
+	switch e {
+	case AuthorityChangePreviousOwnerKeep:
+		return true
+	case AuthorityChangePreviousOwnerRemove:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuthorityChangeStatus.
+const (
+	AuthorityChangeStatusAPPLIED           AuthorityChangeStatus = "APPLIED"
+	AuthorityChangeStatusCANCELED          AuthorityChangeStatus = "CANCELED"
+	AuthorityChangeStatusDECLINED          AuthorityChangeStatus = "DECLINED"
+	AuthorityChangeStatusPENDINGACCEPTANCE AuthorityChangeStatus = "PENDING_ACCEPTANCE"
+	AuthorityChangeStatusPENDINGSIGNATURE  AuthorityChangeStatus = "PENDING_SIGNATURE"
+)
+
+// Valid indicates whether the value is a known member of the AuthorityChangeStatus enum.
+func (e AuthorityChangeStatus) Valid() bool {
+	switch e {
+	case AuthorityChangeStatusAPPLIED:
+		return true
+	case AuthorityChangeStatusCANCELED:
+		return true
+	case AuthorityChangeStatusDECLINED:
+		return true
+	case AuthorityChangeStatusPENDINGACCEPTANCE:
+		return true
+	case AuthorityChangeStatusPENDINGSIGNATURE:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuthorityTargetType.
+const (
+	AuthorityTargetTypeLab  AuthorityTargetType = "lab"
+	AuthorityTargetTypeUser AuthorityTargetType = "user"
+)
+
+// Valid indicates whether the value is a known member of the AuthorityTargetType enum.
+func (e AuthorityTargetType) Valid() bool {
+	switch e {
+	case AuthorityTargetTypeLab:
+		return true
+	case AuthorityTargetTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreateAccessRequestPermissions.
 const (
 	CreateAccessRequestPermissionsFORWARD CreateAccessRequestPermissions = "FORWARD"
@@ -235,16 +313,16 @@ func (e CreateEnrollmentRequestKind) Valid() bool {
 
 // Defines values for DeleteMachineRequestAccounts.
 const (
-	Keep  DeleteMachineRequestAccounts = "keep"
-	Queue DeleteMachineRequestAccounts = "queue"
+	DeleteMachineRequestAccountsKeep  DeleteMachineRequestAccounts = "keep"
+	DeleteMachineRequestAccountsQueue DeleteMachineRequestAccounts = "queue"
 )
 
 // Valid indicates whether the value is a known member of the DeleteMachineRequestAccounts enum.
 func (e DeleteMachineRequestAccounts) Valid() bool {
 	switch e {
-	case Keep:
+	case DeleteMachineRequestAccountsKeep:
 		return true
-	case Queue:
+	case DeleteMachineRequestAccountsQueue:
 		return true
 	default:
 		return false
@@ -344,6 +422,51 @@ func (e EnrollmentStatus) Valid() bool {
 	case EnrollmentStatusEXPIRED:
 		return true
 	case EnrollmentStatusPENDING:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EnrollmentApprovalAuthorityType.
+const (
+	EnrollmentApprovalAuthorityTypeLab  EnrollmentApprovalAuthorityType = "lab"
+	EnrollmentApprovalAuthorityTypeUser EnrollmentApprovalAuthorityType = "user"
+)
+
+// Valid indicates whether the value is a known member of the EnrollmentApprovalAuthorityType enum.
+func (e EnrollmentApprovalAuthorityType) Valid() bool {
+	switch e {
+	case EnrollmentApprovalAuthorityTypeLab:
+		return true
+	case EnrollmentApprovalAuthorityTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EnrollmentApprovalCapabilities.
+const (
+	EnrollmentApprovalCapabilitiesApprove  EnrollmentApprovalCapabilities = "approve"
+	EnrollmentApprovalCapabilitiesHandover EnrollmentApprovalCapabilities = "handover"
+	EnrollmentApprovalCapabilitiesReduce   EnrollmentApprovalCapabilities = "reduce"
+	EnrollmentApprovalCapabilitiesSign     EnrollmentApprovalCapabilities = "sign"
+	EnrollmentApprovalCapabilitiesViewAll  EnrollmentApprovalCapabilities = "view_all"
+)
+
+// Valid indicates whether the value is a known member of the EnrollmentApprovalCapabilities enum.
+func (e EnrollmentApprovalCapabilities) Valid() bool {
+	switch e {
+	case EnrollmentApprovalCapabilitiesApprove:
+		return true
+	case EnrollmentApprovalCapabilitiesHandover:
+		return true
+	case EnrollmentApprovalCapabilitiesReduce:
+		return true
+	case EnrollmentApprovalCapabilitiesSign:
+		return true
+	case EnrollmentApprovalCapabilitiesViewAll:
 		return true
 	default:
 		return false
@@ -460,16 +583,16 @@ func (e GrantPermissions) Valid() bool {
 
 // Defines values for GranteeType.
 const (
-	Role GranteeType = "role"
-	User GranteeType = "user"
+	GranteeTypeRole GranteeType = "role"
+	GranteeTypeUser GranteeType = "user"
 )
 
 // Valid indicates whether the value is a known member of the GranteeType enum.
 func (e GranteeType) Valid() bool {
 	switch e {
-	case Role:
+	case GranteeTypeRole:
 		return true
-	case User:
+	case GranteeTypeUser:
 		return true
 	default:
 		return false
@@ -611,6 +734,51 @@ func (e MachineTransport) Valid() bool {
 	}
 }
 
+// Defines values for MachineByNameAuthorityType.
+const (
+	MachineByNameAuthorityTypeLab  MachineByNameAuthorityType = "lab"
+	MachineByNameAuthorityTypeUser MachineByNameAuthorityType = "user"
+)
+
+// Valid indicates whether the value is a known member of the MachineByNameAuthorityType enum.
+func (e MachineByNameAuthorityType) Valid() bool {
+	switch e {
+	case MachineByNameAuthorityTypeLab:
+		return true
+	case MachineByNameAuthorityTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MachineByNameCapabilities.
+const (
+	MachineByNameCapabilitiesApprove  MachineByNameCapabilities = "approve"
+	MachineByNameCapabilitiesHandover MachineByNameCapabilities = "handover"
+	MachineByNameCapabilitiesReduce   MachineByNameCapabilities = "reduce"
+	MachineByNameCapabilitiesSign     MachineByNameCapabilities = "sign"
+	MachineByNameCapabilitiesViewAll  MachineByNameCapabilities = "view_all"
+)
+
+// Valid indicates whether the value is a known member of the MachineByNameCapabilities enum.
+func (e MachineByNameCapabilities) Valid() bool {
+	switch e {
+	case MachineByNameCapabilitiesApprove:
+		return true
+	case MachineByNameCapabilitiesHandover:
+		return true
+	case MachineByNameCapabilitiesReduce:
+		return true
+	case MachineByNameCapabilitiesSign:
+		return true
+	case MachineByNameCapabilitiesViewAll:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MachineByNameKind.
 const (
 	MachineByNameKindLAB      MachineByNameKind = "LAB"
@@ -700,19 +868,64 @@ func (e MachineByNameTransport) Valid() bool {
 
 // Defines values for MachineCommandKind.
 const (
-	Remove  MachineCommandKind = "remove"
-	Restart MachineCommandKind = "restart"
-	Update  MachineCommandKind = "update"
+	MachineCommandKindRemove  MachineCommandKind = "remove"
+	MachineCommandKindRestart MachineCommandKind = "restart"
+	MachineCommandKindUpdate  MachineCommandKind = "update"
 )
 
 // Valid indicates whether the value is a known member of the MachineCommandKind enum.
 func (e MachineCommandKind) Valid() bool {
 	switch e {
-	case Remove:
+	case MachineCommandKindRemove:
 		return true
-	case Restart:
+	case MachineCommandKindRestart:
 		return true
-	case Update:
+	case MachineCommandKindUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MachineDetailAuthorityType.
+const (
+	MachineDetailAuthorityTypeLab  MachineDetailAuthorityType = "lab"
+	MachineDetailAuthorityTypeUser MachineDetailAuthorityType = "user"
+)
+
+// Valid indicates whether the value is a known member of the MachineDetailAuthorityType enum.
+func (e MachineDetailAuthorityType) Valid() bool {
+	switch e {
+	case MachineDetailAuthorityTypeLab:
+		return true
+	case MachineDetailAuthorityTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MachineDetailCapabilities.
+const (
+	MachineDetailCapabilitiesApprove  MachineDetailCapabilities = "approve"
+	MachineDetailCapabilitiesHandover MachineDetailCapabilities = "handover"
+	MachineDetailCapabilitiesReduce   MachineDetailCapabilities = "reduce"
+	MachineDetailCapabilitiesSign     MachineDetailCapabilities = "sign"
+	MachineDetailCapabilitiesViewAll  MachineDetailCapabilities = "view_all"
+)
+
+// Valid indicates whether the value is a known member of the MachineDetailCapabilities enum.
+func (e MachineDetailCapabilities) Valid() bool {
+	switch e {
+	case MachineDetailCapabilitiesApprove:
+		return true
+	case MachineDetailCapabilitiesHandover:
+		return true
+	case MachineDetailCapabilitiesReduce:
+		return true
+	case MachineDetailCapabilitiesSign:
+		return true
+	case MachineDetailCapabilitiesViewAll:
 		return true
 	default:
 		return false
@@ -833,6 +1046,24 @@ func (e PolicyHistoryItemSource) Valid() bool {
 	case PolicyHistoryItemSourceLocalReset:
 		return true
 	case PolicyHistoryItemSourceSigned:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProposeAuthorityRequestPreviousOwner.
+const (
+	ProposeAuthorityRequestPreviousOwnerKeep   ProposeAuthorityRequestPreviousOwner = "keep"
+	ProposeAuthorityRequestPreviousOwnerRemove ProposeAuthorityRequestPreviousOwner = "remove"
+)
+
+// Valid indicates whether the value is a known member of the ProposeAuthorityRequestPreviousOwner enum.
+func (e ProposeAuthorityRequestPreviousOwner) Valid() bool {
+	switch e {
+	case ProposeAuthorityRequestPreviousOwnerKeep:
+		return true
+	case ProposeAuthorityRequestPreviousOwnerRemove:
 		return true
 	default:
 		return false
@@ -1417,6 +1648,78 @@ type ApproveRequestBody struct {
 	Policy Envelope `json:"policy"`
 }
 
+// AuthorityApplied defines model for AuthorityApplied.
+type AuthorityApplied struct {
+	HeadHash  string                 `json:"headHash"`
+	MachineId openapi_types.UUID     `json:"machineId"`
+	Status    AuthorityAppliedStatus `json:"status"`
+	Version   int64                  `json:"version"`
+}
+
+// AuthorityAppliedStatus defines model for AuthorityApplied.Status.
+type AuthorityAppliedStatus string
+
+// AuthorityChange defines model for AuthorityChange.
+type AuthorityChange struct {
+	AppliedVersion *int64 `json:"appliedVersion"`
+
+	// Challenge The hash of payload (what a signer signs over).
+	Challenge *string            `json:"challenge,omitempty"`
+	CreatedAt *time.Time         `json:"createdAt,omitempty"`
+	DecidedAt *time.Time         `json:"decidedAt"`
+	Id        openapi_types.UUID `json:"id"`
+	MachineId openapi_types.UUID `json:"machineId"`
+
+	// MachineName Only in GET /me/authority-changes.
+	MachineName *string `json:"machineName,omitempty"`
+
+	// OfferHash Hash of the offer without an acceptance: what the target signs.
+	OfferHash string `json:"offerHash"`
+
+	// Payload base64url of the document this step works on, or null in summaries. Before acceptance the offer; from PENDING_SIGNATURE the final version (with the acceptance) a current signer signs.
+	Payload       *string                      `json:"payload"`
+	PrevHash      string                       `json:"prevHash"`
+	PreviousOwner AuthorityChangePreviousOwner `json:"previousOwner"`
+	ProposedBy    struct {
+		Name     *string            `json:"name,omitempty"`
+		UserId   openapi_types.UUID `json:"userId"`
+		Username *string            `json:"username,omitempty"`
+	} `json:"proposedBy"`
+	Signers []SignerChain `json:"signers"`
+
+	// Stale True while the change is open and the machine's head moved after it was made.
+	Stale  bool                  `json:"stale"`
+	Status AuthorityChangeStatus `json:"status"`
+
+	// Target The new authority. A user target names the user by userId, or by username when exactly one directory user has it.
+	Target    AuthorityTarget `json:"target"`
+	UpdatedAt *time.Time      `json:"updatedAt,omitempty"`
+
+	// Version The machine policy version the change would take.
+	Version int64 `json:"version"`
+}
+
+// AuthorityChangePreviousOwner defines model for AuthorityChange.PreviousOwner.
+type AuthorityChangePreviousOwner string
+
+// AuthorityChangeStatus defines model for AuthorityChange.Status.
+type AuthorityChangeStatus string
+
+// AuthorityChangeList defines model for AuthorityChangeList.
+type AuthorityChangeList struct {
+	Items []AuthorityChange `json:"items"`
+}
+
+// AuthorityTarget The new authority. A user target names the user by userId, or by username when exactly one directory user has it.
+type AuthorityTarget struct {
+	Type     AuthorityTargetType `json:"type"`
+	UserId   *openapi_types.UUID `json:"userId,omitempty"`
+	Username *string             `json:"username,omitempty"`
+}
+
+// AuthorityTargetType defines model for AuthorityTarget.Type.
+type AuthorityTargetType string
+
 // ChainProof defines model for ChainProof.
 type ChainProof struct {
 	// Delegation A `hsulab.session-key/1` envelope signed by a Passkey of this chain (PROTOCOL.md 12.3.4).
@@ -1676,12 +1979,21 @@ type EnrollmentApproval struct {
 	Addresses            []string `json:"addresses"`
 	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
 	Arch                 *string  `json:"arch"`
-	AutoUpdate           *bool    `json:"autoUpdate,omitempty"`
+
+	// Authority Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b).
+	Authority *struct {
+		Type   EnrollmentApprovalAuthorityType `json:"type"`
+		UserId openapi_types.UUID              `json:"userId"`
+	} `json:"authority"`
+	AutoUpdate *bool `json:"autoUpdate,omitempty"`
 
 	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
-	CanSign       *bool   `json:"canSign,omitempty"`
-	DaemonVersion *string `json:"daemonVersion"`
-	Disabled      *bool   `json:"disabled,omitempty"`
+	CanSign *bool `json:"canSign,omitempty"`
+
+	// Capabilities What the caller may do on this machine (PROTOCOL.md 12.1b): view_all (full view), reduce (reduce access, commands, delete), sign (current signer), approve (decide access requests), handover (propose or cancel a change of authority). Always present; empty when the caller has no access. Computed from the caller's access, not stored.
+	Capabilities  *[]EnrollmentApprovalCapabilities `json:"capabilities,omitempty"`
+	DaemonVersion *string                           `json:"daemonVersion"`
+	Disabled      *bool                             `json:"disabled,omitempty"`
 
 	// GenesisBundle The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers).
 	GenesisBundle *Envelope `json:"genesisBundle"`
@@ -1732,8 +2044,11 @@ type EnrollmentApproval struct {
 	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
 
 	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
-	OwnerUsername  *string         `json:"ownerUsername,omitempty"`
-	PendingCommand *map[string]any `json:"pendingCommand"`
+	OwnerUsername *string `json:"ownerUsername,omitempty"`
+
+	// PendingAuthorityChange The open change of authority, without its document, or null. Null in limited views.
+	PendingAuthorityChange *AuthorityChange `json:"pendingAuthorityChange"`
+	PendingCommand         *map[string]any  `json:"pendingCommand"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -1769,6 +2084,12 @@ type EnrollmentApproval struct {
 	Sshd      *SshdStatus                  `json:"sshd"`
 	Transport *EnrollmentApprovalTransport `json:"transport"`
 }
+
+// EnrollmentApprovalAuthorityType defines model for EnrollmentApproval.Authority.Type.
+type EnrollmentApprovalAuthorityType string
+
+// EnrollmentApprovalCapabilities defines model for EnrollmentApproval.Capabilities.
+type EnrollmentApprovalCapabilities string
 
 // EnrollmentApprovalKind defines model for EnrollmentApproval.Kind.
 type EnrollmentApprovalKind string
@@ -1997,12 +2318,21 @@ type MachineByName struct {
 	Addresses            []string `json:"addresses"`
 	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
 	Arch                 *string  `json:"arch"`
-	AutoUpdate           *bool    `json:"autoUpdate,omitempty"`
+
+	// Authority Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b).
+	Authority *struct {
+		Type   MachineByNameAuthorityType `json:"type"`
+		UserId openapi_types.UUID         `json:"userId"`
+	} `json:"authority"`
+	AutoUpdate *bool `json:"autoUpdate,omitempty"`
 
 	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
-	CanSign       *bool   `json:"canSign,omitempty"`
-	DaemonVersion *string `json:"daemonVersion"`
-	Disabled      *bool   `json:"disabled,omitempty"`
+	CanSign *bool `json:"canSign,omitempty"`
+
+	// Capabilities What the caller may do on this machine (PROTOCOL.md 12.1b): view_all (full view), reduce (reduce access, commands, delete), sign (current signer), approve (decide access requests), handover (propose or cancel a change of authority). Always present; empty when the caller has no access. Computed from the caller's access, not stored.
+	Capabilities  *[]MachineByNameCapabilities `json:"capabilities,omitempty"`
+	DaemonVersion *string                      `json:"daemonVersion"`
+	Disabled      *bool                        `json:"disabled,omitempty"`
 
 	// GenesisBundle The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers).
 	GenesisBundle *Envelope `json:"genesisBundle"`
@@ -2049,8 +2379,11 @@ type MachineByName struct {
 	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
 
 	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
-	OwnerUsername  *string         `json:"ownerUsername,omitempty"`
-	PendingCommand *map[string]any `json:"pendingCommand"`
+	OwnerUsername *string `json:"ownerUsername,omitempty"`
+
+	// PendingAuthorityChange The open change of authority, without its document, or null. Null in limited views.
+	PendingAuthorityChange *AuthorityChange `json:"pendingAuthorityChange"`
+	PendingCommand         *map[string]any  `json:"pendingCommand"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -2087,6 +2420,12 @@ type MachineByName struct {
 	Transport *MachineByNameTransport `json:"transport"`
 }
 
+// MachineByNameAuthorityType defines model for MachineByName.Authority.Type.
+type MachineByNameAuthorityType string
+
+// MachineByNameCapabilities defines model for MachineByName.Capabilities.
+type MachineByNameCapabilities string
+
 // MachineByNameKind defines model for MachineByName.Kind.
 type MachineByNameKind string
 
@@ -2122,12 +2461,21 @@ type MachineDetail struct {
 	Addresses            []string `json:"addresses"`
 	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
 	Arch                 *string  `json:"arch"`
-	AutoUpdate           *bool    `json:"autoUpdate,omitempty"`
+
+	// Authority Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b).
+	Authority *struct {
+		Type   MachineDetailAuthorityType `json:"type"`
+		UserId openapi_types.UUID         `json:"userId"`
+	} `json:"authority"`
+	AutoUpdate *bool `json:"autoUpdate,omitempty"`
 
 	// CanSign Full views only. True when the caller's chain is a pinned signer of the machine's current policy.
-	CanSign       *bool   `json:"canSign,omitempty"`
-	DaemonVersion *string `json:"daemonVersion"`
-	Disabled      *bool   `json:"disabled,omitempty"`
+	CanSign *bool `json:"canSign,omitempty"`
+
+	// Capabilities What the caller may do on this machine (PROTOCOL.md 12.1b): view_all (full view), reduce (reduce access, commands, delete), sign (current signer), approve (decide access requests), handover (propose or cancel a change of authority). Always present; empty when the caller has no access. Computed from the caller's access, not stored.
+	Capabilities  *[]MachineDetailCapabilities `json:"capabilities,omitempty"`
+	DaemonVersion *string                      `json:"daemonVersion"`
+	Disabled      *bool                        `json:"disabled,omitempty"`
 
 	// GenesisBundle The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers).
 	GenesisBundle *Envelope `json:"genesisBundle"`
@@ -2174,8 +2522,11 @@ type MachineDetail struct {
 	OwnerUserId *openapi_types.UUID `json:"ownerUserId,omitempty"`
 
 	// OwnerUsername Full views only. The owner's Portal username ("" when unknown): the default local account for SSH (the same-name account).
-	OwnerUsername  *string         `json:"ownerUsername,omitempty"`
-	PendingCommand *map[string]any `json:"pendingCommand"`
+	OwnerUsername *string `json:"ownerUsername,omitempty"`
+
+	// PendingAuthorityChange The open change of authority, without its document, or null. Null in limited views.
+	PendingAuthorityChange *AuthorityChange `json:"pendingAuthorityChange"`
+	PendingCommand         *map[string]any  `json:"pendingCommand"`
 
 	// PendingRequestCount Full views only, zero unless the caller may decide requests: pending, unexpired access requests.
 	PendingRequestCount *int `json:"pendingRequestCount,omitempty"`
@@ -2208,6 +2559,12 @@ type MachineDetail struct {
 	Sshd      *SshdStatus             `json:"sshd"`
 	Transport *MachineDetailTransport `json:"transport"`
 }
+
+// MachineDetailAuthorityType defines model for MachineDetail.Authority.Type.
+type MachineDetailAuthorityType string
+
+// MachineDetailCapabilities defines model for MachineDetail.Capabilities.
+type MachineDetailCapabilities string
 
 // MachineDetailKind defines model for MachineDetail.Kind.
 type MachineDetailKind string
@@ -2425,6 +2782,18 @@ type Problem struct {
 	Title     string  `json:"title"`
 	Type      string  `json:"type"`
 }
+
+// ProposeAuthorityRequest defines model for ProposeAuthorityRequest.
+type ProposeAuthorityRequest struct {
+	// PreviousOwner keep: the old owner becomes a normal grantee with the SSH accounts they hold now (VIEW and FORWARD, SSH when they have an account). remove: the old owner loses every grant and account.
+	PreviousOwner ProposeAuthorityRequestPreviousOwner `json:"previousOwner"`
+
+	// Target The new authority. A user target names the user by userId, or by username when exactly one directory user has it.
+	Target AuthorityTarget `json:"target"`
+}
+
+// ProposeAuthorityRequestPreviousOwner keep: the old owner becomes a normal grantee with the SSH accounts they hold now (VIEW and FORWARD, SSH when they have an account). remove: the old owner loses every grant and account.
+type ProposeAuthorityRequestPreviousOwner string
 
 // Reduction defines model for Reduction.
 type Reduction struct {
@@ -2924,6 +3293,15 @@ type PostAccountConfirmationJSONRequestBody = AccountConfirmationRequest
 
 // PostAccountRemovalJSONRequestBody defines body for PostAccountRemoval for application/json ContentType.
 type PostAccountRemovalJSONRequestBody = Envelope
+
+// ProposeAuthorityChangeJSONRequestBody defines body for ProposeAuthorityChange for application/json ContentType.
+type ProposeAuthorityChangeJSONRequestBody = ProposeAuthorityRequest
+
+// AcceptMachineAuthorityChangeJSONRequestBody defines body for AcceptMachineAuthorityChange for application/json ContentType.
+type AcceptMachineAuthorityChangeJSONRequestBody = Envelope
+
+// SubmitMachineAuthorityChangeJSONRequestBody defines body for SubmitMachineAuthorityChange for application/json ContentType.
+type SubmitMachineAuthorityChangeJSONRequestBody = Envelope
 
 // CreateMachineCommandJSONRequestBody defines body for CreateMachineCommand for application/json ContentType.
 type CreateMachineCommandJSONRequestBody = MachineCommand

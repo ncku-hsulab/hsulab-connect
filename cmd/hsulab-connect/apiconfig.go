@@ -29,6 +29,8 @@ type apiConfig struct {
 	// ChainResetNotify sends connect.chain_reset (CONNECT_CHAIN_RESET_NOTIFY). Default false: Portal must allow the
 	// topic first, or every reset would produce a rejected notification.
 	ChainResetNotify bool
+	// AuthorityNotify sends the change-of-authority topics (CONNECT_AUTHORITY_NOTIFY). Default false until Portal allows them.
+	AuthorityNotify bool
 	// PortalBridgeURL is the base URL of the Portal bridge calls (P1 to P5). It defaults to PortalOrigin.
 	// Set it to the in-cluster Portal service in production (HSULAB_PORTAL_BRIDGE_URL). JWT issuer and JWKS
 	// validation stay on PortalOrigin.
@@ -112,13 +114,16 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 	}
 	var err error
 	// Off by default: production runs `hsulab-connect migrate` as its own step, before the API is updated.
-	if cfg.MigrateEnabled, err = boolEnv(getenv, "CONNECT_MIGRATE", false); err != nil {
+	if cfg.MigrateEnabled, err = boolEnv(getenv, "CONNECT_MIGRATE"); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.ChainResetNotify, err = boolEnv(getenv, "CONNECT_CHAIN_RESET_NOTIFY", false); err != nil {
+	if cfg.ChainResetNotify, err = boolEnv(getenv, "CONNECT_CHAIN_RESET_NOTIFY"); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.SSHCACreate, err = boolEnv(getenv, "CONNECT_SSH_CA_CREATE", false); err != nil {
+	if cfg.AuthorityNotify, err = boolEnv(getenv, "CONNECT_AUTHORITY_NOTIFY"); err != nil {
+		errs = append(errs, err)
+	}
+	if cfg.SSHCACreate, err = boolEnv(getenv, "CONNECT_SSH_CA_CREATE"); err != nil {
 		errs = append(errs, err)
 	}
 	cfg.DBMaxConns = 10
@@ -182,10 +187,10 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 	return cfg, nil
 }
 
-func boolEnv(getenv func(string) string, name string, def bool) (bool, error) {
+func boolEnv(getenv func(string) string, name string) (bool, error) {
 	v := strings.TrimSpace(getenv(name))
 	if v == "" {
-		return def, nil
+		return false, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {

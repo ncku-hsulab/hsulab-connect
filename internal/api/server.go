@@ -42,12 +42,15 @@ const maxBodyBytes = 1 << 20
 type Config struct {
 	// ChainResetNotify sends connect.chain_reset when a chain is reset. Off until Portal allows the topic.
 	ChainResetNotify bool
-	Audience         string
-	Issuer           string
-	CORSOrigin       string
-	WebAuthnRPID     string
-	WebAuthnOrigins  []string
-	ActionTokenKey   []byte
+	// AuthorityNotify sends connect.authority_offered, connect.authority_decided and connect.machine_became_lab
+	// (PROTOCOL.md 12.1b). Off until Portal allows the topics.
+	AuthorityNotify bool
+	Audience        string
+	Issuer          string
+	CORSOrigin      string
+	WebAuthnRPID    string
+	WebAuthnOrigins []string
+	ActionTokenKey  []byte
 	// PublicAPIBase is the externally visible API base, used in push action URLs (D4).
 	PublicAPIBase string
 	// PortalOrigin is the Portal origin, used in enrollment verification links.
@@ -143,6 +146,14 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("GET "+APIPrefix+"/machines/{id}/live", auth(s.streamLive))
 	route("GET "+APIPrefix+"/machines/{id}/metrics", auth(s.getMetrics))
 	route("POST "+APIPrefix+"/machines/{id}/policy", auth(s.uploadPolicy))
+	route("POST "+APIPrefix+"/machines/{id}/authority-changes", auth(s.proposeAuthorityChange))
+	route("GET "+APIPrefix+"/machines/{id}/authority-changes", auth(s.listAuthorityChanges))
+	route("GET "+APIPrefix+"/machines/{id}/authority-changes/{cid}", auth(s.getAuthorityChange))
+	route("POST "+APIPrefix+"/machines/{id}/authority-changes/{cid}/accept", auth(s.acceptAuthorityChange))
+	route("POST "+APIPrefix+"/machines/{id}/authority-changes/{cid}/decline", auth(s.declineAuthorityChange))
+	route("POST "+APIPrefix+"/machines/{id}/authority-changes/{cid}/cancel", auth(s.cancelAuthorityChange))
+	route("POST "+APIPrefix+"/machines/{id}/authority-changes/{cid}/submit", auth(s.submitAuthorityChange))
+	route("GET "+APIPrefix+"/me/authority-changes", auth(s.listMyAuthorityOffers))
 	route("GET "+APIPrefix+"/machines/{id}/policy/draft", auth(s.policyDraft))
 	route("POST "+APIPrefix+"/machines/{id}/grants/{grantId}/revoke", auth(s.revokeGrant))
 	route("POST "+APIPrefix+"/machines/{id}/commands", auth(s.createCommand))

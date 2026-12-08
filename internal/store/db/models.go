@@ -228,6 +228,27 @@ type MachineAlias struct {
 	RenamedAt pgtype.Timestamptz
 }
 
+type MachineAuthorityChange struct {
+	ID              uuid.UUID
+	MachineID       uuid.UUID
+	ProposerUserID  uuid.UUID
+	TargetKind      string
+	TargetUserID    uuid.NullUUID
+	PreviousOwner   string
+	Status          string
+	PrevVersion     int64
+	PrevHash        string
+	Offer           []byte
+	OfferHash       string
+	FinalDoc        []byte
+	Acceptance      []byte
+	AppliedVersion  pgtype.Int8
+	DecidedByUserID uuid.NullUUID
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+	DecidedAt       pgtype.Timestamptz
+}
+
 type MachineChange struct {
 	MachineID uuid.UUID
 	Kinds     []string

@@ -70,6 +70,10 @@ type Querier interface {
 	// Whether this public key was ever revoked in any of the user's generations (announced on the global feed, so
 	// every daemon refuses it from then on). A row closed by carrying the key into a new generation does not count.
 	DeviceKeyEverRevoked(ctx context.Context, arg DeviceKeyEverRevokedParams) (bool, error)
+	// Moves an open change to a final state (DECLINED, CANCELED).
+	EndAuthorityChange(ctx context.Context, arg EndAuthorityChangeParams) (int64, error)
+	// Applies or retires the open change of a machine when a version with a change of authority is accepted.
+	EndOpenAuthorityChangesForMachine(ctx context.Context, arg EndOpenAuthorityChangesForMachineParams) (int64, error)
 	ExpirePendingAccessRequests(ctx context.Context) (int64, error)
 	// Expiry job: moves overdue requests to EXPIRED and returns them so the requester can be notified.
 	ExpirePendingAccessRequestsReturning(ctx context.Context) ([]ExpirePendingAccessRequestsReturningRow, error)
@@ -85,6 +89,7 @@ type Querier interface {
 	// The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
 	// The newest one wins; a machine has one enrollment.
 	GetApprovalBundleOfMachine(ctx context.Context, machineID uuid.NullUUID) ([]byte, error)
+	GetAuthorityChange(ctx context.Context, id uuid.UUID) (MachineAuthorityChange, error)
 	GetDeviceKey(ctx context.Context, id uuid.UUID) (UserDeviceKey, error)
 	GetDeviceLinkRequest(ctx context.Context, code string) (DeviceLinkRequest, error)
 	GetDirectoryProof(ctx context.Context) (DirectoryProof, error)
@@ -105,6 +110,7 @@ type Querier interface {
 	GetMachineByName(ctx context.Context, name string) (Machine, error)
 	GetMachineEnrollment(ctx context.Context, id uuid.UUID) (MachineEnrollment, error)
 	GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash string) (MachineEnrollment, error)
+	GetOpenAuthorityChangeForMachine(ctx context.Context, machineID uuid.UUID) (MachineAuthorityChange, error)
 	GetPortalKeyPin(ctx context.Context, machineID uuid.UUID) (MachinePortalKeyPin, error)
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
 	GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, error)
@@ -121,6 +127,7 @@ type Querier interface {
 	InsertAccountRemovalDocument(ctx context.Context, arg InsertAccountRemovalDocumentParams) (int64, error)
 	InsertActionToken(ctx context.Context, arg InsertActionTokenParams) error
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
+	InsertAuthorityChange(ctx context.Context, arg InsertAuthorityChangeParams) (MachineAuthorityChange, error)
 	InsertBridgeOutbox(ctx context.Context, arg InsertBridgeOutboxParams) error
 	// A notification that must not be sent before next_attempt_at (deny undo window).
 	InsertDelayedBridgeOutbox(ctx context.Context, arg InsertDelayedBridgeOutboxParams) error
@@ -174,6 +181,9 @@ type Querier interface {
 	ListAllMachines(ctx context.Context) ([]Machine, error)
 	ListAllRouteAttachments(ctx context.Context) ([]ListAllRouteAttachmentsRow, error)
 	ListAuditEventsForMachine(ctx context.Context, arg ListAuditEventsForMachineParams) ([]AuditEvent, error)
+	ListAuthorityChangesForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineAuthorityChange, error)
+	// Handovers waiting for this user's acceptance.
+	ListAuthorityOffersForUser(ctx context.Context, userID uuid.NullUUID) ([]MachineAuthorityChange, error)
 	// The live chain keys among key_hashes (hex SHA-256 of the public key) that belong to automation accounts
 	// (directory_users.automation). An upload they signed queues connect.automation_signed (PROTOCOL.md 6, P3).
 	ListAutomationSignerKeys(ctx context.Context, keyHashes []string) ([]ListAutomationSignerKeysRow, error)
@@ -182,6 +192,7 @@ type Querier interface {
 	ListDeviceKeysForUserAllGenerations(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error)
 	ListDirectoryRoles(ctx context.Context) ([]DirectoryRole, error)
 	ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error)
+	ListDirectoryUsersByUsername(ctx context.Context, username string) ([]DirectoryUser, error)
 	// Oldest first in queue order (seq), so that events of one transaction keep their order.
 	ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutboxParams) ([]BridgeOutbox, error)
 	// Notify delivery in queue order. A chain event (connect.chain_created, connect.chain_reset) waits while an
@@ -292,6 +303,7 @@ type Querier interface {
 	// Only a queued removal takes a result; a later report for the same removalId changes nothing.
 	SetAccountRemovalResult(ctx context.Context, arg SetAccountRemovalResultParams) (int64, error)
 	SetAppliedPolicyVersion(ctx context.Context, arg SetAppliedPolicyVersionParams) (int64, error)
+	SetAuthorityChangeAccepted(ctx context.Context, arg SetAuthorityChangeAcceptedParams) (int64, error)
 	// Called in the deny transaction, right after DecideAccessRequest. Records the window and the state an undo
 	// restores: PENDING with the same expires_at.
 	SetDenyUndoWindow(ctx context.Context, arg SetDenyUndoWindowParams) (MachineAccessRequest, error)

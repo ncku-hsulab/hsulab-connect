@@ -149,6 +149,33 @@ func (a access) canApproveRequests() bool {
 	return a.owner || (a.admin && a.machine.Kind == kindLab)
 }
 
+// Capability names a caller holds on one machine (MachineDetail.capabilities, PROTOCOL.md 12.1b). capabilitiesOf is
+// the one place that maps the access struct to them, so UIs read the list and do not infer rights from kind, owner or role.
+const (
+	capViewAll  = "view_all" // sees the full machine: owner, administrator, or a VIEW grant (access.full)
+	capReduce   = "reduce"   // reduces access, runs commands, deletes the machine (access.canManage)
+	capSign     = "sign"     // a current signer: signs policy versions (access.canApproveRequests)
+	capApprove  = "approve"  // decides access requests (access.canApproveRequests)
+	capHandover = "handover" // proposes or cancels a change of authority (access.canApproveRequests)
+)
+
+// capabilitiesOf lists the caller's capabilities on the machine. sign, approve and handover follow one rule today (the
+// owner of a personal machine, any current administrator of a lab machine); they are separate names so each UI offers the
+// action it names. The list is empty for a caller with no access, and never lists a right the access struct does not hold.
+func capabilitiesOf(a access) []string {
+	out := []string{}
+	if a.full {
+		out = append(out, capViewAll)
+	}
+	if a.canManage() {
+		out = append(out, capReduce)
+	}
+	if a.canApproveRequests() {
+		out = append(out, capSign, capApprove, capHandover)
+	}
+	return out
+}
+
 // hasPerm reports whether the caller holds perm on the machine through an active grant or ownership.
 func (a access) hasPerm(perm string) bool {
 	for _, p := range a.perms {

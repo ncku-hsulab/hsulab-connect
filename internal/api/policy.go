@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -281,6 +280,18 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 		}); err != nil {
 			return policy.MachinePolicy{}, err
 		}
+		// The open change of this machine is applied by this version, whichever path carried it (PROTOCOL.md 12.1b).
+		if _, err := q.EndOpenAuthorityChangesForMachine(ctx, db.EndOpenAuthorityChangesForMachineParams{
+			Status: authorityApplied, AppliedVersion: pgtype.Int8{Int64: int64(next.Version), Valid: true}, //nolint:gosec // versions are small counters
+			DecidedByUserID: uuid.NullUUID{UUID: actor, Valid: actor != uuid.Nil}, MachineID: machineID,
+		}); err != nil {
+			return policy.MachinePolicy{}, internalErr(err)
+		}
+		if doc.Kind == kindLab && m.Kind != kindLab {
+			if err := s.notifyMachineBecameLab(ctx, q, machineID, m.Name, next.Version); err != nil {
+				return policy.MachinePolicy{}, err
+			}
+		}
 	}
 	// A local reset-lock version replaces the signers. The replaced ones are told too (PROTOCOL.md 12.1, I5).
 	var replaced []policy.SignerChain
@@ -550,29 +561,12 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		s.fail(w, forbidden("not_a_signer"))
 		return
 	}
-	st, doc, err := s.currentState(r.Context(), s.st.Queries(), a.machine, a.grants)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
 	ctx := r.Context()
-	reds, err := activeReductions(ctx, s.st.Queries(), id)
+	doc, err := s.draftFromState(ctx, s.st.Queries(), a)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	foldReductionsIntoPolicy(&doc, reds)
-	issued := s.now().UTC().Truncate(time.Second)
-	for _, rd := range reds {
-		// The next version must be issued after every active reduction, or accepting it would not
-		// clear them (PROTOCOL.md 12.1a).
-		if !issued.After(rd.ServerTime.Time) {
-			issued = rd.ServerTime.Time.Add(time.Second)
-		}
-	}
-	doc.Version = st.Version + 1
-	doc.PrevHash = st.HeadHash
-	doc.IssuedAt = policy.NewTimestamp(issued)
 	raw, err := jcs.Marshal(doc)
 	if err != nil {
 		s.fail(w, internalErr(err))
