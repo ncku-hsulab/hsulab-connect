@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"net"
 	"net/http"
 	"net/netip"
@@ -40,13 +42,16 @@ const (
 const (
 	refuseBrowserOrigin          = "browser_origin"
 	refuseBrowserHelloInvalid    = "browser_hello_invalid"
-	refuseBrowserKeyUnknown      = "browser_key_unknown"
 	refuseBrowserKeyExpired      = "browser_key_expired"
 	refuseBrowserKeyClosed       = "browser_key_closed"
 	refuseBrowserMachineMismatch = "browser_machine_mismatch"
 	refuseBrowserUserDisabled    = "browser_user_disabled"
 	refuseBrowserLimit           = "browser_limit"
 )
+
+// unknownBrowserKey is the stand-in for a key the relay does not hold: a fixed public key, so verifying against it
+// costs what a real verification costs and never succeeds for a key nobody holds.
+var unknownBrowserKey = ed25519.NewKeyFromSeed(seedOf("hsulab-connect relay: unknown browser terminal key")).Public().(ed25519.PublicKey)
 
 // browserStream is the requester endpoint of a browser pipe: the WebSocket as a byte stream of binary
 // messages. It has no half-close, so the end of either direction closes it. Deadlines are ignored: on a
@@ -181,14 +186,16 @@ func (r *Relay) runBrowserStream(bs *browserStream) {
 	}
 	now := time.Now()
 	key, known := r.dir.terminalKey(hello.GetTerminalKeyId(), now)
-	if !known {
-		r.refuseBrowser(bs, refuseBrowserKeyUnknown)
-		return
+	// An unknown key (never fed, revoked, or dropped as expired) is checked against a fixed stand-in key, so it costs the
+	// same as a known one, and it gets the answer of a bad signature. Whether a key ID is known is never revealed
+	// (PROTOCOL.md 12.8). The source address is not blocked: many people share one campus or NAT address, and a block
+	// would let one of them lock the others out. The per-address admission limit still bounds attempts.
+	pub := unknownBrowserKey
+	if known {
+		pub = key.pub
 	}
-	if err := clientstream.VerifyBrowserHello(hello, nonce, key.pub); err != nil {
-		// A signature that does not verify. The source address is not blocked: many people share one
-		// campus or NAT address, and a block would let one of them lock the others out. The per-address
-		// admission limit still bounds attempts.
+	sigErr := clientstream.VerifyBrowserHello(hello, nonce, pub)
+	if !known || sigErr != nil {
 		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
 		return
 	}
@@ -310,4 +317,10 @@ func browserClientIP(req *http.Request, trusted []netip.Prefix) netip.Addr {
 		}
 	}
 	return peer
+}
+
+// seedOf derives a 32-byte key seed from a label.
+func seedOf(label string) []byte {
+	sum := sha256.Sum256([]byte(label))
+	return sum[:]
 }

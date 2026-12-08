@@ -299,8 +299,10 @@ func TestBrowserRefusals(t *testing.T) {
 		target string
 		code   string
 	}{
-		{"unknown key", newTerminalKey(0x9b), testKey(0x9b), mid, refuseBrowserKeyUnknown},
-		{"revoked key", revoked, revoked.priv, mid, refuseBrowserKeyUnknown},
+		// Unknown and revoked keys answer as a bad signature does, whatever signature they carry (PROTOCOL.md 12.8).
+		{"unknown key", newTerminalKey(0x9b), testKey(0x9b), mid, refuseBrowserHelloInvalid},
+		{"unknown key, bad signature", newTerminalKey(0x9b), testKey(0x9c), mid, refuseBrowserHelloInvalid},
+		{"revoked key", revoked, revoked.priv, mid, refuseBrowserHelloInvalid},
 		{"expired", expired, expired.priv, mid, refuseBrowserKeyExpired},
 		{"open window closed", closed, closed.priv, mid, refuseBrowserKeyClosed},
 		{"machine mismatch", live, live.priv, offline, refuseBrowserMachineMismatch},

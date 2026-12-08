@@ -2378,13 +2378,17 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   is at most 16 KiB + 1 KiB.
 - **Refusals.** The relay refuses by closing the WebSocket with close code 4403 and the refusal code as the close
   reason (ASCII, at most 123 bytes). Codes before the splice: `browser_origin`, `browser_hello_invalid`,
-  `browser_key_unknown`, `browser_key_expired`, `browser_key_closed`, `browser_machine_mismatch`,
+  `browser_key_expired`, `browser_key_closed`, `browser_machine_mismatch`,
   `browser_user_disabled`, `browser_limit`. After the splice, the existing stream refusal codes travel the same way
   (for example `target_offline`). Close code 1000 is a normal end. The browser shows the code's message and never
   retries on its own.
 - **Cuts during a session** also close with 4403 and a reason: `revoked`, `user_disabled`, `reduced`, `removed`,
   `shutdown`, `browser_key_expired`. Only the expected endings (shell exit, target closed) close with 1000.
 - **Origin** is checked after the upgrade (close 4403 `browser_origin`), since an HTTP 403 shows the page only a 1006.
+- **Unknown keys look like bad signatures (2026-12-08 security review).** A key the relay does not hold (never fed,
+  revoked, or dropped after expiry) is answered `browser_hello_invalid`, exactly as a bad signature is. The relay
+  verifies the hello against a fixed stand-in key in that case, so the answer and its cost match a known key. A key ID
+  alone reveals nothing. `browser_key_unknown` is withdrawn.
 - **Bad signatures do not block the source address.** Many people share one campus or NAT address; the per-address
   admission limit bounds attempts. The signature is checked before any key-state answer, so a key ID alone reveals
   nothing.
