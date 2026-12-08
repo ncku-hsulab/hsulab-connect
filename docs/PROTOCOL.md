@@ -727,6 +727,35 @@ to grants bound to that key.
   - **Approved internal endpoints.** `GET /internal/machines/{id}/metrics?range=`, `.../metrics/live` (SSE), and `POST /internal/reports`, whose typed items connect-api consumes.
   - **QUIC accept bursts.** Daemons dial with jittered backoff; the relay raises quic-go's accept queue to 1024.
 
+### 12.1b Change of authority (2026-12-09)
+
+A machine's **authority** is who controls it: a user (`{type:"user", userId}`, a PERSONAL machine) or the laboratory
+(`{type:"lab", userId}`, a LAB machine). `kind` and `ownerUserId` in `machine-policy/1` are derived from it; the
+`userId` is the owner and, for a lab, the recorded administrator who has no rights of its own (Connect checks that).
+The authority, the tuple `(kind, ownerUserId)`, is immutable except through one operation.
+
+- **Operation.** A `machine-policy/1` version whose authority differs from the previous version carries
+  `authorityChange: {to: Authority, acceptance?: Envelope}`. `to` must name the new authority exactly. Without it,
+  a change is refused (`owner_mismatch`). A version that names no change must not carry `authorityChange`
+  (`authority_invalid`).
+- **Signing.** Any one current signer signs the version (the ordinary threshold-1 rule, no special case for LAB).
+- **Target lab.** The new signer set is the current administrator chains (computed by Connect, as the LAB genesis
+  does). No acceptance.
+- **Target user.** The new signer set must be the new user's chain alone (`authority_invalid` otherwise). The version
+  takes effect only with `acceptance`: a signature by a device in the new user's chain over
+  `hsulab.machine-authority-accept/1` `{type, machineId, version, prevHash, offerHash, ownerUserId, acceptedAt}`.
+  `prevHash` is the head the change replaces, `offerHash` is the hash of the version's canonical form with its
+  acceptance removed (the new user accepts exactly what they are shown). Until then the change is pending; it is
+  cancelled by the proposer on the server, and nothing changes on the machine.
+- **Reset.** A version signed by the machine's own key (the local reset path, `cli machinecmd resetlock`) may set any
+  authority without acceptance. The machine's root decides; the server cannot produce that signature.
+- **High risk.** A change of authority is high risk (`HighRisk`): a session key alone never signs it.
+- **Server.** Connect and the relay never sign a change. Portal notifications and the CLI sessions step are outside
+  the protocol.
+
+Tests: `pkg/policy/handover_test.go` (rule table, offer hash, field validation, high-risk), and
+`policy-chain.json` / `session-key.json` vectors (kind recorded as `LAB` in their fixtures).
+
 ### 12.1a Implementation status (T-A, 2026-11-29)
 
 Recorded against the approved items above. "Implemented" means code and tests exist in this repository.
