@@ -159,20 +159,12 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		}
 		root := len(rows) == 0
 		if root {
-			// Chain root on first sign-in (PROTOCOL.md 12.1, 2026-11-30): with a passkey the chain must be rooted
-			// by the passkey (the {passkeyRoot, link} or {chainRoot} bodies). A first-use root here is refused.
-			// Without a passkey, the first-use root needs a sign-in within the last five minutes, from any mode.
-			if p.HasPasskey {
-				return &problemError{
-					status: http.StatusForbidden, code: "passkey_root_required",
-					title: "This account has a passkey, so its chain must be rooted by the passkey",
-				}
-			}
-			if p.AuthTime.IsZero() || s.now().Sub(p.AuthTime) > recentVerification || p.AuthTime.After(s.now().Add(5*time.Minute)) {
-				return &problemError{
-					status: http.StatusForbidden, code: "recent_verification_required",
-					title: "Sign in again to start your device chain",
-				}
+			// Every chain root is a Passkey (PROTOCOL.md 12.1c, M3, user decision 2026-12-09). A CLI key never roots
+			// a chain, with or without a Passkey on the account: the passkey roots the chain (the {passkeyRoot, link}
+			// or {chainRoot} bodies), and an account without one must register a Passkey first.
+			return &problemError{
+				status: http.StatusForbidden, code: "passkey_root_required",
+				title: "A chain must be rooted by a Passkey: add a Passkey to this account first",
 			}
 		}
 		link, _, err := chain.AcceptLink(env, s.policyVerifier())

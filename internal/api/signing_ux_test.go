@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
@@ -14,8 +16,8 @@ import (
 // request that the CLI approves, the dashboard finds a CLI's pending request by key, and a reset can be rooted by a
 // passkey whose signature is the recent check.
 
-// cliRootedChain starts u's chain with a first-use CLI root (u has no passkey yet in Portal's eyes, so the
-// harness's own first-use rule applies) and returns the root key.
+// cliRootedChain gives u's chain a CLI root as an earlier release stored it. The API refuses a CLI root now (M3), so
+// the row is written directly; the chain is then a legacy chain that later passkey operations work on.
 func cliRootedChain(t *testing.T, f *pkFixture, u *pkUser) cliKey {
 	t.Helper()
 	root := newCLIKey(t)
@@ -25,12 +27,14 @@ func cliRootedChain(t *testing.T, f *pkFixture, u *pkUser) cliKey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body := f.postWithToken(f.tokenAt(u, time.Now()), "/api/v1/device-keys", map[string]any{
-		"kind": "CLI", "label": "desktop", "publicKey": policy.EncodeBase64URL(root.pub),
-		"link": policy.Envelope{Payload: policy.EncodeBase64URL(payload), Signatures: []policy.Signature{sig}},
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("first-use root: status %d: %s", status, body)
+	canonical, err := policy.Envelope{Payload: policy.EncodeBase64URL(payload), Signatures: []policy.Signature{sig}}.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Queries().InsertDeviceKeyInGeneration(f.t.Context(), db.InsertDeviceKeyInGenerationParams{
+		UserID: u.id, Kind: "CLI", PublicKey: root.pub, Label: "desktop", ChainSeq: 0, LinkEnvelope: canonical, ChainGeneration: 1,
+	}); err != nil {
+		t.Fatalf("seed CLI root: %v", err)
 	}
 	return root
 }
@@ -234,7 +238,7 @@ func TestResetWithPasskeyRoot(t *testing.T) {
 	status, raw = f.do(http.MethodPost, "/api/v1/device-keys/reset", u, map[string]any{"chainRoot": foreignEnv})
 	f.expectCode(status, raw, http.StatusUnprocessableEntity, "passkey_not_registered")
 
-	// The CLI-root reset still needs auth_time.
+	// A CLI root cannot reset a chain (M3), whatever the sign-in age.
 	cli := newCLIKey(t)
 	payload := linkPayload(t, u, cli, 0, "", "desktop")
 	key := policy.PinnedKey{ID: policy.KeyIDFor(cli.pub), Type: policy.KeyTypeEd25519, Public: cli.pub}
@@ -244,7 +248,7 @@ func TestResetWithPasskeyRoot(t *testing.T) {
 	}
 	rootEnv := policy.Envelope{Payload: policy.EncodeBase64URL(payload), Signatures: []policy.Signature{sig}}
 	status, raw = f.do(http.MethodPost, "/api/v1/device-keys/reset", u, map[string]any{"root": rootEnv})
-	f.expectCode(status, raw, http.StatusForbidden, "recent_verification_required")
+	f.expectCode(status, raw, http.StatusForbidden, "passkey_root_required")
 }
 
 func chainRootDoc(t *testing.T, u *pkUser, at time.Time) []byte {

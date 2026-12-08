@@ -188,7 +188,14 @@ type Client struct {
 	// jwks is the raw P2 key set the keys above were read from. It is stored with each verified
 	// snapshot so that the relay can hand daemons the proof and its keys (PROTOCOL.md 12.1a).
 	jwks []byte
+	// lastApplied is when the last snapshot was applied. Portal re-signs a snapshot (a new issuedAt) only when
+	// asked for one, so PollOnce asks for a full one after proofRefreshAfter (PROTOCOL.md 12.1c).
+	lastApplied time.Time
 }
+
+// proofRefreshAfter is how old the applied snapshot may get before PollOnce asks Portal for a fresh signature.
+// hsulabd trusts a proof for five minutes from its issuedAt; Portal serves a full snapshot at most once a minute.
+const proofRefreshAfter = time.Minute
 
 // NewClient creates a consumer for the Portal origin baseURL (no trailing slash).
 func NewClient(st *store.Store, baseURL, token string, log *slog.Logger, now func() time.Time) *Client {
@@ -206,6 +213,11 @@ func (c *Client) PollOnce(ctx context.Context) error {
 		gen, digest = state.Generation, state.Digest
 	} else if !store.IsNoRows(err) {
 		return err
+	}
+	// An unchanged directory is never re-signed by a long poll (204), so its issuedAt would age past the
+	// daemons' freshness window. Asking without a generation returns a full, freshly signed snapshot.
+	if c.lastApplied.IsZero() || c.now().Sub(c.lastApplied) >= proofRefreshAfter {
+		gen, digest = 0, ""
 	}
 	q := fmt.Sprintf("%s/api/v1/connect-bridge/stream?generation=%d&digest=%s", c.baseURL, gen, digest)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, q, nil)
@@ -242,7 +254,11 @@ func (c *Client) PollOnce(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return fmt.Errorf("directory envelope: %w", err)
 	}
-	return c.Apply(ctx, env)
+	if err := c.Apply(ctx, env); err != nil {
+		return err
+	}
+	c.lastApplied = c.now()
+	return nil
 }
 
 // retryAfter parses a Retry-After value in seconds. A missing or invalid value falls back to one

@@ -104,8 +104,9 @@ func TestSSHCertificates(t *testing.T) {
 	if !ok || c.CertType != ssh.UserCert {
 		t.Fatalf("not a user certificate")
 	}
-	if lifetime := c.ValidBefore - c.ValidAfter; lifetime < 8*3600-120 || lifetime > 8*3600+120 {
-		t.Fatalf("lifetime %d s, want about 8 h", lifetime)
+	// One hour, plus the one-minute clock slack that ValidAfter carries (PROTOCOL.md 12.1c, H4).
+	if lifetime := c.ValidBefore - c.ValidAfter; lifetime < 3600 || lifetime > 3600+120 {
+		t.Fatalf("lifetime %d s, want about 1 h", lifetime)
 	}
 	if !strings.HasPrefix(cert.KeyID, f.users["owner"].id.String()+":owner:") {
 		t.Fatalf("key id %q", cert.KeyID)

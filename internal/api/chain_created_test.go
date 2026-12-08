@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -126,57 +125,44 @@ func TestChainCreatedOnceForRootDocument(t *testing.T) {
 	}
 }
 
-// TestChainCreatedOnceForFirstUseRoot: a user without a passkey starts the chain with a first-use root (the CLI key,
-// trusted on first use with a recent sign-in). That queues connect.chain_created once, method first_use.
-func TestChainCreatedOnceForFirstUseRoot(t *testing.T) {
+// TestCLIRootNeedsPasskey: a CLI key cannot root a chain, with a recent sign-in and with or without a passkey on the
+// account (PROTOCOL.md 12.1c, M3). The refusal queues no connect.chain_created.
+func TestCLIRootNeedsPasskey(t *testing.T) {
 	f := newPKFixture(t)
-	u := f.addUser("first-use-once", false)
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := policy.DeviceLink{
-		Type: policy.TypeDeviceLink, UserID: u.id.String(), ChainSeq: 0, PrevHash: "",
-		NewKey:   policy.SignerRef{KeyID: policy.KeyIDFor(pub), Type: "ed25519", PublicKey: policy.EncodeBase64URL(pub), Label: "first laptop"},
-		NoiseKey: policy.EncodeBase64URL(make([]byte, 32)), Label: "first laptop",
-	}
-	payload, err := jcs.Marshal(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(pub), Type: policy.KeyTypeEd25519, Public: pub}, priv, payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := map[string]any{
-		"kind": "CLI", "label": "first laptop", "publicKey": policy.EncodeBase64URL(pub),
-		"link": policy.NewEnvelope(payload, sig),
-	}
-	// A recent sign-in is required for a first-use root.
-	now := time.Now().Unix()
-	claims := map[string]any{
-		"iss": testIssuer, "aud": testAudience, "sub": u.id.String(), "username": u.name,
-		"roles": []string{}, "admin": false, "sid": "sid-" + u.name, "iat": now, "auth_time": now, "exp": now + 300,
-	}
-	token := signJWT(t, f.key, map[string]any{"alg": "ES256", "kid": testKid, "typ": "JWT"}, claims)
-	post := func() (int, []byte) {
-		return f.postWithToken(token, "/api/v1/device-keys", body)
-	}
-	status, raw := post()
-	if status != http.StatusCreated {
-		t.Fatalf("first-use root: status %d: %s", status, raw)
-	}
-	if n := len(f.chainEvents(u)); n != 1 {
-		t.Fatalf("chain_created events after the first-use root: %d, want 1", n)
-	}
-	if got := f.chainEvents(u)[0]["method"]; got != "first_use" {
-		t.Fatalf("method %v, want first_use", got)
-	}
-	if status, _ := post(); status == http.StatusCreated {
-		t.Fatal("a replayed first-use root was accepted")
-	}
-	if n := len(f.chainEvents(u)); n != 1 {
-		t.Fatalf("chain_created events after a replay: %d, want 1", n)
+	for _, withPasskey := range []bool{false, true} {
+		u := f.addUser(map[bool]string{false: "cli-root-plain", true: "cli-root-passkey"}[withPasskey], withPasskey)
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := policy.DeviceLink{
+			Type: policy.TypeDeviceLink, UserID: u.id.String(), ChainSeq: 0, PrevHash: "",
+			NewKey:   policy.SignerRef{KeyID: policy.KeyIDFor(pub), Type: "ed25519", PublicKey: policy.EncodeBase64URL(pub), Label: "first laptop"},
+			NoiseKey: policy.EncodeBase64URL(make([]byte, 32)), Label: "first laptop",
+		}
+		payload, err := jcs.Marshal(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(pub), Type: policy.KeyTypeEd25519, Public: pub}, priv, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{
+			"kind": "CLI", "label": "first laptop", "publicKey": policy.EncodeBase64URL(pub),
+			"link": policy.NewEnvelope(payload, sig),
+		}
+		now := time.Now().Unix()
+		claims := map[string]any{
+			"iss": testIssuer, "aud": testAudience, "sub": u.id.String(), "username": u.name,
+			"roles": []string{}, "admin": false, "sid": "sid-" + u.name, "iat": now, "auth_time": now, "exp": now + 300,
+		}
+		token := signJWT(t, f.key, map[string]any{"alg": "ES256", "kid": testKid, "typ": "JWT"}, claims)
+		status, raw := f.postWithToken(token, "/api/v1/device-keys", body)
+		f.expectCode(status, raw, http.StatusForbidden, "passkey_root_required")
+		if n := len(f.chainEvents(u)); n != 0 {
+			t.Fatalf("%s: chain_created events after a refused CLI root: %d, want 0", u.name, n)
+		}
 	}
 }
 
@@ -191,67 +177,17 @@ func TestChainCreatedNotQueuedByMachineLinks(t *testing.T) {
 	}
 }
 
-// TestChainResetQueuesCreatedAfterResetAndGatesReset: a reset queues connect.chain_created for the new root, and,
-// when CONNECT_CHAIN_RESET_NOTIFY is on, connect.chain_reset first, so the sequence in the outbox is reset, then
-// created. With the flag off, no chain_reset is queued.
-func TestChainResetQueuesCreatedAfterResetAndGatesReset(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
-		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
-			f := newFixtureOpts(t, nil, func(c *api.Config) { c.ChainResetNotify = enabled })
-			root := newRootEnvelope(t, f, "owner")
-			fresh := func(m map[string]any) { m["auth_time"] = time.Now().Unix() }
-			r := f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
-				map[string]string{"Authorization": "Bearer " + f.token("owner", fresh)})
-			f.expect(r, http.StatusCreated, "reset")
-			var created struct {
-				ID string `json:"id"`
-			}
-			mustJSON(t, r.body, &created)
-
-			if n := countOutboxPrefix(t, f, "connect.chain_created:"+created.ID); n != 1 {
-				t.Fatalf("chain_created for the new root: %d, want 1", n)
-			}
-			resetID := "connect.chain_reset:" + created.ID
-			if !enabled {
-				if n := countOutboxPrefix(t, f, resetID); n != 0 {
-					t.Fatalf("chain_reset queued while the flag is off: %d", n)
-				}
-				return
-			}
-			if n := countOutboxPrefix(t, f, resetID); n != 1 {
-				t.Fatalf("chain_reset for the reset: %d, want 1", n)
-			}
-			var resetSeq, createdSeq int64
-			if err := f.st.Pool().QueryRow(context.Background(), "SELECT seq FROM bridge_outbox WHERE id = $1", resetID).Scan(&resetSeq); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.st.Pool().QueryRow(context.Background(), "SELECT seq FROM bridge_outbox WHERE id LIKE $1", "connect.chain_created:"+created.ID+"%").Scan(&createdSeq); err != nil {
-				t.Fatal(err)
-			}
-			var resetData, createdData []byte
-			if err := f.st.Pool().QueryRow(context.Background(), "SELECT payload FROM bridge_outbox WHERE id = $1", resetID).Scan(&resetData); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.st.Pool().QueryRow(context.Background(), "SELECT payload FROM bridge_outbox WHERE id LIKE $1", "connect.chain_created:"+created.ID+"%").Scan(&createdData); err != nil {
-				t.Fatal(err)
-			}
-			var rev, cev struct {
-				Data map[string]any `json:"data"`
-			}
-			mustJSON(t, resetData, &rev)
-			mustJSON(t, createdData, &cev)
-			assertExactKeys(t, rev.Data, "chainRootKeyId", "reason")
-			if rev.Data["reason"] != "reset" {
-				t.Fatalf("chain_reset reason %v", rev.Data["reason"])
-			}
-			if v, ok := rev.Data["chainRootKeyId"].(string); !ok || !strings.HasPrefix(v, "sha256:") || len(v) != 71 {
-				t.Fatalf("chain_reset chainRootKeyId %v, want the replaced root as sha256:<64 hex>", rev.Data["chainRootKeyId"])
-			}
-			assertExactKeys(t, cev.Data, "chainRootKeyId", "deviceLabel", "method")
-			if resetSeq >= createdSeq {
-				t.Fatalf("chain_reset (seq %d) must be queued before chain_created (seq %d)", resetSeq, createdSeq)
-			}
-		})
+// TestCLIResetIsRefusedWithoutNotices: a reset whose new root is a CLI key is refused (M3), so it queues neither
+// connect.chain_reset nor connect.chain_created. A passkey reset is covered by the passkey fixture tests.
+func TestCLIResetIsRefusedWithoutNotices(t *testing.T) {
+	f := newFixtureOpts(t, nil, func(c *api.Config) { c.ChainResetNotify = true })
+	root := newRootEnvelope(t, f, "owner")
+	fresh := func(m map[string]any) { m["auth_time"] = time.Now().Unix() }
+	r := f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
+		map[string]string{"Authorization": "Bearer " + f.token("owner", fresh)})
+	expectProblem(t, r, http.StatusForbidden, "passkey_root_required")
+	if n := countOutboxPrefix(t, f, "connect.chain_reset:"); n != 0 {
+		t.Fatalf("chain_reset notices after a refused reset: %d, want 0", n)
 	}
 }
 

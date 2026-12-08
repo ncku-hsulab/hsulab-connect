@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,6 +31,8 @@ type portal struct {
 	priv ed25519.PrivateKey
 	next []byte
 	srv  *httptest.Server
+	// queries records the raw query of every stream request (generation and digest).
+	queries []string
 }
 
 func newPortal(t *testing.T) *portal {
@@ -47,6 +51,7 @@ func newPortal(t *testing.T) *portal {
 		case "/api/v1/connect-bridge/stream":
 			p.mu.Lock()
 			body := p.next
+			p.queries = append(p.queries, r.URL.RawQuery)
 			p.mu.Unlock()
 			if body == nil {
 				w.WriteHeader(http.StatusNoContent)
@@ -260,3 +265,42 @@ func TestRejectsDigestMismatch(t *testing.T) {
 }
 
 var _ = store.IsNoRows
+
+// TestRefreshesUnchangedProof: an unchanged directory gets a fresh Portal signature. Within proofRefreshAfter the poll
+// names the stored generation and digest (a 204 is fine); after it, the poll asks for a full snapshot with no
+// generation, so Portal re-signs it with a new issuedAt (PROTOCOL.md 12.1c).
+func TestRefreshesUnchangedProof(t *testing.T) {
+	st := storetest.Open(t)
+	p := newPortal(t)
+	in := snapshotInput{Users: []map[string]any{}, Roles: []map[string]any{}, RevokedSessions: []map[string]any{}, MachineRoutes: []map[string]any{}}
+	p.serve(p.sign(t, 1, in))
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	client := directory.NewClient(st, p.srv.URL, "token", slog.Default(), func() time.Time { return now })
+	if err := client.PollOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.serve(nil)
+	now = now.Add(30 * time.Second)
+	if err := client.PollOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(31 * time.Second)
+	if err := client.PollOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	queries := append([]string(nil), p.queries...)
+	p.mu.Unlock()
+	if len(queries) != 3 {
+		t.Fatalf("stream requests %d, want 3", len(queries))
+	}
+	if queries[0] != "generation=0&digest=" {
+		t.Fatalf("first poll %q, want a full snapshot", queries[0])
+	}
+	if !strings.HasPrefix(queries[1], "generation=1&digest=") {
+		t.Fatalf("poll within the refresh window %q, want the stored generation", queries[1])
+	}
+	if queries[2] != "generation=0&digest=" {
+		t.Fatalf("poll after the refresh window %q, want a full snapshot", queries[2])
+	}
+}

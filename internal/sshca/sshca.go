@@ -22,8 +22,9 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
-// CertLifetime is the user certificate lifetime (8 h, design section 4.6).
-const CertLifetime = 8 * time.Hour
+// CertLifetime is the user certificate lifetime. One hour (PROTOCOL.md 12.1c, H4): a revoked or disabled person
+// keeps a certificate for at most this long, and clients mint a new one before it ends.
+const CertLifetime = time.Hour
 
 // clockSlack is subtracted from ValidAfter to tolerate small clock differences on targets.
 const clockSlack = time.Minute
@@ -116,7 +117,7 @@ func (a *Authority) CAPublicKey(_ context.Context) (string, error) {
 	return a.public, nil
 }
 
-// Sign certifies a user public key for 8 hours. Only ed25519 and ecdsa-sha2-nistp256 keys are accepted.
+// Sign certifies a user public key for CertLifetime (or until ValidUntil, when earlier). Only ed25519 and ecdsa-sha2-nistp256 keys are accepted.
 func (a *Authority) Sign(_ context.Context, req Request) (Result, error) {
 	if len(req.Principals) == 0 {
 		return Result{}, errors.New("sshca: no principals")

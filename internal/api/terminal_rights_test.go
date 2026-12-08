@@ -78,9 +78,9 @@ func TestPolicyDroppingSSHGrantEndsTerminalKeys(t *testing.T) {
 	}
 }
 
-// TestChainResetEndsTerminalKeys checks that a chain reset ends the user's live browser terminal keys with reason
-// rights_reduced (PROTOCOL.md 12.8), like the device keys the reset replaces.
-func TestChainResetEndsTerminalKeys(t *testing.T) {
+// TestCLIResetLeavesTerminalKeys: a reset whose root is a CLI key is refused (M3), so the owner's live browser terminal
+// keys stay live. A chain reset that does end them is a passkey reset (PROTOCOL.md 12.8).
+func TestCLIResetLeavesTerminalKeys(t *testing.T) {
 	f := newFixture(t)
 	gpu := f.enrollMachine("owner", "gpu-reset", "PERSONAL")
 	owner := f.users["owner"]
@@ -94,13 +94,13 @@ func TestChainResetEndsTerminalKeys(t *testing.T) {
 	fresh := func(m map[string]any) { m["auth_time"] = time.Now().Unix() }
 	r := f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
 		map[string]string{"Authorization": "Bearer " + f.token("owner", fresh)})
-	f.expect(r, http.StatusCreated, "chain reset")
+	expectProblem(t, r, http.StatusForbidden, "passkey_root_required")
 
 	var reason *string
 	if err := f.st.Pool().QueryRow(f.t.Context(), `SELECT revoke_reason FROM terminal_keys WHERE user_id = $1`, owner.id).Scan(&reason); err != nil {
 		t.Fatal(err)
 	}
-	if reason == nil || *reason != "rights_reduced" {
-		t.Fatalf("owner's terminal key after the chain reset: revoke_reason %v", reason)
+	if reason != nil {
+		t.Fatalf("owner's terminal key after a refused reset: revoke_reason %v, want none", *reason)
 	}
 }

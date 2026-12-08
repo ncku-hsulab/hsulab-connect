@@ -161,7 +161,8 @@ func (f *fixture) seedDirectory() {
 	}
 }
 
-// registerChainRoot posts the self-signed root link of a user's CLI key through the API.
+// registerChainRoot seeds a user's chain with the self-signed CLI root of their CLI key. Since M3 (PROTOCOL.md
+// 12.1c) the API refuses a CLI root (TestCLIRootRefused), so the fixture writes the row an earlier release stored.
 func (f *fixture) registerChainRoot(name string) {
 	u := f.users[name]
 	link := policy.DeviceLink{
@@ -172,15 +173,17 @@ func (f *fixture) registerChainRoot(name string) {
 	}
 	env := f.signEd(u, link)
 	u.rootLink = env
-	res := f.call("POST", "/api/v1/device-keys", name, map[string]any{
-		"kind": "CLI", "label": "laptop", "publicKey": policy.EncodeBase64URL(u.pub), "link": env,
-	})
-	f.expect(res, http.StatusCreated, "register chain root for "+name)
-	var body struct {
-		ID string `json:"id"`
+	canonical, err := env.Canonical()
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	mustJSON(f.t, res.body, &body)
-	u.dkID = uuid.MustParse(body.ID)
+	root, err := f.st.Queries().InsertDeviceKeyInGeneration(f.t.Context(), db.InsertDeviceKeyInGenerationParams{
+		UserID: u.id, Kind: "CLI", PublicKey: u.pub, Label: "laptop", ChainSeq: 0, LinkEnvelope: canonical, ChainGeneration: 1,
+	})
+	if err != nil {
+		f.t.Fatalf("seed chain root for %s: %v", name, err)
+	}
+	u.dkID = root.ID
 }
 
 // signEd signs a document with an Ed25519 user key and returns the envelope as a JSON-ready value.

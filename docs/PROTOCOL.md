@@ -253,7 +253,7 @@ Operations and their paths match the design's §4.3 table; section 12 lists the 
   from `POST /machines/{id}/policy` or from approving a request with a signed policy.
 - **Presence and metrics** come from the relay (section 7), not from Postgres. Inventory is written
   only when `inventory_hash` changes.
-- **SSH certificates.** Eight hours. Principals are the accounts in the target's signed policy
+- **SSH certificates.** One hour (`sshca.CertLifetime`, 12.1c). Principals are the accounts in the target's signed policy
   that the caller's grant allows. Key ID is `userId:grantId:deviceKeyId`.
 
 ## 6. Portal endpoints P1–P7 as Connect uses them
@@ -726,6 +726,41 @@ to grants bound to that key.
   - **Metrics rings.** Rings grow lazily, so idle machines don't pre-allocate 1440 slots.
   - **Approved internal endpoints.** `GET /internal/machines/{id}/metrics?range=`, `.../metrics/live` (SSE), and `POST /internal/reports`, whose typed items connect-api consumes.
   - **QUIC accept bursts.** Daemons dial with jittered backoff; the relay raises quic-go's accept queue to 1024.
+
+### 12.1c Zero-trust fixes (H1–H4, M3, M6, 2026-12-09)
+
+- **H1 freshness.** Portal answers an unchanged P1 generation with 204 and a full snapshot at most once a
+  minute (contract unchanged; `issuedAt` is already in the signed body, `stream-routes.ts`). Connect asks for
+  a full snapshot (`generation=0`) when its applied copy is older than one minute (`directory/stream.go`,
+  `proofRefreshAfter`), so the stored envelope keeps a moving `issuedAt`. hsulabd treats a snapshot as fresh for
+  `CacheTTL` (5 min) after its `issuedAt`, refuses snapshots more than 2 min in the future, and keeps a persisted
+  watermark (generation and issuedAt) in `directory-state.json` so an older snapshot is refused after a restart.
+  Compatibility: deploy Connect before hsulabd. If Connect cannot be reached for about 5 minutes, grants fail
+  closed.
+- **H2 Portal keys from the origin.** hsulabd fetches the stream keys only from its configured Portal origin over
+  HTTPS (`GET /api/v1/connect-bridge/stream-keys`, `directory.FetchStreamKeys`). A failed fetch is retried after
+  one minute, and the keys are refreshed hourly. `PortalKeys` sent by the relay are ignored. The trusted set only
+  grows (`KeySet.AcceptOrigin`). A proof signed by an unknown key waits for the origin fetch.
+- **H3 not implemented.** Binding the SSH identity to a chain device key needs a contract change: the CLI uses a
+  separate `id_ed25519` and sends no `deviceKeyId`, and the browser terminal uses a separate WebCrypto SSH key.
+  This needs a decision from the user before implementation.
+- **H4 user grants follow the directory.** A user grant (role grants already failed closed) matches only while its
+  grantee is an active account in the verified directory. Index entries are skipped when the directory is not
+  fresh, and the certificate `ValidBefore` is the earlier of the grant expiry and the directory's fresh-until time.
+  A disabled user therefore loses new access at the next directory refresh, and no later than the end of the
+  fresh window.
+- **SSH certificate lifetime.** One hour (`sshca.CertLifetime`; was eight hours in section 5). Terminal certificates
+  keep the `source-address` critical option.
+- **M3 Passkey first.** A chain root must be a Passkey. Connect refuses a CLI root on creation and on reset with
+  `passkey_root_required` (403); the root branch of `resetRoot` accepts only the Passkey chain root. The CLI no
+  longer creates the first root: `hsulab device link` for an account without a Passkey opens the Portal page
+  `/security/passkeys` and stops with a zh-Hant message. An older CLI that still posts a CLI root receives the 403.
+- **M6 verified, not fixed.** Revocation and account removal change new authorizations only. No code in hsulabd
+  terminates live sshd sessions when a key is revoked or an account is removed. A live session lasts until its own
+  disconnect, and the one-hour certificate lifetime bounds only new sessions. Killing live sessions needs session
+  tracking and remains open.
+- **Admin roster (design only).** The admin roster is not implemented in this pass. It needs a Portal signing UI
+  (dashboard owned by another worker) and a bootstrap decision. Until then, the current admins keep working.
 
 ### 12.1b Change of authority (2026-12-09)
 

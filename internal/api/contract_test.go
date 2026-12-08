@@ -163,32 +163,17 @@ func TestAccountRemovalForwardedOnceAndReplayRejected(t *testing.T) {
 	expectProblem(t, r, http.StatusConflict, "removal_replayed")
 }
 
-// TestChainResetNeedsRecentSignIn: a reset without a recent auth_time is refused; with one, the new root
-// becomes the live chain and the old keys are revoked.
-func TestChainResetNeedsRecentSignIn(t *testing.T) {
+// TestChainResetRefusesCLIRoot: a reset needs a Passkey-signed chain root, whatever the sign-in age (M3).
+func TestChainResetRefusesCLIRoot(t *testing.T) {
 	f := newFixture(t)
 	root := newRootEnvelope(t, f, "owner")
-	// A token without auth_time is not a recent sign-in, so the reset must be refused.
-	stale := func(m map[string]any) { delete(m, "auth_time") }
-	r := f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
-		map[string]string{"Authorization": "Bearer " + f.token("owner", stale)})
-	expectProblem(t, r, http.StatusForbidden, "recent_verification_required")
-
-	fresh := func(m map[string]any) { m["auth_time"] = time.Now().Unix() }
-	r = f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
-		map[string]string{"Authorization": "Bearer " + f.token("owner", fresh)})
-	f.expect(r, http.StatusCreated, "reset")
-	list := f.call("GET", "/api/v1/device-keys", "owner", nil)
-	f.expect(list, http.StatusOK, "device keys after reset")
-	var keys struct {
-		Items []struct {
-			ChainSeq int     `json:"chainSeq"`
-			Revoked  *string `json:"revokedAt"`
-		} `json:"items"`
-	}
-	mustJSON(t, list.body, &keys)
-	if len(keys.Items) != 1 || keys.Items[0].ChainSeq != 0 || keys.Items[0].Revoked != nil {
-		t.Fatalf("live chain after reset: %s", list.body)
+	for _, mutate := range []func(map[string]any){
+		func(m map[string]any) { delete(m, "auth_time") },
+		func(m map[string]any) { m["auth_time"] = time.Now().Unix() },
+	} {
+		r := f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
+			map[string]string{"Authorization": "Bearer " + f.token("owner", mutate)})
+		expectProblem(t, r, http.StatusForbidden, "passkey_root_required")
 	}
 }
 

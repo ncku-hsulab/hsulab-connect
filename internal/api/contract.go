@@ -980,8 +980,8 @@ type resetRootKey struct {
 	envelope            []byte
 }
 
-// resetRoot checks the new root of a reset: exactly one of a CLI root link (with auth_time within 5 minutes) or a
-// passkey-signed chain root (issuedAt within 5 minutes, the passkey registered to the caller).
+// resetRoot checks the new root of a reset: a passkey-signed chain root (issuedAt within 5 minutes, the passkey
+// registered to the caller). A CLI root link is refused (M3).
 func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (resetRootKey, error) {
 	if present(cliRoot) == present(chainRoot) {
 		return resetRootKey{}, unprocessable("root_invalid", "send exactly one of root and chainRoot")
@@ -1018,29 +1018,12 @@ func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (res
 			publicKey: key.Public, credentialID: cid, envelope: canonical,
 		}, nil
 	}
-	if p.AuthTime.IsZero() || s.now().Sub(p.AuthTime) > recentVerification || p.AuthTime.After(s.now().Add(5*time.Minute)) {
-		return resetRootKey{}, &problemError{status: http.StatusForbidden, code: "recent_verification_required", title: "Sign in again to reset the chain"}
+	// A chain is only ever rooted by a registered Passkey (PROTOCOL.md 12.1c, M3, 2026-12-09). A CLI root link is
+	// refused here as it is at creation, whatever the sign-in age.
+	return resetRootKey{}, &problemError{
+		status: http.StatusForbidden, code: "passkey_root_required",
+		title: "A chain must be rooted by a Passkey: add a Passkey to this account first",
 	}
-	env, err := policy.DecodeEnvelope(cliRoot)
-	if err != nil {
-		return resetRootKey{}, unprocessable("document_invalid", err.Error())
-	}
-	link, _, err := policy.NewDeviceChain(p.UserID.String()).AcceptLink(env, s.policyVerifier())
-	if err != nil {
-		return resetRootKey{}, rejectPolicy(err)
-	}
-	if link.ChainSeq != 0 || link.Kind == policy.KindMachine {
-		return resetRootKey{}, unprocessable("root_invalid", "a reset needs a CLI root link")
-	}
-	pub, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
-	if err != nil || len(pub) != 32 {
-		return resetRootKey{}, unprocessable("device_key_kind_unsupported", "the root key must be Ed25519")
-	}
-	canonical, err := env.Canonical()
-	if err != nil {
-		return resetRootKey{}, internalErr(err)
-	}
-	return resetRootKey{kind: "CLI", label: link.Label, method: "first_use", publicKey: pub, envelope: canonical}, nil
 }
 
 // Compile-time guard that the accessview package stays in use by this file.

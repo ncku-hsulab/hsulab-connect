@@ -72,7 +72,11 @@ func TestTerminalCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(c.ValidBefore) != expires.Unix() {
-		t.Fatalf("certificate ends at %d, want the terminal key's expiry %d", c.ValidBefore, expires.Unix())
+	// The certificate ends at the earlier of one hour and the terminal key's expiry (PROTOCOL.md 12.8, 12.1c).
+	if int64(c.ValidBefore) > expires.Unix() {
+		t.Fatalf("certificate ends at %d, after the terminal key's expiry %d", c.ValidBefore, expires.Unix())
+	}
+	if until := time.Until(time.Unix(int64(c.ValidBefore), 0)); until < 55*time.Minute || until > time.Hour+time.Minute {
+		t.Fatalf("certificate ends in %s, want about one hour", until)
 	}
 }

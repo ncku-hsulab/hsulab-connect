@@ -137,27 +137,15 @@ func TestResetRefusesAPasskeyRevokedBefore(t *testing.T) {
 	}
 }
 
-func TestResetWithTheSameCLIKey(t *testing.T) {
+// TestResetWithCLIKeyRefused: a CLI key, even the live root, cannot reset the chain (M3). The reset needs a Passkey.
+func TestResetWithCLIKeyRefused(t *testing.T) {
 	f := newPKFixture(t)
 	u := f.addUser("same-cli", false)
 	cli := cliRootedChain(t, f, u)
-	// `hsulab device reset` with the key that is the live root: carried, still one live key.
 	status, raw := cliReset(t, f, u, cli)
-	if status != http.StatusCreated {
-		t.Fatalf("reset with the live CLI key: %d %s", status, raw)
-	}
+	f.expectCode(status, raw, http.StatusForbidden, "passkey_root_required")
 	root, items := f.listKeys(u)
 	if root != policy.KeyIDFor(cli.pub) || liveKeys(items) != 1 {
-		t.Fatalf("root %s, live %d", root, liveKeys(items))
+		t.Fatalf("root %s, live %d after a refused reset", root, liveKeys(items))
 	}
-	if n := keyRevocations(t, f, policy.KeyIDFor(cli.pub)); n != 0 {
-		t.Fatalf("carried CLI key announced revoked %d times", n)
-	}
-	// A new key replaces it; the old one, now revoked, cannot root a chain again.
-	next := newCLIKey(t)
-	if status, raw := cliReset(t, f, u, next); status != http.StatusCreated {
-		t.Fatalf("reset with a new CLI key: %d %s", status, raw)
-	}
-	status, raw = cliReset(t, f, u, cli)
-	f.expectCode(status, raw, http.StatusConflict, "root_key_revoked")
 }
