@@ -2343,7 +2343,8 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   keys ended with reason `rights_reduced`: all of the user's keys after a demotion, the machine's keys after a grant
   revocation. Each one is a device-key revocation item carrying `reason`; the relay cuts the browser stream with reason
   `reduced`, and hsulabd closes the SSH session. Connect audits `terminal_key.revoked` once per event with the count. A
-  demotion ends the keys of every machine, not only lab machines: the user registers a new key after a fresh Passkey
+  demotion ends the keys of every machine, not only lab machines (a chain reset or automation inactivity, which end the
+  user's device chain, end all of the user's terminal keys the same way, 2026-12-08): the user registers a new key after a fresh Passkey
   check. A disabled user's keys end as `user_disabled`.
 - `POST /ssh/certificates` accepts a live terminal key of the caller for that machine as `deviceKeyId`, named by its
   row ID (`POST /terminal-keys` returns it as `id`), like device keys. The certificate key ID is

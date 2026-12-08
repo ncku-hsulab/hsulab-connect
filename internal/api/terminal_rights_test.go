@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 )
@@ -74,5 +75,32 @@ func TestPolicyDroppingSSHGrantEndsTerminalKeys(t *testing.T) {
 	}
 	if reason == nil || *reason != "rights_reduced" {
 		t.Fatalf("terminal key after the policy dropped the SSH grant: revoke_reason %v", reason)
+	}
+}
+
+// TestChainResetEndsTerminalKeys checks that a chain reset ends the user's live browser terminal keys with reason
+// rights_reduced (PROTOCOL.md 12.8), like the device keys the reset replaces.
+func TestChainResetEndsTerminalKeys(t *testing.T) {
+	f := newFixture(t)
+	gpu := f.enrollMachine("owner", "gpu-reset", "PERSONAL")
+	owner := f.users["owner"]
+	if _, err := f.st.Pool().Exec(f.t.Context(), `INSERT INTO terminal_keys
+		(user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document, issued_at, open_until, expires_at)
+		VALUES ($1, $2, $3, $4, $4, 'terminal', 'sid-owner-reset', $5, '\x00', now(), now() + interval '10 minutes', now() + interval '1 hour')`,
+		owner.id, gpu, "sha256:"+strings.Repeat("f", 64), []byte(strings.Repeat("f", 32)), "sha256:"+strings.Repeat("e", 64)); err != nil {
+		t.Fatal(err)
+	}
+	root := newRootEnvelope(t, f, "owner")
+	fresh := func(m map[string]any) { m["auth_time"] = time.Now().Unix() }
+	r := f.callWith("POST", "/api/v1/device-keys/reset", "", map[string]any{"root": root},
+		map[string]string{"Authorization": "Bearer " + f.token("owner", fresh)})
+	f.expect(r, http.StatusCreated, "chain reset")
+
+	var reason *string
+	if err := f.st.Pool().QueryRow(f.t.Context(), `SELECT revoke_reason FROM terminal_keys WHERE user_id = $1`, owner.id).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason == nil || *reason != "rights_reduced" {
+		t.Fatalf("owner's terminal key after the chain reset: revoke_reason %v", reason)
 	}
 }

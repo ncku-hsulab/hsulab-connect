@@ -60,6 +60,11 @@ func RevokeChain(ctx context.Context, q *db.Queries, actor, userID uuid.UUID, op
 		}
 		n += len(ids)
 	}
+	// The chain's rights end with it, so the user's browser terminal keys end too (PROTOCOL.md 12.8, reason
+	// rights_reduced). This runs even when no device key was revoked: a live terminal key is a right of its own.
+	if _, err := sessionkeys.RevokeTerminalsForRights(ctx, q, userID, nil); err != nil {
+		return nil, 0, err
+	}
 	return rows, n, nil
 }
 
