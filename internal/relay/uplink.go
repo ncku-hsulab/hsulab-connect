@@ -39,6 +39,9 @@ type auditItem struct {
 	MachineID string `json:"machineId"`
 	Action    string `json:"action"`
 	Transport string `json:"transport"`
+	// UserID and GrantID name the requester of a data stream (browser streams); empty for machine sessions.
+	UserID  string `json:"userId,omitempty"`
+	GrantID string `json:"grantId,omitempty"`
 }
 
 // uplink queues outgoing batches and posts them to connect-api.
@@ -71,11 +74,14 @@ func (u *uplink) presence(machineID string, online bool, transport string, addrs
 
 // audit queues an audit event for a machine session.
 func (u *uplink) audit(action, machineID, transport string) {
+	u.auditEvent(auditItem{At: nowString(), MachineID: machineID, Action: action, Transport: transport})
+}
+
+// auditEvent queues one audit event.
+func (u *uplink) auditEvent(item auditItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
-	u.auditQ = appendBounded(u.auditQ, auditItem{
-		At: nowString(), MachineID: machineID, Action: action, Transport: transport,
-	}, u.r.metrics.uplinkDropped)
+	u.auditQ = appendBounded(u.auditQ, item, u.r.metrics.uplinkDropped)
 }
 
 // report queues a typed report (inventory, host keys, policy results, command results, grant

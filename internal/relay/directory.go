@@ -36,7 +36,9 @@ type directory struct {
 	pendingRemovals map[string]map[string]pendingRemoval
 	// portalPins is the newest Portal key pin envelope of each machine, replayed on every Welcome.
 	portalPins map[string][]byte
-	lastSeq    uint64
+	// terminalKeys holds the live browser terminal keys by key ID (PROTOCOL.md 12.8).
+	terminalKeys map[string]terminalKeyRec
+	lastSeq      uint64
 }
 
 // pendingRemoval is an account removal waiting for the machine's AccountRemovalResult.
@@ -123,6 +125,7 @@ func newDirectory() *directory {
 		reductions:      make(map[string]map[string]reductionRec),
 		pendingRemovals: make(map[string]map[string]pendingRemoval),
 		portalPins:      make(map[string][]byte),
+		terminalKeys:    make(map[string]terminalKeyRec),
 	}
 }
 

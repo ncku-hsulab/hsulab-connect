@@ -57,6 +57,7 @@ type relayMetrics struct {
 	goodbyes         *counterVec
 	refused          *counterVec
 	opened           *counterVec
+	browserStreams   *counterVec
 	bytes            *counterVec
 	replacements     *counter
 	migrations       *counter
@@ -77,6 +78,7 @@ func newRelayMetrics() *relayMetrics {
 		goodbyes:         newCounterVec("relay_goodbye_total", "Goodbye messages sent, by reason.", "reason"),
 		refused:          newCounterVec("relay_streams_refused_total", "Data streams refused without data, by reason.", "reason"),
 		opened:           newCounterVec("relay_streams_opened_total", "Data streams spliced to a target, by kind.", "kind"),
+		browserStreams:   newCounterVec("relay_browser_streams_total", "Browser endpoint streams, by result: opened or the refusal code.", "result"),
 		bytes:            newCounterVec("relay_bytes_total", "Bytes copied by splices, by direction.", "direction"),
 		replacements:     &counter{name: "relay_session_replacements_total", help: "Sessions replaced by a different path ID (flagged in audit)."},
 		migrations:       &counter{name: "relay_session_migrations_total", help: "Control stream migrations to another carrier."},
@@ -97,6 +99,7 @@ func (m *relayMetrics) write(w io.Writer) {
 	writeCounterVec(w, m.goodbyes)
 	writeCounterVec(w, m.refused)
 	writeCounterVec(w, m.opened)
+	writeCounterVec(w, m.browserStreams)
 	writeCounterVec(w, m.bytes)
 	writeCounter(w, m.replacements)
 	writeCounter(w, m.migrations)

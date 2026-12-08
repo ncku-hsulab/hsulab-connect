@@ -21,4 +21,6 @@ The production manifests, Flux delivery, receiver steps, Secrets, DNS and the op
 | `HSULAB_PORTAL_BRIDGE_URL` | api | in-cluster Portal API (falls back to `CONNECT_PORTAL_ORIGIN`) |
 | `/migrations` | migration Job (`hsulab-connect migrate`) | image |
 
+The relay's browser endpoint (web terminal, `docs/PROTOCOL.md` 12.8) is off unless `HSULAB_RELAY_BROWSER_ADDR` is set (for example `:8090`, plain HTTP, path `/v1/browser` only). apps-wan Traefik terminates TLS for `connect.hsulab.net` and routes `/v1/browser` there. `HSULAB_RELAY_BROWSER_ORIGINS` is required with it: a comma list of exact `Origin` values (production `https://portal.hsulab.net`). The client address is read from `X-Forwarded-For` only when the peer is in `HSULAB_RELAY_PROXY_TRUSTED_CIDRS`, the same list that trusts PROXY headers on TCP 443.
+
 `hsulab-connect migrate` runs the goose migrations once and sets `statement_timeout=0` for its session. The Portal release Job calls it. Serving pods never migrate (`CONNECT_MIGRATE=false`). The image also needs PROXY v2 parsing on the relay TCP listener, the `HSULAB_PORTAL_BRIDGE_URL` client, and `X-HsuLab-Route` handling on `:8080`.

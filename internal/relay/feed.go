@@ -161,6 +161,8 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 		return r.applyAccountConfirm(head, raw)
 	case kindPortalKeyPin:
 		return r.applyPortalKeyPin(head, raw)
+	case kindTerminalKey:
+		return r.applyTerminalKey(head, raw)
 	default:
 		return nil
 	}

@@ -2372,6 +2372,13 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   `browser_user_disabled`, `browser_limit`. After the splice, the existing stream refusal codes travel the same way
   (for example `target_offline`). Close code 1000 is a normal end. The browser shows the code's message and never
   retries on its own.
+- **Cuts during a session** also close with 4403 and a reason: `revoked`, `user_disabled`, `reduced`, `removed`,
+  `shutdown`, `browser_key_expired`. Only the expected endings (shell exit, target closed) close with 1000.
+- **Origin** is checked after the upgrade (close 4403 `browser_origin`), since an HTTP 403 shows the page only a 1006.
+- **Bad signatures do not block the source address.** Many people share one campus or NAT address; the per-address
+  admission limit bounds attempts. The signature is checked before any key-state answer, so a key ID alone reveals
+  nothing.
+- **Hello timeout** is 10 seconds (`browser_hello_invalid`).
 - **Implicit Passkey root.** A web-only account whose chain is only an implicit Passkey root may sign a terminal
   key. The 12.3.4 rule applies: the root is trusted through the terminal key itself or its delegation, signed by
   that same Passkey (`policy.VerifyChainProof`, then `VerifyTerminalKey`).

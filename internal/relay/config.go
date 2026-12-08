@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,12 @@ type Config struct {
 	InternalAddr string
 	// MetricsAddr serves Prometheus text metrics on an internal port.
 	MetricsAddr string
+	// BrowserAddr is the plain-HTTP listener of the browser endpoint /v1/browser (PROTOCOL.md 12.8).
+	// apps-wan Traefik terminates TLS in front of it. Empty disables the endpoint.
+	BrowserAddr string
+	// BrowserOrigins are the exact Origin values the browser endpoint accepts (production:
+	// https://portal.hsulab.net). Required when BrowserAddr is set.
+	BrowserOrigins []string
 
 	// CertFile and KeyFile are the public relay certificate (cert-manager). Read at start.
 	CertFile string
@@ -67,7 +74,8 @@ type Config struct {
 	InsecureInternal bool
 
 	// ProxyTrusted lists the peers whose PROXY protocol header (v1 or v2) is read on the public TCP port
-	// (HSULAB_RELAY_PROXY_TRUSTED_CIDRS). Empty disables the feature: every PROXY header is refused.
+	// (HSULAB_RELAY_PROXY_TRUSTED_CIDRS), and whose X-Forwarded-For is read on the browser endpoint. Empty
+	// disables the feature: every PROXY header is refused and X-Forwarded-For is ignored.
 	ProxyTrusted []netip.Prefix
 
 	// LogLevel is debug, info, warn or error.
@@ -108,6 +116,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		"TRAEFIK_ADDR":            &cfg.TraefikAddr,
 		"INTERNAL_ADDR":           &cfg.InternalAddr,
 		"METRICS_ADDR":            &cfg.MetricsAddr,
+		"BROWSER_ADDR":            &cfg.BrowserAddr,
 		"CERT_FILE":               &cfg.CertFile,
 		"KEY_FILE":                &cfg.KeyFile,
 		"INTERNAL_CERT_FILE":      &cfg.InternalCertFile,
@@ -126,6 +135,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	if v := get("LAN_CANDIDATES"); v != "" {
 		cfg.LANCandidates = splitList(v)
+	}
+	if v := get("BROWSER_ORIGINS"); v != "" {
+		cfg.BrowserOrigins = splitList(v)
 	}
 	if v := get("MAX_STREAMS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -216,6 +228,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s%s: must be host:port: %w", EnvPrefix, name, err)
 		}
 	}
+	if err := c.validateBrowser(); err != nil {
+		return err
+	}
 	for _, lan := range c.LANCandidates {
 		if _, port, err := net.SplitHostPort(lan); err != nil || port == "" {
 			return fmt.Errorf("%sLAN_CANDIDATES: %q must be host:port", EnvPrefix, lan)
@@ -261,6 +276,30 @@ func (c Config) Validate() error {
 	}
 	if !strings.HasPrefix(c.FeedURL, "https://") {
 		return fmt.Errorf("%sFEED_URL must use https", EnvPrefix)
+	}
+	return nil
+}
+
+// validateBrowser checks the browser endpoint settings. An origin is a scheme and host only, as browsers
+// send it: compared byte for byte with the Origin header.
+func (c Config) validateBrowser() error {
+	if c.BrowserAddr == "" {
+		if len(c.BrowserOrigins) > 0 {
+			return fmt.Errorf("%sBROWSER_ORIGINS is set but %sBROWSER_ADDR is empty", EnvPrefix, EnvPrefix)
+		}
+		return nil
+	}
+	if _, _, err := net.SplitHostPort(c.BrowserAddr); err != nil {
+		return fmt.Errorf("%sBROWSER_ADDR: must be host:port: %w", EnvPrefix, err)
+	}
+	if len(c.BrowserOrigins) == 0 {
+		return fmt.Errorf("%sBROWSER_ORIGINS is required with %sBROWSER_ADDR", EnvPrefix, EnvPrefix)
+	}
+	for _, o := range c.BrowserOrigins {
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.String() != u.Scheme+"://"+u.Host {
+			return fmt.Errorf("%sBROWSER_ORIGINS: %q must be scheme://host[:port]", EnvPrefix, o)
+		}
 	}
 	return nil
 }

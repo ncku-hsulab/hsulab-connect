@@ -1,0 +1,313 @@
+package relay
+
+import (
+	"context"
+	"crypto/rand"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/clientstream"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+)
+
+// Browser endpoint (PROTOCOL.md 12.8). apps-wan Traefik terminates TLS for connect.hsulab.net and sends
+// /v1/browser to this plain-HTTP listener. One WebSocket carries one SSH stream, with no yamux: the relay
+// sends BrowserChallenge, reads BrowserHello signed by a terminal key from the feed, sets the requester from
+// that key and splices the rest (requester proof, Noise, SSH) to the target like a client request. The relay
+// never sees plaintext. Every refusal closes the WebSocket with close code 4403 and the code as its reason.
+const (
+	browserPath = "/v1/browser"
+	// browserHelloTimeout bounds the wait for BrowserHello after the challenge.
+	browserHelloTimeout = 10 * time.Second
+	// maxBrowserStreamsPerUser is the number of open browser streams one user may hold.
+	maxBrowserStreamsPerUser = 8
+	// browserRefusalStatus is the WebSocket close code of every refusal.
+	browserRefusalStatus websocket.StatusCode = 4403
+	// browserTransport labels browser streams in audit events.
+	browserTransport = "browser"
+	// browserHeadLimit bounds the upgrade request head.
+	browserHeadLimit = 16 << 10
+)
+
+// Refusal codes of the browser endpoint, before the splice. After it, the stream refusal codes apply.
+const (
+	refuseBrowserOrigin          = "browser_origin"
+	refuseBrowserHelloInvalid    = "browser_hello_invalid"
+	refuseBrowserKeyUnknown      = "browser_key_unknown"
+	refuseBrowserKeyExpired      = "browser_key_expired"
+	refuseBrowserKeyClosed       = "browser_key_closed"
+	refuseBrowserMachineMismatch = "browser_machine_mismatch"
+	refuseBrowserUserDisabled    = "browser_user_disabled"
+	refuseBrowserLimit           = "browser_limit"
+)
+
+// browserStream is the requester endpoint of a browser pipe: the WebSocket as a byte stream of binary
+// messages. It has no half-close, so the end of either direction closes it. Deadlines are ignored: on a
+// WebSocket they tear the connection down before its close frame is sent, and closing unblocks reads and
+// writes anyway.
+type browserStream struct {
+	net.Conn
+	ws   *websocket.Conn
+	once sync.Once
+}
+
+func newBrowserStream(ws *websocket.Conn) *browserStream {
+	return &browserStream{
+		Conn: websocket.NetConn(context.Background(), ws, websocket.MessageBinary),
+		ws:   ws,
+	}
+}
+
+// closeWithReason closes the WebSocket once: 1000 for a normal end, otherwise 4403 with reason (a refusal
+// code or the reason a pipe was cut). The close handshake runs in the background, so a peer that does not
+// answer cannot hold up a cut; the library bounds it.
+func (b *browserStream) closeWithReason(reason string) {
+	b.once.Do(func() {
+		code, text := websocket.StatusNormalClosure, ""
+		switch reason {
+		case "", cutDone, cutTargetClosed, cutRequesterReset:
+		default:
+			code, text = browserRefusalStatus, reason
+		}
+		go func() { _ = b.ws.Close(code, text) }()
+	})
+}
+
+// Close ends the stream normally.
+func (b *browserStream) Close() error {
+	b.closeWithReason(cutDone)
+	return nil
+}
+
+// CloseWrite ends the stream: a WebSocket has no half-close.
+func (b *browserStream) CloseWrite() error { return b.Close() }
+
+// SetDeadline is a no-op; see browserStream.
+func (b *browserStream) SetDeadline(time.Time) error { return nil }
+
+// browserSlots counts the open browser streams of each user.
+type browserSlots struct {
+	mu   sync.Mutex
+	open map[string]int
+}
+
+// acquire takes a slot for userID. It reports false when the user already holds the maximum. release
+// must be called once for every acquired slot.
+func (s *browserSlots) acquire(userID string) (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.open == nil {
+		s.open = make(map[string]int)
+	}
+	if s.open[userID] >= maxBrowserStreamsPerUser {
+		return nil, false
+	}
+	s.open[userID]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.open[userID]--
+			if s.open[userID] <= 0 {
+				delete(s.open, userID)
+			}
+		})
+	}, true
+}
+
+// browserHandler serves the browser endpoint.
+func (r *Relay) browserHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+browserPath, r.serveBrowser)
+	return mux
+}
+
+// serveBrowser admits the client address, upgrades and runs one browser stream. The Origin is checked
+// after the upgrade so that the browser can read the refusal code (a failed upgrade shows only 1006).
+func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
+	ip := browserClientIP(req, r.cfg.ProxyTrusted)
+	if err := r.adm.Admit(ip); err != nil {
+		r.metrics.handshakeFail.Inc("browser_admission")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+	// The Origin check is done here, exactly against the configured list, instead of the library's
+	// same-host rule: the page is on the Portal origin, not on connect.hsulab.net.
+	ws, err := websocket.Accept(w, req, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+		CompressionMode:    websocket.CompressionDisabled,
+	})
+	if err != nil {
+		return
+	}
+	bs := newBrowserStream(ws)
+	if !r.browserOriginAllowed(req.Header.Values("Origin")) {
+		r.refuseBrowser(bs, refuseBrowserOrigin)
+		return
+	}
+	r.runBrowserStream(bs)
+}
+
+// browserOriginAllowed reports whether the request carries exactly one Origin from the configured list.
+func (r *Relay) browserOriginAllowed(origins []string) bool {
+	return len(origins) == 1 && containsString(r.cfg.BrowserOrigins, origins[0])
+}
+
+// refuseBrowser counts a refusal of the browser endpoint and closes the WebSocket with its code.
+func (r *Relay) refuseBrowser(bs *browserStream, code string) {
+	r.metrics.browserStreams.Inc(code)
+	r.refuse(code)
+	bs.closeWithReason(code)
+}
+
+// runBrowserStream runs the challenge and hello, applies the checks of 12.8 and splices the stream.
+func (r *Relay) runBrowserStream(bs *browserStream) {
+	hello, nonce, ok := r.readBrowserHello(bs)
+	if !ok {
+		return
+	}
+	h := hello.GetHeader()
+	if h.GetKind() != controlv1.StreamHeader_KIND_SSH || h.GetTargetMachineId() == "" {
+		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
+		return
+	}
+	now := time.Now()
+	key, known := r.dir.terminalKey(hello.GetTerminalKeyId(), now)
+	if !known {
+		r.refuseBrowser(bs, refuseBrowserKeyUnknown)
+		return
+	}
+	if err := clientstream.VerifyBrowserHello(hello, nonce, key.pub); err != nil {
+		// A signature that does not verify. The source address is not blocked: many people share one
+		// campus or NAT address, and a block would let one of them lock the others out. The per-address
+		// admission limit still bounds attempts.
+		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
+		return
+	}
+	if code := browserKeyRefusal(key, h, now); code != "" {
+		r.refuseBrowser(bs, code)
+		return
+	}
+	if r.dir.userDisabled(key.userID) {
+		r.refuseBrowser(bs, refuseBrowserUserDisabled)
+		return
+	}
+	release, ok := r.browserSlots.acquire(key.userID)
+	if !ok {
+		r.refuseBrowser(bs, refuseBrowserLimit)
+		return
+	}
+	defer release()
+	r.spliceBrowser(bs, key, h)
+}
+
+// readBrowserHello sends the challenge and reads the hello within browserHelloTimeout. On failure the
+// stream is already refused.
+func (r *Relay) readBrowserHello(bs *browserStream) (*controlv1.BrowserHello, []byte, bool) {
+	nonce := make([]byte, clientstream.BrowserNonceSize)
+	_, _ = rand.Read(nonce) // crypto/rand.Read never fails
+	timeout := time.AfterFunc(browserHelloTimeout, func() { r.refuseBrowser(bs, refuseBrowserHelloInvalid) })
+	challenge := &controlv1.BrowserChallenge{Nonce: nonce, ServerTimeUnixMs: time.Now().UnixMilli()}
+	if err := clientstream.WriteBrowserChallenge(bs, challenge); err != nil {
+		if timeout.Stop() {
+			_ = bs.Close()
+		}
+		return nil, nil, false
+	}
+	hello, err := clientstream.ReadBrowserHello(bs)
+	if !timeout.Stop() {
+		return nil, nil, false // the timeout already refused the stream
+	}
+	if err != nil {
+		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
+		return nil, nil, false
+	}
+	return hello, nonce, true
+}
+
+// browserKeyRefusal checks a verified hello against the state of its terminal key: expiry, the open
+// window for new streams, and the machine the key is for.
+func browserKeyRefusal(key terminalKeyRec, h *controlv1.StreamHeader, now time.Time) string {
+	switch {
+	case !now.Before(key.expiresAt):
+		return refuseBrowserKeyExpired
+	case !now.Before(key.openUntil):
+		return refuseBrowserKeyClosed
+	case key.machineID != h.GetTargetMachineId():
+		return refuseBrowserMachineMismatch
+	}
+	return ""
+}
+
+// spliceBrowser sets the requester from the terminal key and splices the stream exactly like a client
+// request. The pipe is cut when the key expires; a revocation of the key or user cuts it through the feed.
+func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv1.StreamHeader) {
+	kind := h.GetKind()
+	machineID := h.GetTargetMachineId()
+	if reason := r.checkRequest(key.keyID, key.userID, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
+		r.metrics.browserStreams.Inc(reason)
+		r.refuseClose(bs, reason)
+		return
+	}
+	p := &pipe{
+		machineID: machineID,
+		userID:    key.userID,
+		keyID:     key.keyID,
+		grantID:   h.GetGrantId(),
+		service:   h.GetService(),
+		kind:      kind,
+		client:    bs,
+		browser:   true,
+		sessionID: uuid.NewString(),
+	}
+	expiry := time.AfterFunc(time.Until(key.expiresAt), func() { p.cut(refuseBrowserKeyExpired) })
+	defer expiry.Stop()
+	r.startPipe(context.Background(), p, targetHeader(h, key.userID, key.keyID), refuseTargetOpen)
+}
+
+// browserOpened counts and audits a browser stream whose splice starts.
+func (r *Relay) browserOpened(p *pipe) {
+	r.metrics.browserStreams.Inc("opened")
+	r.log.Debug("audit", "action", "session.open", "machine", p.machineID, "transport", browserTransport)
+	r.uplink.auditEvent(auditItem{
+		At: nowString(), MachineID: p.machineID, Action: "session.open", Transport: browserTransport,
+		UserID: p.userID, GrantID: p.grantID,
+	})
+}
+
+// browserClientIP is the client address of a browser request: the peer, or, when the peer is a trusted
+// proxy, the right-most X-Forwarded-For entry that is not itself a trusted proxy. An entry that does not
+// parse yields the invalid address, which admission refuses.
+func browserClientIP(req *http.Request, trusted []netip.Prefix) netip.Addr {
+	ap, err := netip.ParseAddrPort(req.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	peer := ap.Addr().Unmap()
+	if !trustedBy(trusted, peer) {
+		return peer
+	}
+	var hops []string
+	for _, v := range req.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			return netip.Addr{}
+		}
+		ip = ip.Unmap()
+		if !trustedBy(trusted, ip) {
+			return ip
+		}
+	}
+	return peer
+}

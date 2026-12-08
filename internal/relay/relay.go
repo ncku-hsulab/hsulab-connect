@@ -64,6 +64,10 @@ type Relay struct {
 	intSrv   *http.Server
 	metLn    net.Listener
 	metSrv   *http.Server
+	// browserLn and browserSrv serve the browser endpoint; nil when BrowserAddr is empty.
+	browserLn    net.Listener
+	browserSrv   *http.Server
+	browserSlots browserSlots
 
 	wg sync.WaitGroup
 }
@@ -153,6 +157,13 @@ func (r *Relay) bindListeners() error {
 		return fmt.Errorf("relay: listen metrics: %w", err)
 	}
 	r.metSrv = &http.Server{Handler: r.metricsMux(), ReadHeaderTimeout: routeHeadTimeout}
+	if r.cfg.BrowserAddr != "" {
+		r.browserLn, err = listen(r.cfg.BrowserAddr)
+		if err != nil {
+			return fmt.Errorf("relay: listen browser: %w", err)
+		}
+		r.browserSrv = &http.Server{Handler: r.browserHandler(), ReadHeaderTimeout: routeHeadTimeout, MaxHeaderBytes: browserHeadLimit}
+	}
 	return nil
 }
 
@@ -236,6 +247,14 @@ func (r *Relay) TraefikAddr() net.Addr  { return r.routeLn.Addr() }
 func (r *Relay) InternalAddr() net.Addr { return r.intLn.Addr() }
 func (r *Relay) MetricsAddr() net.Addr  { return r.metLn.Addr() }
 
+// BrowserAddr is the address of the browser endpoint listener, or nil when it is disabled.
+func (r *Relay) BrowserAddr() net.Addr {
+	if r.browserLn == nil {
+		return nil
+	}
+	return r.browserLn.Addr()
+}
+
 // Serve runs the relay until ctx ends, then shuts down: no new sessions, a Goodbye to every
 // client, a bounded wait for streams, and then every connection is closed.
 func (r *Relay) Serve(ctx context.Context) error {
@@ -258,6 +277,10 @@ func (r *Relay) Serve(ctx context.Context) error {
 	go func() { defer r.wg.Done(); r.serveHTTPSafely(r.metSrv, r.metLn) }()
 	go func() { defer r.wg.Done(); r.runFeed(ctx) }()
 	go func() { defer r.wg.Done(); r.uplink.run(ctx) }()
+	if r.browserSrv != nil {
+		r.wg.Add(1)
+		go func() { defer r.wg.Done(); r.serveHTTPSafely(r.browserSrv, r.browserLn) }()
+	}
 	go func() {
 		defer r.wg.Done()
 		r.certs.Watch(ctx, transportserver.DefaultCertPollInterval, func(err error) {
@@ -364,7 +387,8 @@ func (r *Relay) closeStreamListeners() {
 	closeIfSet(r.routeLn)
 	closeIfSet(r.intLn)
 	closeIfSet(r.metLn)
-	for _, srv := range []*http.Server{r.wsSrv, r.intSrv, r.metSrv} {
+	closeIfSet(r.browserLn)
+	for _, srv := range []*http.Server{r.wsSrv, r.intSrv, r.metSrv, r.browserSrv} {
 		if srv != nil {
 			_ = srv.Close()
 		}

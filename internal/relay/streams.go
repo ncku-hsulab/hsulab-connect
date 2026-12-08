@@ -37,6 +37,20 @@ const (
 	refuseTargetOpen        = "target_open_failed"
 )
 
+// Cut reasons of a pipe that ended normally. Any other reason (a refusal code or a Goodbye reason) tells a
+// browser requester why its stream ended (see browserStream).
+const (
+	cutDone           = "done"
+	cutTargetClosed   = "target_closed"
+	cutRequesterReset = "requester_reset"
+)
+
+// reasonCloser is a requester endpoint that can tell its peer why it is closed: a browser WebSocket closes
+// with a code and reason. Transport streams have no such channel and are just closed.
+type reasonCloser interface {
+	closeWithReason(reason string)
+}
+
 // errNoTarget is returned when no carrier of the target machine can open a stream.
 var errNoTarget = errors.New("relay: no carrier can open a stream to the target")
 
@@ -52,6 +66,9 @@ type pipe struct {
 	routeID       string
 	service       string
 	kind          controlv1.StreamHeader_Kind
+	// browser marks a stream from the relay's browser endpoint (PROTOCOL.md 12.8): it is audited and counted
+	// with transport "browser".
+	browser bool
 	// sessionID names the pipe in its session report. startedAt is set when the splice starts.
 	sessionID string
 	startedAt time.Time
@@ -75,8 +92,9 @@ func (p *pipe) setTarget(t endpoint) bool {
 }
 
 // cut ends both sides at once. Deadlines unblock reads and writes that yamux would otherwise
-// keep waiting on, so a cut completes within the revocation budget.
-func (p *pipe) cut(string) {
+// keep waiting on, so a cut completes within the revocation budget. A requester that can carry a
+// reason (a browser) is told reason first.
+func (p *pipe) cut(reason string) {
 	p.mu.Lock()
 	if p.cutDone {
 		p.mu.Unlock()
@@ -85,6 +103,9 @@ func (p *pipe) cut(string) {
 	p.cutDone = true
 	t := p.target
 	p.mu.Unlock()
+	if rc, ok := p.client.(reasonCloser); ok {
+		rc.closeWithReason(reason)
+	}
 	now := time.Now()
 	_ = p.client.SetDeadline(now)
 	_ = p.client.Close()
@@ -134,7 +155,7 @@ func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *contro
 		r.refuseClose(client, refuseNoRequester)
 		return
 	}
-	if reason := r.checkRequest(c, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
+	if reason := r.checkRequest(c.keyID, c.userID, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
 		r.refuseClose(client, reason)
 		return
 	}
@@ -149,19 +170,25 @@ func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *contro
 		client:        client,
 		sessionID:     uuid.NewString(),
 	}
-	target := &controlv1.StreamHeader{
-		Kind:      kind,
+	r.startPipe(context.Background(), p, targetHeader(h, c.userID, c.keyID), refuseTargetOpen)
+}
+
+// targetHeader is the header the target receives: the request's fields, the requester the relay
+// authenticated, and no target_machine_id. The Noise prologue binds exactly these fields.
+func targetHeader(h *controlv1.StreamHeader, userID, keyID string) *controlv1.StreamHeader {
+	return &controlv1.StreamHeader{
+		Kind:      h.GetKind(),
 		Service:   h.GetService(),
 		Port:      h.GetPort(),
 		GrantId:   h.GetGrantId(),
-		Requester: &controlv1.Requester{UserId: c.userID, DeviceKeyId: c.keyID},
+		Requester: &controlv1.Requester{UserId: userID, DeviceKeyId: keyID},
 	}
-	r.startPipe(context.Background(), p, target, refuseTargetOpen)
 }
 
-// checkRequest returns a refusal code, or "" when the request may proceed to the target.
-func (r *Relay) checkRequest(c *carrier, machineID, service, grantID string, kind controlv1.StreamHeader_Kind) string {
-	if reason := r.dir.requesterReason(c.keyID, c.userID); reason != "" {
+// checkRequest returns a refusal code, or "" when the request of requester (keyID, userID) may proceed
+// to the target.
+func (r *Relay) checkRequest(keyID, userID, machineID, service, grantID string, kind controlv1.StreamHeader_Kind) string {
+	if reason := r.dir.requesterReason(keyID, userID); reason != "" {
 		return refuseRevokedKey
 	}
 	if grantID != "" && r.dir.grantRevoked(grantID) {
@@ -184,15 +211,16 @@ func (r *Relay) checkRequest(c *carrier, machineID, service, grantID string, kin
 // splice until either side ends. client is closed on any failure before the splice starts.
 func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.StreamHeader, openFailCode string) {
 	if err := r.hub.reservePipe(p); err != nil {
-		r.refuse(refusalOfBudget(err))
-		p.cut("limit")
+		code := refusalOfBudget(err)
+		r.refusePipe(p, code)
+		p.cut(code)
 		return
 	}
 	t, tc, err := r.openTarget(ctx, p.machineID, header)
 	if err != nil {
 		r.hub.releasePipe(p)
-		r.refuse(openFailCode)
-		p.cut("open_failed")
+		r.refusePipe(p, openFailCode)
+		p.cut(openFailCode)
 		return
 	}
 	p.targetCarrier = tc
@@ -202,6 +230,9 @@ func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.Stream
 		return
 	}
 	r.metrics.opened.Inc(p.kind.String())
+	if p.browser {
+		r.browserOpened(p)
+	}
 	r.runPipe(p)
 }
 
@@ -241,7 +272,7 @@ func (r *Relay) runPipe(p *pipe) {
 		r.metrics.bytes.Add("requester_to_target", reqToTarget)
 		if err != nil {
 			// The requester reset. Nothing can be delivered any more, so the stream ends now.
-			p.cut("requester_reset")
+			p.cut(cutRequesterReset)
 			return
 		}
 		closeWrite(t)
@@ -255,11 +286,11 @@ func (r *Relay) runPipe(p *pipe) {
 		// requester gets its FIN and the stream ends in both directions at once, rather than waiting
 		// for the requester to close (PROTOCOL.md 12.1a, disable_ssh latency).
 		closeWrite(p.client)
-		p.cut("target_closed")
+		p.cut(cutTargetClosed)
 	}()
 	wg.Wait()
 	r.hub.releasePipe(p)
-	p.cut("done")
+	p.cut(cutDone)
 	r.reportSession(p, reqToTarget, targetToReq, time.Now())
 }
 
@@ -268,9 +299,21 @@ func (r *Relay) refuse(code string) {
 	r.metrics.refused.Inc(code)
 }
 
-// refuseClose counts a refused stream and closes it without data.
+// refusePipe counts a refused pipe, under its transport too when it came from a browser.
+func (r *Relay) refusePipe(p *pipe, code string) {
+	r.refuse(code)
+	if p.browser {
+		r.metrics.browserStreams.Inc(code)
+	}
+}
+
+// refuseClose counts a refused stream and closes it without data. A browser is told the code.
 func (r *Relay) refuseClose(s endpoint, code string) {
 	r.refuse(code)
+	if rc, ok := s.(reasonCloser); ok {
+		rc.closeWithReason(code)
+		return
+	}
 	_ = s.Close()
 }
 
