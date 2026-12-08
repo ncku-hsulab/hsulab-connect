@@ -2463,3 +2463,34 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   key bar: Esc, Tab, sticky Ctrl/Alt, arrows, Home/End, PgUp/PgDn, `| ~ / -`, F1–F12, paste.
 - Multi-line paste into a shell asks first, and bracketed paste is on.
 - Nothing typed or shown is sent to Portal or Connect, or logged.
+
+**Security review fixes (2026-12-08).** The web terminal review changed these, in Connect and the relay:
+- **Lost rights end terminal keys.** A demotion from Portal administrator (directory snapshot) ends all of the user's
+  live terminal keys, and a revoked SSH grant ends the user's keys on that machine, with reason `rights_reduced`
+  (migration 00027). The device-key revocation item carries the reason; the relay cuts the browser stream with reason
+  `reduced`; the event is audited as `terminal_key.revoked`.
+- **Administrator from the mirror.** The principal's admin flag is the directory mirror's (`directory_users.admin`), not
+  the token claim (`internal/api/server.go`).
+- **Unknown keys.** A hello naming an unknown or revoked key is refused `browser_hello_invalid`, as a bad signature is.
+  `browser_key_unknown` is withdrawn (see "Unknown keys look like bad signatures" above).
+- **Registration clock.** `issuedAt` may be at most 30 s ahead of Connect's clock (for terminal keys, session keys and
+  browser-signed documents). The open window is then at most 10 min plus 30 s from Connect's clock.
+- **Terminal certificates.** The key ID is `<user>:<grant>:<terminal key sha256 ID>`, the certificate ends at the key's
+  expiry, and it carries `source-address=127.0.0.1/32,::1/128`.
+- **Pending connections.** Connections that have not completed their hello are bounded (256 total, 8 per source, IPv6 by
+  /64), refused with HTTP 429 over the bound, and the hello read is limited to one hello frame.
+- **Audit.** Browser streams are audited with key, session and source; refusals as `browser.refused` (rate-limited and
+  aggregated); audit events are never dropped silently (`relay_audit_dropped_total`). The relay does not log the SSH
+  login account (see the audit bullet above).
+- **Genesis for the browser.** `GET /machines/{id}` returns `genesisBundle` (see "Genesis for the browser" above).
+
+Changes made by the other workers of this review, as recorded in the shared contract:
+- **hsulabd (hsulab-cli).** Directory-derived rights (Roles, Admin, and LAB owner-by-admin) apply only when the requester's
+  chain root is one of the user's `passkeyKeyIds` in the verified directory snapshot. `VerifyTarget` for access entries of
+  other machines requires a genesis signer whose root is in `passkeyKeyIds` of the genesis owner (or, for a LAB genesis,
+  of a current administrator), and refuses without a fresh directory (except the local pinned owner). Recheck recomputes
+  the requester.
+- **Browser (WASM).** The config takes `genesis` (the target's version-1 policy envelope from `GET /machines/{id}`
+  `genesisBundle`) and `trustAnchors` (the signing passkey key IDs from Portal's `GET /api/v1/connect/trust-anchors`). The
+  browser verifies the genesis against the machine key and the Noise key, and checks that one genesis signer's root is in
+  `trustAnchors`. Otherwise it stops with `target_unverified`, before it opens the relay.
