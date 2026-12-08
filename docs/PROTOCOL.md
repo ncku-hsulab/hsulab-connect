@@ -2339,7 +2339,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   disabled, when the signing Passkey or session key is revoked, or by `DELETE /terminal-keys/{keyId}` (the tab
   closing sends this best effort). Revocation goes out as a `device_key` revocation item.
 - **Lost rights (2026-12-08 security review).** A user who is no longer a Portal administrator while still ACTIVE (a
-  directory snapshot), or who loses an SSH grant on a machine (`POST .../grants/{id}/revoke`), has their live terminal
+  directory snapshot), or who loses an SSH grant on a machine (`POST .../grants/{id}/revoke`, or a grant that a new signed policy drops), has their live terminal
   keys ended with reason `rights_reduced`: all of the user's keys after a demotion, the machine's keys after a grant
   revocation. Each one is a device-key revocation item carrying `reason`; the relay cuts the browser stream with reason
   `reduced`, and hsulabd closes the SSH session. Connect audits `terminal_key.revoked` once per event with the count. A

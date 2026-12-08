@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -399,6 +401,13 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 		}
 		if _, err := store.AppendFeed(ctx, q, "revocation", &machineID, map[string]any{"revocationKind": "grant", "grantId": g.ID.String()}); err != nil {
 			return internalErr(err)
+		}
+		// A grantee dropped from the policy loses its SSH on this machine: their browser terminals there end (12.8).
+		if g.GranteeUserID.Valid && slices.Contains(g.Permissions, permSSH) {
+			mid := machineID
+			if _, err := sessionkeys.RevokeTerminalsForRights(ctx, q, g.GranteeUserID.UUID, &mid); err != nil {
+				return internalErr(err)
+			}
 		}
 	}
 	return s.refreshAccessViews(ctx, q, machineID)

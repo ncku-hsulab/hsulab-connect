@@ -51,3 +51,28 @@ func TestRevokedSSHGrantEndsTerminalKeys(t *testing.T) {
 		t.Fatalf("a VIEW-only grantee's terminal key was revoked")
 	}
 }
+
+// TestPolicyDroppingSSHGrantEndsTerminalKeys checks the same rule for a grant removed by a new signed policy: the
+// grantee's terminal keys on that machine end with reason rights_reduced.
+func TestPolicyDroppingSSHGrantEndsTerminalKeys(t *testing.T) {
+	f := newFixture(t)
+	gpu := f.enrollMachine("owner", "gpu-policy", "PERSONAL")
+	grantee := f.users["grantee"]
+	sshGrant := grantDoc(grantee.id.String(), "user", policy.KeyIDFor(grantee.pub), "VIEW", "SSH")
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { p.Grants = append(p.Grants, sshGrant) }),
+		http.StatusCreated, "share with SSH")
+	if _, err := f.st.Pool().Exec(f.t.Context(), `INSERT INTO terminal_keys
+		(user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document, issued_at, open_until, expires_at)
+		VALUES ($1, $2, $3, $4, $4, 'terminal', 'sid-grantee', $5, '\x00', now(), now() + interval '10 minutes', now() + interval '1 hour')`,
+		grantee.id, gpu, "sha256:"+strings.Repeat("d", 64), []byte(strings.Repeat("d", 32)), "sha256:"+strings.Repeat("e", 64)); err != nil {
+		t.Fatal(err)
+	}
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { p.Grants = []policy.Grant{} }), http.StatusCreated, "drop the grant")
+	var reason *string
+	if err := f.st.Pool().QueryRow(f.t.Context(), `SELECT revoke_reason FROM terminal_keys WHERE user_id = $1`, grantee.id).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason == nil || *reason != "rights_reduced" {
+		t.Fatalf("terminal key after the policy dropped the SSH grant: revoke_reason %v", reason)
+	}
+}
