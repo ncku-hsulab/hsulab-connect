@@ -271,3 +271,12 @@ SELECT id, policy_version, owner_user_id FROM machines WHERE policy_version > 0 
 -- name: SetMachineSshdStatus :execrows
 -- Written on every sshd_status report; the daemon sends one only when the status changes.
 UPDATE machines SET sshd_status = @sshd_status, sshd_status_at = @at WHERE id = @id;
+
+-- name: SetMachineAuthority :one
+-- Applied with an accepted change of authority (PROTOCOL.md 12.1b), in the same transaction as its policy version.
+UPDATE machines
+SET kind = $2,
+    owner_user_id = $3,
+    updated_at = now()
+WHERE id = $1
+RETURNING *;

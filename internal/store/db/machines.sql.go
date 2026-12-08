@@ -1250,6 +1250,63 @@ func (q *Queries) SetMachineAddresses(ctx context.Context, arg SetMachineAddress
 	return result.RowsAffected(), nil
 }
 
+const setMachineAuthority = `-- name: SetMachineAuthority :one
+UPDATE machines
+SET kind = $2,
+    owner_user_id = $3,
+    updated_at = now()
+WHERE id = $1
+RETURNING id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, directory_trusted, directory_kid, sshd_status, sshd_status_at
+`
+
+type SetMachineAuthorityParams struct {
+	ID          uuid.UUID
+	Kind        string
+	OwnerUserID uuid.UUID
+}
+
+// Applied with an accepted change of authority (PROTOCOL.md 12.1b), in the same transaction as its policy version.
+func (q *Queries) SetMachineAuthority(ctx context.Context, arg SetMachineAuthorityParams) (Machine, error) {
+	row := q.db.QueryRow(ctx, setMachineAuthority, arg.ID, arg.Kind, arg.OwnerUserID)
+	var i Machine
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Kind,
+		&i.OwnerUserID,
+		&i.PublicKey,
+		&i.KeyFingerprint,
+		&i.PolicyVersion,
+		&i.PolicyHeadHash,
+		&i.PolicyEnvelope,
+		&i.Hostname,
+		&i.Os,
+		&i.Arch,
+		&i.DaemonVersion,
+		&i.Inventory,
+		&i.InventoryHash,
+		&i.Addresses,
+		&i.LastOnlineAt,
+		&i.Online,
+		&i.Transport,
+		&i.PendingCommand,
+		&i.DisabledAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.NoiseKey,
+		&i.HostKeys,
+		&i.HostKeysAt,
+		&i.AppliedPolicyVersion,
+		&i.AutoUpdate,
+		&i.HostKeysEnvelope,
+		&i.DirectoryTrusted,
+		&i.DirectoryKid,
+		&i.SshdStatus,
+		&i.SshdStatusAt,
+	)
+	return i, err
+}
+
 const setMachineAutoUpdate = `-- name: SetMachineAutoUpdate :execrows
 UPDATE machines SET auto_update = $1, updated_at = now() WHERE id = $2
 `

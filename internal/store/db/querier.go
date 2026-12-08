@@ -304,6 +304,8 @@ type Querier interface {
 	// The daemon's own addresses from presence (PROTOCOL.md 6, P5). Written only when they change; the caller
 	// queues machine.addresses_changed when a row was written.
 	SetMachineAddresses(ctx context.Context, arg SetMachineAddressesParams) (int64, error)
+	// Applied with an accepted change of authority (PROTOCOL.md 12.1b), in the same transaction as its policy version.
+	SetMachineAuthority(ctx context.Context, arg SetMachineAuthorityParams) (Machine, error)
 	SetMachineAutoUpdate(ctx context.Context, arg SetMachineAutoUpdateParams) (int64, error)
 	// The daemon's version and OS from its Hello, written when they change.
 	SetMachineDaemonInfo(ctx context.Context, arg SetMachineDaemonInfoParams) (int64, error)

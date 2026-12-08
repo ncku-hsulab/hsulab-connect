@@ -157,6 +157,7 @@ func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, 
 		MachineID:    m.ID.String(),
 		MachineKeyID: policy.KeyIDFor(m.PublicKey),
 		OwnerUserID:  doc.OwnerUserID,
+		Kind:         doc.Kind,
 		Version:      uint64(m.PolicyVersion), //nolint:gosec // values bounded by validation or by the database type
 		HeadHash:     m.PolicyHeadHash.String,
 		Signers:      doc.Signers,
@@ -232,8 +233,12 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 	// A reset-lock version (signed by the machine key) replaces the signers. Connect accepts it only when the new signers
 	// are the machine's owner (PERSONAL) or current administrators (LAB), so a local reset cannot hand a machine to
 	// another account (PROTOCOL.md 12.1, G).
+	ownerID, err := uuid.Parse(doc.OwnerUserID)
+	if err != nil {
+		return policy.MachinePolicy{}, internalErr(err)
+	}
 	if st.SignedByMachineKey(env) {
-		if err := s.checkResetSigners(ctx, q, m, doc.Signers); err != nil {
+		if err := s.checkResetSigners(ctx, q, doc.Kind, ownerID, doc.Signers); err != nil {
 			return policy.MachinePolicy{}, err
 		}
 	}
@@ -264,6 +269,19 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 		return policy.MachinePolicy{}, internalErr(err)
 	}
 	_ = updated
+	// An accepted change of authority moves the machine's kind and owner in the same transaction as its version
+	// (PROTOCOL.md 12.1b). The policy verifier has already checked the acceptance (or the local reset).
+	if doc.AuthorityChange != nil {
+		if _, err := q.SetMachineAuthority(ctx, db.SetMachineAuthorityParams{ID: machineID, Kind: doc.Kind, OwnerUserID: ownerID}); err != nil {
+			return policy.MachinePolicy{}, internalErr(err)
+		}
+		if err := s.audit(ctx, q, actor, &machineID, "machine.authority_changed", machineID.String(), map[string]any{
+			"fromKind": m.Kind, "fromOwnerUserId": m.OwnerUserID.String(), "toKind": doc.Kind, "toOwnerUserId": ownerID.String(),
+			"version": next.Version, "viaReset": st.SignedByMachineKey(env),
+		}); err != nil {
+			return policy.MachinePolicy{}, err
+		}
+	}
 	// A local reset-lock version replaces the signers. The replaced ones are told too (PROTOCOL.md 12.1, I5).
 	var replaced []policy.SignerChain
 	if st.SignedByMachineKey(env) {
@@ -608,9 +626,12 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 
 // checkResetSigners requires every signer of a reset-lock version to be the owner of the machine (PERSONAL), or an
 // active administrator (LAB, where the genesis signers are the administrators too, enrollment.go genesisSigners).
-func (s *Server) checkResetSigners(ctx context.Context, q *db.Queries, m db.Machine, signers []policy.SignerChain) error {
+//
+// The target is the authority the version names (PROTOCOL.md 12.1b): a reset may move a machine to a new owner, whose
+// chain is then its only signer, or to the lab.
+func (s *Server) checkResetSigners(ctx context.Context, q *db.Queries, kind string, ownerUserID uuid.UUID, signers []policy.SignerChain) error {
 	allowed := map[string]bool{}
-	if m.Kind == kindLab {
+	if kind == kindLab {
 		admins, err := q.ListActiveAdminUsers(ctx)
 		if err != nil {
 			return internalErr(err)
@@ -619,7 +640,7 @@ func (s *Server) checkResetSigners(ctx context.Context, q *db.Queries, m db.Mach
 			allowed[u.ID.String()] = true
 		}
 	} else {
-		allowed[m.OwnerUserID.String()] = true
+		allowed[ownerUserID.String()] = true
 	}
 	for _, sg := range signers {
 		if !allowed[sg.UserID] {
