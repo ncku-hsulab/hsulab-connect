@@ -2225,6 +2225,11 @@ components:
               items: {$ref: "#/components/schemas/Reduction"}
             machineKey: {type: string, description: "base64url Ed25519 machine public key."}
             machineKeyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+            genesisBundle:
+              description: "The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers)."
+              oneOf:
+                - {$ref: "#/components/schemas/Envelope"}
+                - {type: "null"}
             noiseKey: {type: [string, "null"], description: "base64url X25519 static key of the machine."}
             autoUpdate: {type: boolean}
             latestVersion: {type: [string, "null"]}

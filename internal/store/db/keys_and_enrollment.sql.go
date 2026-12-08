@@ -117,6 +117,21 @@ func (q *Queries) DeviceKeyEverRevoked(ctx context.Context, arg DeviceKeyEverRev
 	return exists, err
 }
 
+const getApprovalBundleOfMachine = `-- name: GetApprovalBundleOfMachine :one
+SELECT genesis_policy FROM machine_enrollments
+WHERE machine_id = $1 AND genesis_policy IS NOT NULL
+ORDER BY created_at DESC LIMIT 1
+`
+
+// The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
+// The newest one wins; a machine has one enrollment.
+func (q *Queries) GetApprovalBundleOfMachine(ctx context.Context, machineID uuid.NullUUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getApprovalBundleOfMachine, machineID)
+	var genesis_policy []byte
+	err := row.Scan(&genesis_policy)
+	return genesis_policy, err
+}
+
 const getDeviceKey = `-- name: GetDeviceKey :one
 SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over FROM user_device_keys WHERE id = $1
 `

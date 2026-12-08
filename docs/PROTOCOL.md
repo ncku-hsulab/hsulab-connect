@@ -2409,6 +2409,10 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - `Recheck` closes browser streams at `expiresAt` or on revocation.
 
 **Client code.**
+- **Genesis for the browser (2026-12-08, coordinator request).** `GET /machines/{id}` returns `genesisBundle`: the
+  `hsulab.enrollment-approval/1` envelope that created the machine, exactly as stored (the genesis policy and the MACHINE
+  link), or `null`. It goes to the callers who may log in to the machine (the same callers as `sshd`). The browser verifies
+  the target against it before it opens the relay (`target_unverified`).
 - The browser client is Go compiled to WebAssembly from `hsulab-connect-protocol` (`cmd/webterm`): Noise
   (`pkg/noise`), stream framing (`pkg/clientstream`, moved from hsulab-cli `forward/wire.go`), and
   `golang.org/x/crypto/ssh`.

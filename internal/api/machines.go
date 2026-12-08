@@ -167,6 +167,18 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 	if a.full || login != nil {
 		out["sshd"] = sshdJSON(a, logins)
 	}
+	// The genesis a browser verifies the target against (PROTOCOL.md 12.8). Anyone who may log in to the machine needs
+	// it, so it goes to the same callers as sshd. The stored envelope is passed on byte for byte.
+	out["genesisBundle"] = nil
+	if a.full || login != nil {
+		raw, err := s.st.Queries().GetApprovalBundleOfMachine(ctx, uuid.NullUUID{UUID: a.machine.ID, Valid: true})
+		if err != nil && !noRows(err) {
+			return nil, internalErr(err)
+		}
+		if err == nil {
+			out["genesisBundle"] = rawOrNil(raw)
+		}
+	}
 	if !a.full {
 		out["addresses"] = []string{}
 		out["services"] = []any{}

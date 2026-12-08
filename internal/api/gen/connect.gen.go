@@ -1683,6 +1683,9 @@ type EnrollmentApproval struct {
 	DaemonVersion *string `json:"daemonVersion"`
 	Disabled      *bool   `json:"disabled,omitempty"`
 
+	// GenesisBundle The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers).
+	GenesisBundle *Envelope `json:"genesisBundle"`
+
 	// GrantId The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3).
 	GrantId *string `json:"grantId"`
 
@@ -2001,6 +2004,9 @@ type MachineByName struct {
 	DaemonVersion *string `json:"daemonVersion"`
 	Disabled      *bool   `json:"disabled,omitempty"`
 
+	// GenesisBundle The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers).
+	GenesisBundle *Envelope `json:"genesisBundle"`
+
 	// GrantId The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3).
 	GrantId *string `json:"grantId"`
 
@@ -2122,6 +2128,9 @@ type MachineDetail struct {
 	CanSign       *bool   `json:"canSign,omitempty"`
 	DaemonVersion *string `json:"daemonVersion"`
 	Disabled      *bool   `json:"disabled,omitempty"`
+
+	// GenesisBundle The hsulab.enrollment-approval/1 envelope that created the machine (its genesis policy and MACHINE link), exactly as stored. A browser checks the target against it (PROTOCOL.md 12.8). Null when the machine has none. Sent to callers who may log in to the machine (sshd is shown to the same callers).
+	GenesisBundle *Envelope `json:"genesisBundle"`
 
 	// GrantId The grant through which the caller sees this machine: `owner`, `admin`, a grant ID, or null (PROTOCOL.md 12.1, I3).
 	GrantId *string `json:"grantId"`

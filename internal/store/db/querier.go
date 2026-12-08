@@ -82,6 +82,9 @@ type Querier interface {
 	GetAccountConfirmation(ctx context.Context, arg GetAccountConfirmationParams) (MachineAccountConfirmation, error)
 	GetAccountRemoval(ctx context.Context, arg GetAccountRemovalParams) (MachineAccountRemoval, error)
 	GetActiveSSHCA(ctx context.Context) (SshCaKey, error)
+	// The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
+	// The newest one wins; a machine has one enrollment.
+	GetApprovalBundleOfMachine(ctx context.Context, machineID uuid.NullUUID) ([]byte, error)
 	GetDeviceKey(ctx context.Context, id uuid.UUID) (UserDeviceKey, error)
 	GetDeviceLinkRequest(ctx context.Context, code string) (DeviceLinkRequest, error)
 	GetDirectoryProof(ctx context.Context) (DirectoryProof, error)

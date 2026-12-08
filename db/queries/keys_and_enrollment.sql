@@ -146,3 +146,10 @@ SELECT pg_advisory_xact_lock(hashtextextended(@user_id::text, 0));
 -- name: SetEnrollmentNoiseKey :exec
 -- Method B carries the machine's Noise key at creation, so the MACHINE link can be checked at approval.
 UPDATE machine_enrollments SET noise_key = @noise_key WHERE id = @id;
+
+-- name: GetApprovalBundleOfMachine :one
+-- The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
+-- The newest one wins; a machine has one enrollment.
+SELECT genesis_policy FROM machine_enrollments
+WHERE machine_id = @machine_id AND genesis_policy IS NOT NULL
+ORDER BY created_at DESC LIMIT 1;
