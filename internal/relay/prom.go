@@ -20,22 +20,22 @@ type counter struct {
 // Add increases the counter.
 func (c *counter) Add(n uint64) { c.v.Add(n) }
 
-// counterVec is a counter family with up to three labels.
+// counterVec is a counter family with up to four labels.
 type counterVec struct {
 	name, help string
 	labels     []string
 	mu         sync.Mutex
-	vals       map[[3]string]*atomic.Uint64
+	vals       map[[4]string]*atomic.Uint64
 }
 
 func newCounterVec(name, help string, labels ...string) *counterVec {
-	return &counterVec{name: name, help: help, labels: labels, vals: make(map[[3]string]*atomic.Uint64)}
+	return &counterVec{name: name, help: help, labels: labels, vals: make(map[[4]string]*atomic.Uint64)}
 }
 
 // Inc increases a single-label series by one.
-func (c *counterVec) Inc(value string) { c.series([3]string{value}).Add(1) }
+func (c *counterVec) Inc(value string) { c.series([4]string{value}).Add(1) }
 
-func (c *counterVec) series(key [3]string) *atomic.Uint64 {
+func (c *counterVec) series(key [4]string) *atomic.Uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := c.vals[key]
@@ -100,8 +100,8 @@ func newRelayMetrics() *relayMetrics {
 		opened:           newCounterVec("relay_streams_opened_total", "Data streams spliced to a target, by kind.", "kind"),
 		browserStreams:   newCounterVec("relay_browser_streams_total", "Browser endpoint streams, by result: opened or the refusal code.", "result"),
 		bytes:            newCounterVec("relay_bytes_total", "Bytes copied by splices, by direction.", "direction"),
-		userOpened:       newCounterVec("relay_user_streams_opened_total", "Data streams spliced to a target, by machine, user and kind.", "machine_id", "user_id", "kind"),
-		userBytes:        newCounterVec("relay_user_bytes_total", "Bytes copied by splices, by machine, user and direction.", "machine_id", "user_id", "direction"),
+		userOpened:       newCounterVec("relay_user_streams_opened_total", "Data streams spliced to a target, by machine, user, route and kind.", "machine_id", "user_id", "route_id", "kind"),
+		userBytes:        newCounterVec("relay_user_bytes_total", "Bytes copied by splices, by machine, user, route and direction.", "machine_id", "user_id", "route_id", "direction"),
 		replacements:     &counter{name: "relay_session_replacements_total", help: "Sessions replaced by a different path ID (flagged in audit)."},
 		migrations:       &counter{name: "relay_session_migrations_total", help: "Control stream migrations to another carrier."},
 		cut:              &counter{name: "relay_streams_cut_total", help: "Open data streams closed by revocation or disconnect."},
@@ -157,7 +157,7 @@ func writeCounterVec(w io.Writer, c *counterVec) {
 	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n", c.name, c.help, c.name)
 	c.mu.Lock()
 	type series struct {
-		key   [3]string
+		key   [4]string
 		value *atomic.Uint64
 	}
 	samples := make([]series, 0, len(c.vals))

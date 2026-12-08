@@ -18,7 +18,7 @@ import (
 
 const infoMetricsTTL = 30 * time.Second
 
-// InfoMetricsHandler serves inventory and recent or connected users on the private scrape listener.
+// InfoMetricsHandler serves machine, user and route info on the private scrape listener.
 func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
 	var mu sync.Mutex
 	var cached string
@@ -33,8 +33,7 @@ func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
 		defer cancel()
 		var active []uuid.UUID
 		if relay != nil {
-			// Without the relay, names still come from recent sessions; only users connected
-			// for the first time in 30 days lack a name until the next scrape.
+			// Machine owners and recent users are still available if the relay lookup fails.
 			if users, err := relay.activeUsers(ctx); err == nil {
 				active = users
 			}
@@ -50,7 +49,11 @@ func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
 		if err != nil {
 			return "", err
 		}
-		cached = formatInfoMetrics(machines, users)
+		routes, err := q.ListRouteInfoMetrics(ctx)
+		if err != nil {
+			return "", err
+		}
+		cached = formatInfoMetrics(machines, users, routes)
 		expires = time.Now().Add(infoMetricsTTL)
 		return cached, nil
 	}
@@ -68,7 +71,7 @@ func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
 	return mux
 }
 
-func formatInfoMetrics(machines []db.ListMachineInfoMetricsRow, users []db.ListUserInfoMetricsRow) string {
+func formatInfoMetrics(machines []db.ListMachineInfoMetricsRow, users []db.ListUserInfoMetricsRow, routes []db.ListRouteInfoMetricsRow) string {
 	var b strings.Builder
 	b.WriteString("# HELP hsulab_connect_machine_info Connect machine inventory.\n# TYPE hsulab_connect_machine_info gauge\n")
 	for _, m := range machines {
@@ -76,10 +79,15 @@ func formatInfoMetrics(machines []db.ListMachineInfoMetricsRow, users []db.ListU
 			promtext.QuoteLabel(m.ID.String()), promtext.QuoteLabel(m.Name), promtext.QuoteLabel(m.Kind),
 			promtext.QuoteLabel(m.OwnerUserID.String()))
 	}
-	b.WriteString("# HELP hsulab_connect_user_info Connect users with an open pipe or recent session.\n# TYPE hsulab_connect_user_info gauge\n")
+	b.WriteString("# HELP hsulab_connect_user_info Connect machine owners and users with an open pipe or recent session.\n# TYPE hsulab_connect_user_info gauge\n")
 	for _, u := range users {
 		fmt.Fprintf(&b, "hsulab_connect_user_info{user_id=%s,username=%s} 1\n",
 			promtext.QuoteLabel(u.ID.String()), promtext.QuoteLabel(u.Username))
+	}
+	b.WriteString("# HELP hsulab_connect_route_info Connect directory machine routes.\n# TYPE hsulab_connect_route_info gauge\n")
+	for _, route := range routes {
+		fmt.Fprintf(&b, "hsulab_connect_route_info{route_id=%s,machine_id=%s,host=%s} 1\n",
+			promtext.QuoteLabel(route.RouteID.String()), promtext.QuoteLabel(route.MachineID.String()), promtext.QuoteLabel(route.Host))
 	}
 	return b.String()
 }

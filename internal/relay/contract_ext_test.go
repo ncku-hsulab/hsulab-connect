@@ -135,7 +135,7 @@ func TestSessionReportedWhenForwardStreamEnds(t *testing.T) {
 	if got := readFull(t, s, len(payload), 10*time.Second); !bytes.Equal(got, payload) {
 		t.Fatal("echo mismatch")
 	}
-	pair := fmt.Sprintf(`machine_id="%s",user_id="%s"`, mid, ownerA)
+	labels := fmt.Sprintf(`machine_id="%s",user_id="%s",route_id=""`, mid, ownerA)
 	checkActive := func(want string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -145,13 +145,13 @@ func TestSessionReportedWhenForwardStreamEnds(t *testing.T) {
 		}
 	}
 	machineGauge := fmt.Sprintf("relay_machine_streams_open{machine_id=%q}", mid)
-	userGauge := "relay_user_streams_open{" + pair + "}"
-	opened := fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", pair, controlv1.StreamHeader_KIND_FORWARD.String())
+	userGauge := "relay_user_streams_open{" + labels + "}"
+	opened := fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", labels, controlv1.StreamHeader_KIND_FORWARD.String())
 	counters := []string{opened}
 	for _, direction := range []string{"requester_to_target", "target_to_requester"} {
 		counters = append(counters,
 			fmt.Sprintf("relay_bytes_total{direction=%q} %d\n", direction, len(payload)),
-			fmt.Sprintf("relay_user_bytes_total{%s,direction=%q} %d\n", pair, direction, len(payload)))
+			fmt.Sprintf("relay_user_bytes_total{%s,direction=%q} %d\n", labels, direction, len(payload)))
 	}
 	waitFor(t, 5*time.Second, "live byte counters", func() bool {
 		body := scrapeTrafficMetrics(t, r)

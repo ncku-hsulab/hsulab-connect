@@ -16,19 +16,23 @@ import (
 )
 
 func TestInfoMetricsLabelEscaping(t *testing.T) {
-	machineID, userID := uuid.New(), uuid.New()
+	machineID, userID, routeID := uuid.New(), uuid.New(), uuid.New()
 	name := "測試\"\\\n"
 	got := formatInfoMetrics(
 		[]db.ListMachineInfoMetricsRow{{ID: machineID, Name: name, Kind: "PERSONAL", OwnerUserID: userID}},
 		[]db.ListUserInfoMetricsRow{{ID: userID, Username: name}},
+		[]db.ListRouteInfoMetricsRow{{RouteID: routeID, MachineID: machineID, Host: name}},
 	)
 	want := fmt.Sprintf(`# HELP hsulab_connect_machine_info Connect machine inventory.
 # TYPE hsulab_connect_machine_info gauge
 hsulab_connect_machine_info{machine_id="%s",name="測試\"\\\n",kind="PERSONAL",owner_user_id="%s"} 1
-# HELP hsulab_connect_user_info Connect users with an open pipe or recent session.
+# HELP hsulab_connect_user_info Connect machine owners and users with an open pipe or recent session.
 # TYPE hsulab_connect_user_info gauge
 hsulab_connect_user_info{user_id="%s",username="測試\"\\\n"} 1
-`, machineID, userID, userID)
+# HELP hsulab_connect_route_info Connect directory machine routes.
+# TYPE hsulab_connect_route_info gauge
+hsulab_connect_route_info{route_id="%s",machine_id="%s",host="測試\"\\\n"} 1
+`, machineID, userID, userID, routeID, machineID)
 	if got != want {
 		t.Fatalf("metrics text = %q, want %q", got, want)
 	}
@@ -36,7 +40,8 @@ hsulab_connect_user_info{user_id="%s",username="測試\"\\\n"} 1
 
 func TestInfoMetricsActivityAndCache(t *testing.T) {
 	st := storetest.Open(t)
-	machineID, recent, active, old, idle := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	machineID, recent, active, old, owner := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	routeID, otherRouteID, otherMachineID := uuid.New(), uuid.New(), uuid.New()
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := st.Pool().Exec(t.Context(), query, args...); err != nil {
@@ -44,15 +49,18 @@ func TestInfoMetricsActivityAndCache(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO machines (id, name, kind, owner_user_id, public_key, key_fingerprint)
-	      VALUES ($1, 'lab-pve', 'LAB', $2, decode(repeat('00', 32), 'hex'), repeat('0', 64))`, machineID, idle)
+	      VALUES ($1, 'personal-pve', 'PERSONAL', $2, decode(repeat('00', 32), 'hex'), repeat('0', 64))`, machineID, owner)
 	exec(`INSERT INTO directory_users (id, username, status, email, name, picture)
-	      VALUES ($1, 'recent', 'ACTIVE', 'private@example.test', 'Private Name', 'https://example.test/private'),
+	      VALUES ($1, 'recent', 'ACTIVE', 'private@example.test', 'Private Directory Name', 'https://example.test/private'),
 	             ($2, 'active', 'ACTIVE', NULL, NULL, NULL),
 	             ($3, 'old', 'ACTIVE', NULL, NULL, NULL),
-	             ($4, 'idle', 'ACTIVE', NULL, NULL, NULL)`, recent, active, old, idle)
+	             ($4, 'owner', 'ACTIVE', NULL, NULL, NULL)`, recent, active, old, owner)
 	exec(`INSERT INTO machine_sessions (id, machine_id, user_id, kind, started_at, ended_at)
 	      VALUES (gen_random_uuid(), $1, $2, 'SSH', now() - interval '31 days', now() - interval '1 day'),
 	             (gen_random_uuid(), $1, $3, 'FORWARD', now() - interval '32 days', now() - interval '31 days')`, machineID, recent, old)
+	exec(`INSERT INTO directory_machine_routes (route_id, machine_id, host, service, mode, revision)
+	      VALUES ($1, $2, 'app.example.test', 'web', 'TUNNEL', 1),
+	             ($3, $4, 'other.example.test', 'web', 'DIRECT', 1)`, routeID, machineID, otherRouteID, otherMachineID)
 
 	var relayCalls atomic.Int32
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,18 +84,22 @@ func TestInfoMetricsActivityAndCache(t *testing.T) {
 	}
 	body := scrape()
 	for _, line := range []string{
-		fmt.Sprintf("hsulab_connect_machine_info{machine_id=%q,name=\"lab-pve\",kind=\"LAB\",owner_user_id=%q} 1\n", machineID, idle),
+		fmt.Sprintf("hsulab_connect_machine_info{machine_id=%q,name=\"personal-pve\",kind=\"PERSONAL\",owner_user_id=%q} 1\n", machineID, owner),
 		fmt.Sprintf("hsulab_connect_user_info{user_id=%q,username=\"recent\"} 1\n", recent),
 		fmt.Sprintf("hsulab_connect_user_info{user_id=%q,username=\"active\"} 1\n", active),
+		fmt.Sprintf("hsulab_connect_user_info{user_id=%q,username=\"owner\"} 1\n", owner),
+		fmt.Sprintf("hsulab_connect_route_info{route_id=%q,machine_id=%q,host=\"app.example.test\"} 1\n", routeID, machineID),
+		fmt.Sprintf("hsulab_connect_route_info{route_id=%q,machine_id=%q,host=\"other.example.test\"} 1\n", otherRouteID, otherMachineID),
 	} {
 		if n := strings.Count(body, line); n != 1 {
 			t.Errorf("found %d samples for %q", n, line)
 		}
 	}
-	if n := strings.Count(body, "hsulab_connect_user_info{"); n != 2 || strings.Contains(body, "private") || strings.Contains(body, "Private Name") {
+	if n := strings.Count(body, "hsulab_connect_user_info{"); n != 3 || strings.Contains(strings.ToLower(body), "private") {
 		t.Error("the scrape included unrequested users or user fields")
 	}
 	exec("UPDATE machines SET name = 'renamed' WHERE id = $1", machineID)
+	exec("UPDATE directory_machine_routes SET host = 'renamed.example.test' WHERE route_id = $1", routeID)
 	if body != scrape() || relayCalls.Load() != 1 {
 		t.Error("a scrape within the cache interval refreshed the lookup")
 	}

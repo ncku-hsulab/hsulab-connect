@@ -247,18 +247,38 @@ func (r *Relay) gaugeVecs() []gaugeVec {
 		},
 		{
 			name:   "relay_user_streams_open",
-			help:   "Open data streams (pipes) by machine and user.",
-			labels: []string{"machine_id", "user_id"},
+			help:   "Open data streams (pipes) by machine, user and route.",
+			labels: []string{"machine_id", "user_id", "route_id"},
 			values: func() []labeled {
-				counts := make(map[[2]string]float64)
+				counts := make(map[[3]string]float64)
 				r.hub.mu.Lock()
 				for p := range r.hub.pipes {
-					counts[[2]string{p.machineID, p.userID}]++
+					counts[[3]string{p.machineID, p.userID, p.routeID}]++
 				}
 				r.hub.mu.Unlock()
 				out := make([]labeled, 0, len(counts))
-				for pair, count := range counts {
-					out = append(out, labeled{values: []string{pair[0], pair[1]}, v: count})
+				for key, count := range counts {
+					out = append(out, labeled{values: key[:], v: count})
+				}
+				return out
+			},
+		},
+		{
+			name:   "relay_machine_connected",
+			help:   "Machines with an active control carrier.",
+			labels: []string{"machine_id", "version", "os", "transport"},
+			values: func() []labeled {
+				r.hub.mu.Lock()
+				defer r.hub.mu.Unlock()
+				var out []labeled
+				for id, ms := range r.hub.machines {
+					c := ms.active
+					if c == nil || c.hello == nil {
+						continue
+					}
+					out = append(out, labeled{values: []string{
+						id, metricLabel(c.hello.GetDaemonVersion()), metricLabel(c.hello.GetOs()), string(c.kind),
+					}, v: 1})
 				}
 				return out
 			},

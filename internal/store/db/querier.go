@@ -233,6 +233,7 @@ type Querier interface {
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
+	ListRouteInfoMetrics(ctx context.Context) ([]ListRouteInfoMetricsRow, error)
 	ListRouteStateForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineRouteState, error)
 	// Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).
 	ListRoutesForService(ctx context.Context, arg ListRoutesForServiceParams) ([]ListRoutesForServiceRow, error)

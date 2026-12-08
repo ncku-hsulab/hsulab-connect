@@ -242,7 +242,7 @@ func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.Stream
 func (r *Relay) countPipeOpened(p *pipe) {
 	kind := p.kind.String()
 	r.metrics.opened.Inc(kind)
-	r.metrics.userOpened.series([3]string{p.machineID, p.userID, kind}).Add(1)
+	r.metrics.userOpened.series([4]string{p.machineID, p.userID, p.routeID, kind}).Add(1)
 }
 
 // openTarget opens a stream to the target machine and writes the header. Carriers are tried in
@@ -334,8 +334,8 @@ var copyBuffers = sync.Pool{New: func() any {
 func (r *Relay) copyPipeDirection(p *pipe, dst io.Writer, src io.Reader, direction string) (int64, error) {
 	counted := trafficWriter{
 		dst:       dst,
-		aggregate: r.metrics.bytes.series([3]string{direction}),
-		user:      r.metrics.userBytes.series([3]string{p.machineID, p.userID, direction}),
+		aggregate: r.metrics.bytes.series([4]string{direction}),
+		user:      r.metrics.userBytes.series([4]string{p.machineID, p.userID, p.routeID, direction}),
 	}
 	bp := copyBuffers.Get().(*[]byte) //nolint:forcetypeassert // the pool only holds *[]byte
 	defer copyBuffers.Put(bp)

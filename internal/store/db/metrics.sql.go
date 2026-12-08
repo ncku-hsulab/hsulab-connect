@@ -50,6 +50,38 @@ func (q *Queries) ListMachineInfoMetrics(ctx context.Context) ([]ListMachineInfo
 	return items, nil
 }
 
+const listRouteInfoMetrics = `-- name: ListRouteInfoMetrics :many
+SELECT route_id, machine_id, host
+FROM directory_machine_routes
+ORDER BY route_id
+`
+
+type ListRouteInfoMetricsRow struct {
+	RouteID   uuid.UUID
+	MachineID uuid.UUID
+	Host      string
+}
+
+func (q *Queries) ListRouteInfoMetrics(ctx context.Context) ([]ListRouteInfoMetricsRow, error) {
+	rows, err := q.db.Query(ctx, listRouteInfoMetrics)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRouteInfoMetricsRow{}
+	for rows.Next() {
+		var i ListRouteInfoMetricsRow
+		if err := rows.Scan(&i.RouteID, &i.MachineID, &i.Host); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUserInfoMetrics = `-- name: ListUserInfoMetrics :many
 SELECT id, username
 FROM directory_users
@@ -57,6 +89,7 @@ WHERE id IN (
     SELECT user_id FROM machine_sessions
     WHERE user_id IS NOT NULL AND COALESCE(ended_at, started_at) >= $1
 ) OR id = ANY($2::uuid[])
+  OR id IN (SELECT owner_user_id FROM machines)
 ORDER BY id
 `
 

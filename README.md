@@ -59,8 +59,8 @@ packages have no tagged releases, and the signed documents only need the integer
 
 ## Prometheus
 
-The relay exposes `relay_streams_open` and the per-machine and per-user traffic metrics at internal
-`GET /metrics` (`HSULAB_RELAY_METRICS_ADDR`, default `:9100`). Connect-api exposes the machine and
-username lookup metrics at internal `GET /metrics` (`CONNECT_METRICS_ADDR`, default
+The relay exposes `relay_streams_open`, per-machine connection status and per-machine and per-user
+traffic metrics at internal `GET /metrics` (`HSULAB_RELAY_METRICS_ADDR`, default `:9100`). Connect-api exposes machine, user
+and route lookup metrics at internal `GET /metrics` (`CONNECT_METRICS_ADDR`, default
 `127.0.0.1:9101`). The relay's metrics listener also serves `GET /healthz` (`200 ok` while serving, `503` otherwise) for probes.
 [Metric families and scrape setup](docs/PROTOCOL.md#129-relay-traffic-metrics).

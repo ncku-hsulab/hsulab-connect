@@ -254,9 +254,22 @@ func TestAdditionalCarrierAndResumeMigration(t *testing.T) {
 	if n := carriersOf(r.Relay, mid); n != 2 {
 		t.Fatalf("carriers of the path = %d, want 2", n)
 	}
+	checkConnected := func(version, os string, kind transport.Kind) {
+		t.Helper()
+		body := scrapeTrafficMetrics(t, r)
+		want := fmt.Sprintf("relay_machine_connected{machine_id=%q,version=%q,os=%q,transport=%q} 1\n", mid, version, os, kind)
+		if !strings.Contains(body, "# TYPE relay_machine_connected gauge\n") ||
+			strings.Count(body, "relay_machine_connected{") != 1 || !strings.Contains(body, want) {
+			t.Errorf("expected one connected machine sample %q, scrape:\n%s", want, body)
+		}
+	}
+	checkConnected("unknown", "unknown", transport.KindQUIC)
 
 	migrated := dialWS(t, r, mach)
-	min, _ := openControl(t, migrated, daemonHello(mid, path, true))
+	hello := daemonHello(mid, path, true)
+	hello.DaemonVersion = "1.2.3"
+	hello.Os = "unsafe os"
+	min, _ := openControl(t, migrated, hello)
 	if min.wait(5*time.Second, isWelcome) == nil {
 		t.Fatal("migrated carrier got no Welcome")
 	}
@@ -266,6 +279,7 @@ func TestAdditionalCarrierAndResumeMigration(t *testing.T) {
 	if !r.hub.isOnline(mid) {
 		t.Fatal("machine went offline during migration")
 	}
+	checkConnected("1.2.3", "other", transport.KindWS)
 
 	cli := newClientIdentity(t, 0x47, r.pki.roots)
 	cliSess, _ := setupCLI(t, r, cli, ownerA)
@@ -281,6 +295,12 @@ func TestAdditionalCarrierAndResumeMigration(t *testing.T) {
 		t.Fatal("stream did not reach the migrated carrier")
 	}
 	_ = s.Close()
+	_ = tcp.Close()
+	_ = migrated.Close()
+	waitFor(t, 5*time.Second, "machine offline", func() bool { return !r.hub.isOnline(mid) })
+	if strings.Contains(scrapeTrafficMetrics(t, r), "relay_machine_connected{") {
+		t.Error("disconnected machine still has a connection gauge series")
+	}
 }
 
 // TestDifferentPathReplacesSession checks that a different path ID replaces the active session and
@@ -329,18 +349,20 @@ func TestHTTPRouteSplicesAndStripsHeader(t *testing.T) {
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-route-000000"),
 		publicService("web", 8080), forwardService("private", 9090))
 	r.feed.add("route_attach", mid, map[string]any{"routeId": "route-web", "service": "web", "port": 8080})
+	r.feed.add("route_attach", mid, map[string]any{"routeId": "route-ws", "service": "web", "port": 8080})
 	r.feed.add("route_attach", mid, map[string]any{"routeId": "route-private", "service": "private", "port": 9090})
 	waitFor(t, 5*time.Second, "routes known", func() bool {
 		_, _, _, ok1 := r.dir.routeTarget("route-web")
 		_, _, _, ok2 := r.dir.routeTarget("route-private")
-		return ok1 && ok2
+		_, _, _, ok3 := r.dir.routeTarget("route-ws")
+		return ok1 && ok2 && ok3
 	})
 
 	heads := make(chan string, 4)
 	acceptTargetStreams(t, dm.sess, func(h *controlv1.StreamHeader, s transport.Stream) {
-		if h.GetKind() != controlv1.StreamHeader_KIND_HTTP_ROUTE || h.GetRouteId() != "route-web" {
+		defer func() { _ = s.Close() }()
+		if h.GetKind() != controlv1.StreamHeader_KIND_HTTP_ROUTE || (h.GetRouteId() != "route-web" && h.GetRouteId() != "route-ws") {
 			heads <- "bad header " + h.String()
-			_ = s.Close()
 			return
 		}
 		br := bufio.NewReader(s)
@@ -362,7 +384,6 @@ func TestHTTPRouteSplicesAndStripsHeader(t *testing.T) {
 			return
 		}
 		_, _ = s.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
-		_ = s.Close()
 	})
 
 	conn := dialTraefik(t, r)
@@ -380,10 +401,10 @@ func TestHTTPRouteSplicesAndStripsHeader(t *testing.T) {
 	}
 
 	body := scrapeTrafficMetrics(t, r)
-	pair := fmt.Sprintf(`machine_id="%s",user_id=""`, mid)
+	plainLabels := fmt.Sprintf(`machine_id="%s",user_id="",route_id="route-web"`, mid)
 	for _, line := range []string{
-		fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", pair, controlv1.StreamHeader_KIND_HTTP_ROUTE.String()),
-		fmt.Sprintf("relay_user_bytes_total{%s,direction=\"target_to_requester\"} 2\n", pair),
+		fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", plainLabels, controlv1.StreamHeader_KIND_HTTP_ROUTE.String()),
+		fmt.Sprintf("relay_user_bytes_total{%s,direction=\"target_to_requester\"} 2\n", plainLabels),
 	} {
 		if !strings.Contains(body, line) {
 			t.Errorf("plain HTTP route metrics missing %q", line)
@@ -391,7 +412,7 @@ func TestHTTPRouteSplicesAndStripsHeader(t *testing.T) {
 	}
 
 	ws := dialTraefik(t, r)
-	_, _ = ws.Write([]byte("GET /ws HTTP/1.1\r\nHost: app.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-HsuLab-Route: route-web\r\nSec-WebSocket-Version: 13\r\n\r\n"))
+	_, _ = ws.Write([]byte("GET /ws HTTP/1.1\r\nHost: app.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-HsuLab-Route: route-ws\r\nSec-WebSocket-Version: 13\r\n\r\n"))
 	br := bufio.NewReader(ws)
 	status, _ := br.ReadString('\n')
 	if !strings.Contains(status, "101") {
@@ -412,7 +433,18 @@ func TestHTTPRouteSplicesAndStripsHeader(t *testing.T) {
 	if _, err := io.ReadFull(br, echoBuf); err != nil || string(echoBuf) != "frame-1" {
 		t.Fatalf("spliced upgrade echo = %q, %v", echoBuf, err)
 	}
+	wsLabels := fmt.Sprintf(`machine_id="%s",user_id="",route_id="route-ws"`, mid)
+	wsGauge := "relay_user_streams_open{" + wsLabels + "}"
+	waitFor(t, 5*time.Second, "live route metrics", func() bool {
+		body := scrapeTrafficMetrics(t, r)
+		return strings.Contains(body, wsGauge+" 1\n") &&
+			strings.Contains(body, fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", wsLabels, controlv1.StreamHeader_KIND_HTTP_ROUTE.String())) &&
+			strings.Contains(body, fmt.Sprintf("relay_user_bytes_total{%s,direction=\"requester_to_target\"} 7\n", wsLabels))
+	})
 	_ = ws.Close()
+	waitFor(t, 5*time.Second, "closed route gauge removed", func() bool {
+		return !strings.Contains(scrapeTrafficMetrics(t, r), wsGauge)
+	})
 
 	priv := dialTraefik(t, r)
 	_, _ = priv.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\nX-HsuLab-Route: route-private\r\n\r\n"))
@@ -570,7 +602,7 @@ func TestStreamCeilingRefusesExtraStreams(t *testing.T) {
 func counterValue(c *counterVec, label string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if v, ok := c.vals[[3]string{label}]; ok {
+	if v, ok := c.vals[[4]string{label}]; ok {
 		return v.Load()
 	}
 	return 0

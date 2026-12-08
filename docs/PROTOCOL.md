@@ -2514,31 +2514,37 @@ Changes made by the other workers of this review, as recorded in the shared cont
 ### 12.9 Relay traffic metrics
 
 Per machine and per user, approved 2026-12-08, 30-day retention in Prometheus, following Connect activity.
+Route identity and owners added 2026-12-09, usernames only; `relay_machine_connected` lists connected hsulabd daemons.
 
 | Family | Labels | Value |
 |---|---|---|
 | `relay_machine_streams_open` | `machine_id` | Open pipes on a machine |
-| `relay_user_streams_open` | `machine_id,user_id` | Open pipes for a machine and user |
-| `relay_user_streams_opened_total` | `machine_id,user_id,kind` | Successful splices |
-| `relay_user_bytes_total` | `machine_id,user_id,direction` | Bytes written while pipes are open |
+| `relay_machine_connected` | `machine_id,version,os,transport` | 1 per machine with an active control carrier, using that carrier's daemon version, OS and transport |
+| `relay_user_streams_open` | `machine_id,user_id,route_id` | Open pipes by machine, user and route |
+| `relay_user_streams_opened_total` | `machine_id,user_id,route_id,kind` | Successful splices |
+| `relay_user_bytes_total` | `machine_id,user_id,route_id,direction` | Bytes written while pipes are open |
 | `hsulab_connect_machine_info` | `machine_id,name,kind,owner_user_id` | 1 per non-removed machine |
-| `hsulab_connect_user_info` | `user_id,username` | 1 per directory user with recorded activity in the last 30 days or an open relay pipe |
+| `hsulab_connect_user_info` | `user_id,username` | 1 per directory user who owns a non-removed machine, had a session in the last 30 days or has an open relay pipe |
+| `hsulab_connect_route_info` | `route_id,machine_id,host` | 1 per directory machine route |
 
-The relay serves the traffic families alongside `relay_streams_open` at `GET /metrics` on its
+The relay serves the traffic and connection families alongside `relay_streams_open` at `GET /metrics` on its
 internal `HSULAB_RELAY_METRICS_ADDR` (default `:9100`). Directions are `requester_to_target` and
-`target_to_requester`. Traefik HTTP_ROUTE pipes use `user_id=""`. Gauge series disappear when
-their last pipe closes. Counters persist until relay restart. Plain HTTP routes count the response
-body, matching the aggregate counter's scope. Upgraded routes count bytes written in both directions
-after forwarding the request header.
+`target_to_requester`. Traefik HTTP_ROUTE pipes use `user_id=""` and carry their route ID. Pipes
+without a route use `route_id=""`. Stream gauge series disappear when their last pipe closes.
+Connection gauge series disappear when the machine has no active control carrier. Counters persist until
+relay restart. Plain HTTP routes count the response body, matching the aggregate counter's scope.
+Upgraded routes count bytes written in both directions after forwarding the request header.
 
-Connect-api serves the two info families at `GET /metrics` on its separate
-`CONNECT_METRICS_ADDR` listener (default `127.0.0.1:9101`). It caches the lookup for 30 seconds
-and exports username as the only human name for a user. Connect-api gets the distinct non-empty
-user IDs with open pipes from `GET /internal/metrics/active-users` on the relay's existing internal
+Connect-api serves the info families at `GET /metrics` on its separate
+`CONNECT_METRICS_ADDR` listener (default `127.0.0.1:9101`). It caches the lookup for 30 seconds.
+Connect-api gets the distinct non-empty user IDs with open pipes from
+`GET /internal/metrics/active-users` on the relay's existing internal
 listener, using `CONNECT_RELAY_INTERNAL_URL` and the configured relay client mTLS credentials.
-Without a relay URL the lookup uses stored activity alone.
+Without a relay URL the user lookup uses machine ownership and stored activity.
 
 Scrape each relay's internal metrics port and connect-api's internal metrics port. Allow the
 Prometheus workload to reach these ports over the private network. Keep the API metrics port off
-public Services and ingress routes. In Grafana, join machine labels on `machine_id` and user labels
-on `user_id`. Deduplicate the info series across API replicas before joining.
+public Services and ingress routes. In Grafana, join machine labels on `machine_id`, user labels
+on `user_id` and route labels on `route_id`. For owner usernames, match `owner_user_id` from
+`hsulab_connect_machine_info` to `user_id` from `hsulab_connect_user_info`. Deduplicate the info
+series across API replicas before joining.
