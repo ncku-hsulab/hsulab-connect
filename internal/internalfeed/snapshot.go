@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -108,6 +109,17 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	terminals, err := q.ListLiveTerminalKeys(ctx, pgtype.Timestamptz{Time: time.Now(), Valid: true})
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, k := range terminals {
+		item := TerminalKeyItem(k)
+		item["kind"] = "terminal_key"
+		add(item)
+	}
+
 	revs, err := q.ListFeedRevocations(ctx)
 	if err != nil {
 		h.snapshotError(w, err)
@@ -204,6 +216,16 @@ func noiseKeyID(b []byte) string {
 		return ""
 	}
 	return policy.KeyIDFor(b)
+}
+
+// TerminalKeyItem is the relay's view of a web terminal key (PROTOCOL.md 12.8): feed kind terminal_key, and the
+// same fields in the snapshot for every live key.
+func TerminalKeyItem(k db.TerminalKey) map[string]any {
+	return map[string]any{
+		"userId": k.UserID.String(), "machineId": k.MachineID.String(), "keyId": k.KeyID,
+		"publicKey": policy.EncodeBase64URL(k.PublicKey), "noiseKey": policy.EncodeBase64URL(k.NoiseKey),
+		"openUntil": k.OpenUntil.Time.UTC().Format(time.RFC3339Nano), "expiresAt": k.ExpiresAt.Time.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 // FeedOwner is the ownerUserId a machine_key item carries. A lab machine acts as no person, so it has

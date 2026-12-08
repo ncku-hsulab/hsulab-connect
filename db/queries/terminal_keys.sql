@@ -39,3 +39,6 @@ SELECT * FROM terminal_keys WHERE revoked_at IS NULL AND expires_at > @now ORDER
 
 -- name: DeleteTerminalKeysExpiredBefore :execrows
 DELETE FROM terminal_keys WHERE expires_at < @cutoff;
+
+-- name: GetTerminalKey :one
+SELECT * FROM terminal_keys WHERE id = @id;

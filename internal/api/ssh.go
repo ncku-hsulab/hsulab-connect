@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -123,65 +124,22 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 	}
 	ctx := r.Context()
 	q := s.st.Queries()
-	m, err := q.GetMachine(ctx, machineID)
-	if err != nil {
-		if noRows(err) {
-			s.fail(w, notFound())
-			return
-		}
-		s.fail(w, internalErr(err))
-		return
-	}
-	grants, err := q.ListGrantsForMachine(ctx, m.ID)
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	a := decideAccess(p, m, grants, s.now())
-	if !a.owner && !a.hasPerm(permSSH) && !a.labAdmin() {
-		s.fail(w, forbidden("ssh_not_granted"))
-		return
-	}
-	_, doc, err := s.currentState(ctx, q, m, grants)
+	m, login, err := s.sshLoginFor(ctx, q, p, machineID)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	// "Not offered" is a state, not a signing request: it is answered before the rate limit, so that
-	// a client asking on every ssh call (ssh cert --ensure) never uses up its certificate quota.
-	if !doc.SSH.PortalCert || !doc.SSH.Enabled {
-		s.fail(w, conflict("portal_cert_not_offered", "Portal-certificate login is not offered on this machine"))
-		return
-	}
-	login := principalsFor(p, doc, grants, a.owner, s.now())
-	if admin, ok := adminLogin(a, doc); ok {
-		login = admin
-	} else if !a.owner && !a.hasPerm(permSSH) {
-		s.fail(w, forbidden("ssh_not_granted"))
-		return
-	}
 	accounts, grantID := login.Accounts, login.GrantID
-	if len(accounts) == 0 {
-		s.fail(w, unprocessable("no_principals", "no local account is allowed for this caller"))
-		return
-	}
 	if err := s.rateLimited("ssh:"+p.UserID.String(), 20, time.Hour); err != nil {
 		s.fail(w, err)
 		return
 	}
 	deviceKey := "none"
 	if body.DeviceKeyID != "" {
-		dk, err := uuid.Parse(body.DeviceKeyID)
-		if err != nil {
-			s.fail(w, unprocessable("device_key_unknown", "deviceKeyId must be a UUID"))
+		if deviceKey, err = s.certificateDeviceKey(ctx, q, p, m.ID, body.DeviceKeyID); err != nil {
+			s.fail(w, err)
 			return
 		}
-		key, err := q.GetDeviceKey(ctx, dk)
-		if err != nil || key.UserID != p.UserID || key.RevokedAt.Valid {
-			s.fail(w, unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller"))
-			return
-		}
-		deviceKey = dk.String()
 	}
 	keyID := fmt.Sprintf("%s:%s:%s", p.UserID, grantID, deviceKey)
 	res, err := s.ssh.Sign(ctx, sshca.Request{PublicKey: body.PublicKey, KeyID: keyID, Principals: accounts})
@@ -199,6 +157,75 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		"validBefore": res.ValidBefore,
 		"keyId":       keyID,
 	})
+}
+
+// sshLoginFor decides what the caller may log in as on machineID with a Portal certificate: the owner's or a
+// grant's accounts, or on a lab machine the administrators' accounts (12.7). POST /ssh/certificates and
+// POST /terminal-keys share it, so a browser terminal never reaches a machine the CLI could not.
+func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID) (db.Machine, sshLogin, error) {
+	m, err := q.GetMachine(ctx, machineID)
+	if err != nil {
+		if noRows(err) {
+			return db.Machine{}, sshLogin{}, notFound()
+		}
+		return db.Machine{}, sshLogin{}, internalErr(err)
+	}
+	grants, err := q.ListGrantsForMachine(ctx, m.ID)
+	if err != nil {
+		return db.Machine{}, sshLogin{}, internalErr(err)
+	}
+	a := decideAccess(p, m, grants, s.now())
+	if !a.owner && !a.hasPerm(permSSH) && !a.labAdmin() {
+		return db.Machine{}, sshLogin{}, forbidden("ssh_not_granted")
+	}
+	_, doc, err := s.currentState(ctx, q, m, grants)
+	if err != nil {
+		return db.Machine{}, sshLogin{}, err
+	}
+	// "Not offered" is a state, not a signing request: it is answered before any rate limit, so that
+	// a client asking on every ssh call (ssh cert --ensure) never uses up its certificate quota.
+	if !doc.SSH.PortalCert || !doc.SSH.Enabled {
+		return db.Machine{}, sshLogin{}, conflict("portal_cert_not_offered", "Portal-certificate login is not offered on this machine")
+	}
+	login := principalsFor(p, doc, grants, a.owner, s.now())
+	if admin, ok := adminLogin(a, doc); ok {
+		login = admin
+	} else if !a.owner && !a.hasPerm(permSSH) {
+		return db.Machine{}, sshLogin{}, forbidden("ssh_not_granted")
+	}
+	if len(login.Accounts) == 0 {
+		return db.Machine{}, sshLogin{}, unprocessable("no_principals", "no local account is allowed for this caller")
+	}
+	return m, login, nil
+}
+
+// certificateDeviceKey resolves deviceKeyId of POST /ssh/certificates: an active device key of the caller, or a live
+// terminal key of the caller for this machine (12.8). Both are named by their row ID; the result goes into the
+// certificate key ID.
+func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, raw string) (string, error) {
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return "", unprocessable("device_key_unknown", "deviceKeyId must be a UUID")
+	}
+	if key, err := q.GetDeviceKey(ctx, id); err == nil {
+		if key.UserID != p.UserID || key.RevokedAt.Valid {
+			return "", unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
+		}
+		return id.String(), nil
+	} else if !noRows(err) {
+		return "", internalErr(err)
+	}
+	t, err := q.GetTerminalKey(ctx, id)
+	if err != nil {
+		if noRows(err) {
+			return "", unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
+		}
+		return "", internalErr(err)
+	}
+	if t.UserID != p.UserID || t.RevokedAt.Valid || t.MachineID != machineID || !s.now().Before(t.ExpiresAt.Time) {
+		return "", unprocessable("device_key_unknown", "deviceKeyId is not a live terminal key of the caller for this machine")
+	}
+	return id.String(), nil
 }
 
 // getSSHCAPublicKey handles GET /ssh/ca.pub (public, no token).

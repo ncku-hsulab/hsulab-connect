@@ -106,6 +106,7 @@ type Querier interface {
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
 	GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, error)
 	GetSigningRequest(ctx context.Context, id uuid.UUID) (SigningRequest, error)
+	GetTerminalKey(ctx context.Context, id uuid.UUID) (TerminalKey, error)
 	GetTerminalKeyByKeyID(ctx context.Context, keyID string) (TerminalKey, error)
 	// Whether a pending services_changed of the machine carries a newer policy version than @policy_version.
 	HasNewerPendingServicesChanged(ctx context.Context, arg HasNewerPendingServicesChangedParams) (bool, error)

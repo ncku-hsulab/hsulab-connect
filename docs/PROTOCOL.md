@@ -2325,7 +2325,8 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - It is not a chain member. It adds no link and never signs links, policies or other delegations.
 
 **Registration and revocation (connect-api).**
-- `POST /terminal-keys {envelope, proof}` (bearer JWT):
+- `POST /terminal-keys {envelope}` (bearer JWT). For a session-key signature Connect uses the delegation it stored
+  for that key, which must belong to this sign-in (`session_key_other_session`):
   - Verifies the document against the caller's chain: the Passkey is an active chain member, or a session key
     delegated by one within the window.
   - Checks that `userId` is the caller and that `machineId` is a machine where the caller may SSH (the same rule as
@@ -2337,8 +2338,9 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - The key is revoked when the sign-in ends (the sid appears in `directory_revoked_sessions`), when the user is
   disabled, when the signing Passkey or session key is revoked, or by `DELETE /terminal-keys/{keyId}` (the tab
   closing sends this best effort). Revocation goes out as a `device_key` revocation item.
-- `POST /ssh/certificates` accepts a terminal key ID as `deviceKeyId`. The certificate key ID is
-  `<user>:<grant>:<terminalKeyId>`. The browser's SSH user key is a separate non-extractable Ed25519 WebCrypto key.
+- `POST /ssh/certificates` accepts a live terminal key of the caller for that machine as `deviceKeyId`, named by its
+  row ID (`POST /terminal-keys` returns it as `id`), like device keys. The certificate key ID is
+  `<user>:<grant>:<terminal key row ID>`. The browser's SSH user key is a separate non-extractable Ed25519 WebCrypto key.
 
 **Relay browser endpoint `wss://connect.hsulab.net/v1/browser`.**
 - Why not `relay.hsulab.net`: it is SNI passthrough, and its TLS requires a client certificate for the whole

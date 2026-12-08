@@ -2442,6 +2442,12 @@ type RegisterSessionKeyRequest struct {
 	} `json:"passkeyRoot,omitempty"`
 }
 
+// RegisterTerminalKeyRequest defines model for RegisterTerminalKeyRequest.
+type RegisterTerminalKeyRequest struct {
+	// Envelope Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
+	Envelope Envelope `json:"envelope"`
+}
+
 // ResetChainRequest Exactly one of `root` and `chainRoot`.
 type ResetChainRequest struct {
 	// ChainRoot Passkey-signed chain root (`hsulab.chain-root/1` with `issuedAt`).
@@ -2604,6 +2610,7 @@ type SshCertificate struct {
 
 // SshCertificateRequest defines model for SshCertificateRequest.
 type SshCertificateRequest struct {
+	// DeviceKeyId A device key or a terminal key (`TerminalKeyRegistered.id`).
 	DeviceKeyId *openapi_types.UUID `json:"deviceKeyId,omitempty"`
 	MachineId   openapi_types.UUID  `json:"machineId"`
 
@@ -2638,6 +2645,17 @@ type SshdStatus struct {
 	// Listening sshd accepts connections on 127.0.0.1:22.
 	Listening  bool       `json:"listening"`
 	ReportedAt *time.Time `json:"reportedAt"`
+}
+
+// TerminalKeyRegistered defines model for TerminalKeyRegistered.
+type TerminalKeyRegistered struct {
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// Id Pass as `deviceKeyId` to `POST /ssh/certificates`.
+	Id        openapi_types.UUID `json:"id"`
+	KeyId     string             `json:"keyId"`
+	MachineId openapi_types.UUID `json:"machineId"`
+	OpenUntil time.Time          `json:"openUntil"`
 }
 
 // ValidationProblem defines model for ValidationProblem.
@@ -2942,6 +2960,9 @@ type SignSigningRequestJSONRequestBody = SignSigningRequest
 
 // CreateSshCertificateJSONRequestBody defines body for CreateSshCertificate for application/json ContentType.
 type CreateSshCertificateJSONRequestBody = SshCertificateRequest
+
+// RegisterTerminalKeyJSONRequestBody defines body for RegisterTerminalKey for application/json ContentType.
+type RegisterTerminalKeyJSONRequestBody = RegisterTerminalKeyRequest
 
 // AsEd25519Signature returns the union data inside the Envelope_Signatures_Item as a Ed25519Signature
 func (t Envelope_Signatures_Item) AsEd25519Signature() (Ed25519Signature, error) {

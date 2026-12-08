@@ -40,6 +40,34 @@ func (q *Queries) DeleteTerminalKeysExpiredBefore(ctx context.Context, cutoff pg
 	return result.RowsAffected(), nil
 }
 
+const getTerminalKey = `-- name: GetTerminalKey :one
+SELECT id, user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document, issued_at, open_until, expires_at, created_at, revoked_at, revoke_reason FROM terminal_keys WHERE id = $1
+`
+
+func (q *Queries) GetTerminalKey(ctx context.Context, id uuid.UUID) (TerminalKey, error) {
+	row := q.db.QueryRow(ctx, getTerminalKey, id)
+	var i TerminalKey
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.MachineID,
+		&i.KeyID,
+		&i.PublicKey,
+		&i.NoiseKey,
+		&i.Label,
+		&i.Sid,
+		&i.SignerKeyID,
+		&i.Document,
+		&i.IssuedAt,
+		&i.OpenUntil,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.RevokedAt,
+		&i.RevokeReason,
+	)
+	return i, err
+}
+
 const getTerminalKeyByKeyID = `-- name: GetTerminalKeyByKeyID :one
 SELECT id, user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document, issued_at, open_until, expires_at, created_at, revoked_at, revoke_reason FROM terminal_keys WHERE key_id = $1
 `

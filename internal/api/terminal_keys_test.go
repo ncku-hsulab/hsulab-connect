@@ -1,0 +1,137 @@
+package api_test
+
+import (
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+)
+
+// Web terminal keys (PROTOCOL.md 12.8): registration against the caller's chain and SSH rights, the relay feed item,
+// and the tab closing. Keys are generated per test; nothing here is a real key.
+
+// terminalDoc is a hsulab.terminal-key/1 payload for the owner on machine, issued at at.
+func (sf *signingFixture) terminalDoc(machine string, at time.Time) ([]byte, string) {
+	sf.t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		sf.t.Fatal(err)
+	}
+	nk, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		sf.t.Fatal(err)
+	}
+	noise := nk.PublicKey().Bytes()
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		sf.t.Fatal(err)
+	}
+	payload, err := jcs.Marshal(policy.TerminalKeyDoc{
+		Type: policy.TypeTerminalKey, UserID: sf.users["owner"].id.String(), MachineID: machine,
+		PublicKey: policy.EncodeBase64URL(pub), KeyID: policy.KeyIDFor(pub),
+		NoiseKey: policy.EncodeBase64URL(noise), NoiseKeyID: policy.KeyIDFor(noise),
+		Label: "終端機 · Safari", Nonce: policy.EncodeBase64URL(nonce),
+		IssuedAt: policy.NewTimestamp(at), ExpiresAt: policy.NewTimestamp(at.Add(8 * time.Hour)),
+	})
+	if err != nil {
+		sf.t.Fatal(err)
+	}
+	return payload, policy.KeyIDFor(pub)
+}
+
+func (sf *signingFixture) feedTerminalItems(keyID string) int {
+	sf.t.Helper()
+	var n int
+	if err := sf.st.Pool().QueryRow(sf.t.Context(),
+		`SELECT count(*) FROM feed_items WHERE kind = 'terminal_key' AND payload->>'keyId' = $1`, keyID).Scan(&n); err != nil {
+		sf.t.Fatal(err)
+	}
+	return n
+}
+
+func TestTerminalKeys(t *testing.T) {
+	sf := newSigningFixture(t)
+	machine := sf.machine.String()
+	register := func(name string, env policy.Envelope) response {
+		return sf.callSID("POST", "/api/v1/terminal-keys", name, "sid-owner", map[string]any{"envelope": env})
+	}
+	byPasskey := func(at time.Time) (policy.Envelope, string) {
+		payload, keyID := sf.terminalDoc(machine, at)
+		return policy.NewEnvelope(payload, sf.passkey.assert(t, payload, 0, "", "")), keyID
+	}
+
+	// SSH with a Portal certificate is not offered yet: no terminal either.
+	env, _ := byPasskey(sf.clock())
+	sf.expect(register("owner", env), http.StatusConflict, "not offered")
+
+	sf.expect(sf.uploadPolicy("owner", sf.machine, "owner", func(p *policy.MachinePolicy) {
+		p.SSH.Enabled = true
+		p.SSH.PortalCert = true
+	}), http.StatusCreated, "enable portal cert")
+
+	// A Passkey of the chain signs: registered, fed to the relay, open for 10 minutes.
+	env, keyID := byPasskey(sf.clock())
+	res := register("owner", env)
+	sf.expect(res, http.StatusCreated, "passkey-signed")
+	var out struct {
+		ID        string    `json:"id"`
+		KeyID     string    `json:"keyId"`
+		OpenUntil time.Time `json:"openUntil"`
+	}
+	mustJSON(t, res.body, &out)
+	if out.KeyID != keyID || sf.feedTerminalItems(keyID) != 1 || out.OpenUntil.Sub(sf.clock()) > 10*time.Minute+time.Second {
+		t.Fatalf("registered %s; feed %d", res.body, sf.feedTerminalItems(keyID))
+	}
+	sf.expect(register("owner", env), http.StatusConflict, "same key twice")
+
+	// Someone without SSH on the machine cannot register one, even with a valid document of their own.
+	sf.expect(register("member", env), http.StatusUnprocessableEntity, "another user's document")
+
+	// A session key of this sign-in signs within 10 minutes of its delegation; after that it needs the Passkey again.
+	sk := newSessionKey(t)
+	sf.register(sk, "sid-owner", "Safari", 24*time.Hour)
+	payload, _ := sf.terminalDoc(machine, sf.clock())
+	sf.expect(register("owner", policy.NewEnvelope(payload, sk.sign(t, payload))), http.StatusCreated, "session-key-signed")
+	sf.advance(11 * time.Minute)
+	payload, _ = sf.terminalDoc(machine, sf.clock())
+	res = register("owner", policy.NewEnvelope(payload, sk.sign(t, payload)))
+	sf.expect(res, http.StatusUnprocessableEntity, "stale session key")
+	expectCode(t, res, policy.CodeSessionKeyStale)
+
+	// A session key of another sign-in is refused.
+	other := newSessionKey(t)
+	sf.register(other, "sid-elsewhere", "Firefox", 24*time.Hour)
+	payload, _ = sf.terminalDoc(machine, sf.clock())
+	res = register("owner", policy.NewEnvelope(payload, other.sign(t, payload)))
+	expectCode(t, res, "session_key_other_session")
+
+	// An old document is refused at registration, before it could never open a stream anyway.
+	env, _ = byPasskey(sf.clock().Add(-6 * time.Minute))
+	expectCode(t, register("owner", env), "issued_at_not_recent")
+
+	// The tab closes: revoked, fed as a device-key revocation, idempotent.
+	del := sf.callSID("DELETE", "/api/v1/terminal-keys/"+keyID, "owner", "sid-owner", nil)
+	sf.expect(del, http.StatusNoContent, "close")
+	sf.expect(sf.callSID("DELETE", "/api/v1/terminal-keys/"+keyID, "owner", "sid-owner", nil), http.StatusNoContent, "close again")
+	if n := feedRevocationsFor(t, sf.fixture, keyID); n != 1 {
+		t.Fatalf("revocations %d", n)
+	}
+	sf.expect(sf.callSID("DELETE", "/api/v1/terminal-keys/not-a-key", "owner", "sid-owner", nil), http.StatusNotFound, "bad key id")
+}
+
+// expectCode fails unless the problem response carries code.
+func expectCode(t *testing.T, res response, code string) {
+	t.Helper()
+	var p struct {
+		Code string `json:"code"`
+	}
+	mustJSON(t, res.body, &p)
+	if p.Code != code {
+		t.Fatalf("code %q, want %q: %s", p.Code, code, res.body)
+	}
+}

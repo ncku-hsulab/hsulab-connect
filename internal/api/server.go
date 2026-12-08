@@ -188,6 +188,8 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	// Login-bound browser signing and approval on another device (PROTOCOL.md 12.3.9).
 	route("POST "+APIPrefix+"/session-keys", auth(s.registerSessionKey))
 	route("POST "+APIPrefix+"/session-keys/{id}/revoke", auth(s.revokeSessionKey))
+	route("POST "+APIPrefix+"/terminal-keys", auth(s.registerTerminalKey))
+	route("DELETE "+APIPrefix+"/terminal-keys/{keyId}", auth(s.revokeTerminalKey))
 	route("POST "+APIPrefix+"/signing-requests", auth(s.createSigningRequest))
 	route("GET "+APIPrefix+"/signing-requests", auth(s.listSigningRequests))
 	route("GET "+APIPrefix+"/signing-requests/{id}", auth(s.getSigningRequest))

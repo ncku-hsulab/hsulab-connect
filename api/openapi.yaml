@@ -1612,6 +1612,63 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         default: {$ref: "#/components/responses/Error"}
 
+  /terminal-keys:
+    post:
+      tags: [ssh]
+      operationId: registerTerminalKey
+      summary: "Register a browser terminal key for one machine."
+      description: |
+        PROTOCOL.md 12.8. `envelope` is a `hsulab.terminal-key/1` document with one signature: a Passkey of the
+        caller's chain (or the implicit Passkey root of a chain that holds only it), or a live session key of this
+        sign-in, whose stored delegation must be within 10 minutes (`session_key_stale`). `userId` is the caller,
+        `issuedAt` within 5 minutes of the clock (`issued_at_not_recent`), and the caller may SSH to `machineId`
+        with a Portal certificate (the rule of `POST /ssh/certificates`). The key is bound to the token's `sid`,
+        fed to the relay, and opens new streams until `openUntil` (10 minutes after `issuedAt`). At most 20 per
+        user per hour (429 `terminal_key_limit`).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegisterTerminalKeyRequest"}
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TerminalKeyRegistered"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /terminal-keys/{keyId}:
+    delete:
+      tags: [ssh]
+      operationId: revokeTerminalKey
+      summary: "End one of the caller's terminal keys (the tab closed)."
+      description: |
+        Revokes the key and feeds a device-key revocation, so the relay and the machine close its stream. Idempotent:
+        an unknown, ended or another user's key also answers 204.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+      responses:
+        "204":
+          description: Ended (or nothing to end).
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        default: {$ref: "#/components/responses/Error"}
+
   /session-keys:
     post:
       tags: [signing]
@@ -1804,7 +1861,8 @@ paths:
       description: |
         Principals are the local accounts allowed by the machine's signed policy and the caller's
         grant. The key ID is `userId:grantId:deviceKeyId`. The server refuses when the machine has
-        Portal-certificate login disabled.
+        Portal-certificate login disabled. `deviceKeyId` is the row ID of an active device key of the caller, or of
+        a live terminal key of the caller for this machine (PROTOCOL.md 12.8).
       security:
         - bearerAuth: []
       requestBody:
@@ -3100,6 +3158,22 @@ components:
             credentialId: {type: string}
             publicKey: {type: string}
 
+    RegisterTerminalKeyRequest:
+      type: object
+      required: [envelope]
+      properties:
+        envelope: {$ref: "#/components/schemas/Envelope"}
+
+    TerminalKeyRegistered:
+      type: object
+      required: [id, keyId, machineId, openUntil, expiresAt]
+      properties:
+        id: {type: string, format: uuid, description: "Pass as `deviceKeyId` to `POST /ssh/certificates`."}
+        keyId: {type: string}
+        machineId: {type: string, format: uuid}
+        openUntil: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+
     SessionKeyRegistered:
       type: object
       required: [id, keyId, label, issuedAt, expiresAt]
@@ -3169,7 +3243,7 @@ components:
         publicKey:
           type: string
           description: OpenSSH public key line (ed25519 or ecdsa-sha2-nistp256).
-        deviceKeyId: {type: string, format: uuid}
+        deviceKeyId: {type: string, format: uuid, description: "A device key or a terminal key (`TerminalKeyRegistered.id`)."}
 
     SshCertificate:
       type: object
