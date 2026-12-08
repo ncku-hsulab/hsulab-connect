@@ -222,8 +222,9 @@ type certificateDevice struct {
 }
 
 // certificateDeviceKey resolves deviceKeyId of POST /ssh/certificates: an active device key of the caller, or a live
-// terminal key of the caller for this machine (12.8). Both are named by their row ID in the request. A device key's
-// certificate key ID uses that row ID; a terminal key's uses its sha256 key ID, the one hsulabd's revocations name.
+// terminal key of the caller for this machine (12.8). Both are named by their row ID in the request. Both certificate
+// key IDs use the sha256 key ID (policy.KeyIDFor), the one hsulabd's revocations name, so revoking the key revokes the
+// certificate.
 func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, raw string) (certificateDevice, error) {
 	id, err := uuid.Parse(raw)
 	if err != nil {
@@ -233,7 +234,7 @@ func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p prin
 		if key.UserID != p.UserID || key.RevokedAt.Valid {
 			return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
 		}
-		return certificateDevice{keyID: id.String()}, nil
+		return certificateDevice{keyID: policy.KeyIDFor(key.PublicKey)}, nil
 	} else if !noRows(err) {
 		return certificateDevice{}, internalErr(err)
 	}
