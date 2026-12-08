@@ -65,6 +65,8 @@ type browserStream struct {
 	net.Conn
 	ws   *websocket.Conn
 	once sync.Once
+	// source is the admitted client address, for audit.
+	source string
 }
 
 func newBrowserStream(ws *websocket.Conn) *browserStream {
@@ -170,6 +172,7 @@ func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
 	// Before the hello, one message may be no larger than a hello frame.
 	ws.SetReadLimit(browserHelloReadLimit)
 	bs := newBrowserStream(ws)
+	bs.source = ip.String()
 	if !r.browserOriginAllowed(req.Header.Values("Origin")) {
 		release()
 		r.refuseBrowser(bs, refuseBrowserOrigin)
@@ -248,8 +251,14 @@ func (r *Relay) browserOriginAllowed(origins []string) bool {
 
 // refuseBrowser counts a refusal of the browser endpoint and closes the WebSocket with its code.
 func (r *Relay) refuseBrowser(bs *browserStream, code string) {
+	r.refuseBrowserFor(bs, code, browserWho{})
+}
+
+// refuseBrowserFor is refuseBrowser for a connection whose key or user the relay knows: the refusal is audited with them.
+func (r *Relay) refuseBrowserFor(bs *browserStream, code string, who browserWho) {
 	r.metrics.browserStreams.Inc(code)
 	r.refuse(code)
+	r.auditBrowserRefusal(bs, code, who)
 	bs.closeWithReason(code)
 }
 
@@ -282,17 +291,18 @@ func (r *Relay) runBrowserStream(bs *browserStream, release func()) {
 		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
 		return
 	}
+	who := browserWho{userID: key.userID, keyID: key.keyID, machineID: h.GetTargetMachineId()}
 	if code := browserKeyRefusal(key, h, now); code != "" {
-		r.refuseBrowser(bs, code)
+		r.refuseBrowserFor(bs, code, who)
 		return
 	}
 	if r.dir.userDisabled(key.userID) {
-		r.refuseBrowser(bs, refuseBrowserUserDisabled)
+		r.refuseBrowserFor(bs, refuseBrowserUserDisabled, who)
 		return
 	}
 	slot, ok := r.browserSlots.acquire(key.userID)
 	if !ok {
-		r.refuseBrowser(bs, refuseBrowserLimit)
+		r.refuseBrowserFor(bs, refuseBrowserLimit, who)
 		return
 	}
 	defer slot()
@@ -345,6 +355,7 @@ func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv
 	if reason := r.checkRequest(key.keyID, key.userID, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
 		r.metrics.browserStreams.Inc(reason)
 		r.refuseClose(bs, reason)
+		r.auditBrowserRefusal(bs, reason, browserWho{userID: key.userID, keyID: key.keyID, machineID: machineID})
 		return
 	}
 	p := &pipe{
@@ -356,6 +367,7 @@ func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv
 		kind:      kind,
 		client:    bs,
 		browser:   true,
+		sourceIP:  bs.source,
 		sessionID: uuid.NewString(),
 	}
 	expiry := time.AfterFunc(time.Until(key.expiresAt), func() { p.cut(refuseBrowserKeyExpired) })
@@ -363,13 +375,16 @@ func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv
 	r.startPipe(context.Background(), p, targetHeader(h, key.userID, key.keyID), refuseTargetOpen)
 }
 
-// browserOpened counts and audits a browser stream whose splice starts.
+// browserOpened counts and audits a browser stream whose splice starts. The event names the terminal key, the session
+// and the source address. It does not name the SSH login account: the relay never sees it (the stream is end to end
+// encrypted, and StreamHeader carries no account). hsulabd and sshd log the account on the machine.
 func (r *Relay) browserOpened(p *pipe) {
 	r.metrics.browserStreams.Inc("opened")
-	r.log.Debug("audit", "action", "session.open", "machine", p.machineID, "transport", browserTransport)
+	r.log.Debug("audit", "action", "session.open", "machine", p.machineID, "transport", browserTransport,
+		"keyId", p.keyID, "session", p.sessionID, "sourceIp", p.sourceIP)
 	r.uplink.auditEvent(auditItem{
 		At: nowString(), MachineID: p.machineID, Action: "session.open", Transport: browserTransport,
-		UserID: p.userID, GrantID: p.grantID,
+		UserID: p.userID, GrantID: p.grantID, KeyID: p.keyID, SessionID: p.sessionID, SourceIP: p.sourceIP,
 	})
 }
 

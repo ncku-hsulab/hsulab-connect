@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"log/slog"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -222,7 +223,11 @@ func TestBrowserStreamSplices(t *testing.T) {
 			}
 			for _, it := range items {
 				if it["action"] == "session.open" && it["transport"] == browserTransport && it["userId"] == ownerA && it["machineId"] == mid {
-					return true
+					// The event names the terminal key, the session and the client address, so it can be traced (12.8).
+					if it["keyId"] == k.keyID && it["sessionId"] != "" && it["sourceIp"] == "127.0.0.1" {
+						return true
+					}
+					t.Fatalf("session.open lacks key, session or source: %v", it)
 				}
 			}
 		}
@@ -607,5 +612,75 @@ func TestTerminalKeyItemValidation(t *testing.T) {
 	waitTerminalKey(t, r, k.keyID)
 	if _, ok := r.dir.terminalKey(other.keyID, now); ok {
 		t.Fatal("item whose key ID does not match its key was stored")
+	}
+}
+
+// TestBrowserRefusalsAudited checks that a refused connection is audited with its reason and source. A bad signature
+// names no key: the relay does not trust a key ID it has not verified.
+func TestBrowserRefusalsAudited(t *testing.T) {
+	r := startBrowserRelay(t, nil)
+	mid := uuidOf(99)
+	k := newTerminalKey(0xa5)
+	liveTerminalKey(t, r, k, ownerA, mid)
+	c := dialBrowser(t, r, testPortalOrigin)
+	sendHello(t, c, k.keyID, testKey(0xa6), sshHeader(mid))
+	wantRefusal(t, c, refuseBrowserHelloInvalid)
+	waitFor(t, 10*time.Second, "refusal audit", func() bool {
+		r.uplink.flush(context.Background())
+		r.feed.mu.Lock()
+		defer r.feed.mu.Unlock()
+		for _, body := range r.feed.posts["/internal/audit"] {
+			var items []map[string]any
+			if json.Unmarshal(body, &items) != nil {
+				continue
+			}
+			for _, it := range items {
+				if it["action"] == refusalAction && it["reason"] == refuseBrowserHelloInvalid && it["sourceIp"] == "127.0.0.1" && it["keyId"] == nil {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+// TestRefusalAuditLimit checks the per-window limit of refusal audit events: the rest are counted and written as one
+// aggregated item per code at the next flush.
+func TestRefusalAuditLimit(t *testing.T) {
+	var a refusalAudit
+	now := time.Now()
+	audited := 0
+	for i := 0; i < browserRefusalsPerWindow+30; i++ {
+		if a.admit(now, refuseBrowserOrigin) {
+			audited++
+		}
+	}
+	if audited != browserRefusalsPerWindow {
+		t.Fatalf("audited %d in one window, want %d", audited, browserRefusalsPerWindow)
+	}
+	items := a.drain(nowString())
+	if len(items) != 1 || items[0].Reason != refuseBrowserOrigin || items[0].Count != 30 || items[0].Action != refusalAction {
+		t.Fatalf("aggregate %+v", items)
+	}
+	if len(a.drain(nowString())) != 0 {
+		t.Fatal("drain did not clear the counts")
+	}
+	if !a.admit(now.Add(browserRefusalWindow), refuseBrowserOrigin) {
+		t.Fatal("a new window did not audit again")
+	}
+}
+
+// TestAuditDropIsCounted checks that an audit event over the uplink queue limit is counted, not dropped silently.
+func TestAuditDropIsCounted(t *testing.T) {
+	r := &Relay{metrics: newRelayMetrics(), log: slog.Default()}
+	u := newUplink(r, "http://unused.invalid", nil)
+	for i := 0; i < uplinkQueueLimit+3; i++ {
+		u.auditEvent(auditItem{At: nowString(), Action: "session.open", Transport: browserTransport})
+	}
+	if got := r.metrics.auditDropped.v.Load(); got != 3 {
+		t.Fatalf("audit drops counted %d, want 3", got)
+	}
+	if len(u.auditQ) != uplinkQueueLimit {
+		t.Fatalf("queue %d, want the limit", len(u.auditQ))
 	}
 }

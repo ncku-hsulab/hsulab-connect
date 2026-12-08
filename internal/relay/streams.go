@@ -69,6 +69,8 @@ type pipe struct {
 	// browser marks a stream from the relay's browser endpoint (PROTOCOL.md 12.8): it is audited and counted
 	// with transport "browser".
 	browser bool
+	// sourceIP is the client address of a browser stream, for its audit events.
+	sourceIP string
 	// sessionID names the pipe in its session report. startedAt is set when the splice starts.
 	sessionID string
 	startedAt time.Time

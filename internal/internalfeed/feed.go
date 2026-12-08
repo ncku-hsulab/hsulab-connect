@@ -200,6 +200,13 @@ type auditItem struct {
 	GrantID   *string `json:"grantId"`
 	Action    string  `json:"action"`
 	Transport string  `json:"transport"`
+	// Browser streams and refusals (PROTOCOL.md 12.8): the terminal key ID, the relay's session ID, the client address,
+	// the refusal code and, for an aggregated refusal, how many it stands for. Empty fields are left out of the detail.
+	KeyID     string `json:"keyId"`
+	SessionID string `json:"sessionId"`
+	SourceIP  string `json:"sourceIp"`
+	Reason    string `json:"reason"`
+	Count     uint64 `json:"count"`
 }
 
 // audit stores session open, close and route attach events. Keys and payloads are never accepted.
@@ -227,6 +234,14 @@ func (h *handler) audit(w http.ResponseWriter, r *http.Request) {
 		detail := map[string]any{"transport": it.Transport, "at": it.At}
 		if it.GrantID != nil {
 			detail["grantId"] = *it.GrantID
+		}
+		for k, v := range map[string]string{"keyId": it.KeyID, "sessionId": it.SessionID, "sourceIp": it.SourceIP, "reason": it.Reason} {
+			if v != "" {
+				detail[k] = v
+			}
+		}
+		if it.Count > 0 {
+			detail["count"] = it.Count
 		}
 		raw, _ := json.Marshal(detail)
 		arg.Detail = raw

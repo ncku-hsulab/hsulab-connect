@@ -2371,7 +2371,17 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
      and splices the stream exactly like `openClientRequest`.
 - After the hello, the bytes are the normal SSH stream: chain proof, Noise IK handshake, then SSH.
 - At most 8 open browser streams per user.
-- Audited like other streams (`session.open`, transport `browser`).
+- Audited like other streams (`session.open`, transport `browser`). 2026-12-08: the event also carries `keyId` (the
+  terminal key's sha256 ID), `sessionId` (the relay's stream ID) and `sourceIp` (the admitted client address). It does not
+  carry the SSH login account: the relay cannot see it (the SSH stream is encrypted end to end and `StreamHeader` has no
+  account field), so the account is recorded by sshd on the machine and by Connect's certificate audit
+  (`ssh.certificate`, with the principals). Adding the account to the relay event would need a protocol change.
+- **Refusals are audited** as `browser.refused` with `reason` (the refusal code), `sourceIp`, and `keyId` and `userId` once
+  the relay has verified the key. A connection refused for a bad or unknown signature names no key. At most 50 refusals
+  per 10 seconds are audited one by one; the rest are counted per code and written as one item with `count` at the next
+  uplink flush.
+- **No silent audit drops.** An audit event over the uplink queue limit (10,000) is counted in
+  `relay_audit_dropped_total` and logged at the next flush.
 
 **Details settled at implementation (2026-12-08).**
 - **Frames.** The challenge and hello use a uint32 big-endian length prefix, as the StreamHeader does. The hello

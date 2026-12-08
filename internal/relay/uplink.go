@@ -42,6 +42,14 @@ type auditItem struct {
 	// UserID and GrantID name the requester of a data stream (browser streams); empty for machine sessions.
 	UserID  string `json:"userId,omitempty"`
 	GrantID string `json:"grantId,omitempty"`
+	// KeyID is the terminal key of a browser stream, SessionID the relay's ID of the stream, SourceIP the client
+	// address (PROTOCOL.md 12.8). Reason is the refusal code of a browser.refused item; Count is set on an
+	// aggregated refusal item (the refusals it stands for).
+	KeyID     string `json:"keyId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	SourceIP  string `json:"sourceIp,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Count     uint64 `json:"count,omitempty"`
 }
 
 // uplink queues outgoing batches and posts them to connect-api.
@@ -53,6 +61,8 @@ type uplink struct {
 	presenceQ []presenceItem
 	auditQ    []auditItem
 	reportQ   []map[string]any
+	// auditDroppedUnlogged counts audit events dropped at the queue limit since the last log line (uplinkMu).
+	auditDroppedUnlogged uint64
 }
 
 func newUplink(r *Relay, base string, client *http.Client) *uplink {
@@ -81,6 +91,11 @@ func (u *uplink) audit(action, machineID, transport string) {
 func (u *uplink) auditEvent(item auditItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
+	if len(u.auditQ) >= uplinkQueueLimit {
+		// An audit event is never dropped silently: it is counted here and logged at the next flush.
+		u.r.metrics.auditDropped.Inc()
+		u.auditDroppedUnlogged++
+	}
 	u.auditQ = appendBounded(u.auditQ, item, u.r.metrics.uplinkDropped)
 }
 
@@ -118,7 +133,14 @@ func (u *uplink) run(ctx context.Context) {
 
 // flush posts every queue once. Each queue is taken, posted, and restored on a retryable failure.
 func (u *uplink) flush(ctx context.Context) {
+	for _, item := range u.r.refusals.drain(nowString()) {
+		u.auditEvent(item)
+	}
 	u.r.uplinkMu.Lock()
+	if n := u.auditDroppedUnlogged; n > 0 {
+		u.auditDroppedUnlogged = 0
+		u.r.log.Warn("audit events dropped at the uplink queue limit", "count", n)
+	}
 	presence := takeBatch(&u.presenceQ)
 	audit := takeBatch(&u.auditQ)
 	reports := takeBatch(&u.reportQ)
@@ -156,6 +178,10 @@ func (u *uplink) restorePresence(items []presenceItem) {
 func (u *uplink) restoreAudit(items []auditItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
+	if over := len(items) + len(u.auditQ) - uplinkQueueLimit; over > 0 {
+		u.r.metrics.auditDropped.Add(uint64(over)) //nolint:gosec // positive by the check above
+		u.auditDroppedUnlogged += uint64(over)     //nolint:gosec // positive by the check above
+	}
 	u.auditQ = prependBounded(items, u.auditQ, u.r.metrics.uplinkDropped)
 }
 

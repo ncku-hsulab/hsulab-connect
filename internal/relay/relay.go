@@ -70,6 +70,8 @@ type Relay struct {
 	browserSlots browserSlots
 	// browserPending bounds the browser connections that have not completed their hello (PROTOCOL.md 12.8).
 	browserPending *browserPending
+	// refusals rate-limits the audit of refused browser connections.
+	refusals refusalAudit
 
 	wg sync.WaitGroup
 }

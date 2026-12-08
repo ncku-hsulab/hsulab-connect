@@ -69,6 +69,7 @@ type relayMetrics struct {
 	uplinkFailures   *counterVec
 	uplinkDropped    *counter
 	controlMessages  *counterVec
+	auditDropped     *counter
 	gauges           []gauge
 	gaugeVecs        []gaugeVec
 }
@@ -105,6 +106,7 @@ func newRelayMetrics() *relayMetrics {
 		uplinkFailures:   newCounterVec("relay_uplink_failures_total", "Failed batch posts to connect-api, by channel.", "channel"),
 		uplinkDropped:    &counter{name: "relay_uplink_dropped_total", help: "Queued uplink items dropped at the queue limit."},
 		controlMessages:  newCounterVec("relay_control_messages_total", "Control frames received from daemons and CLIs, by message type.", "type"),
+		auditDropped:     &counter{name: "relay_audit_dropped_total", help: "Audit events dropped at the uplink queue limit (also logged)."},
 	}
 }
 
@@ -127,6 +129,7 @@ func (m *relayMetrics) write(w io.Writer) {
 	writeCounterVec(w, m.uplinkFailures)
 	writeCounter(w, m.uplinkDropped)
 	writeCounterVec(w, m.controlMessages)
+	writeCounter(w, m.auditDropped)
 	for _, g := range m.gauges {
 		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", g.name, g.help, g.name, g.name, g.value())
 	}
