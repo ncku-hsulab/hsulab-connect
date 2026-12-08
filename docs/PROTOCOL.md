@@ -2361,6 +2361,27 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - At most 8 open browser streams per user.
 - Audited like other streams (`session.open`, transport `browser`).
 
+**Details settled at implementation (2026-12-08).**
+- **Frames.** The challenge and hello use a uint32 big-endian length prefix, as the StreamHeader does. The hello
+  is at most 16 KiB + 1 KiB.
+- **Refusals.** The relay refuses by closing the WebSocket with close code 4403 and the refusal code as the close
+  reason (ASCII, at most 123 bytes). Codes before the splice: `browser_origin`, `browser_hello_invalid`,
+  `browser_key_unknown`, `browser_key_expired`, `browser_key_closed`, `browser_machine_mismatch`,
+  `browser_user_disabled`, `browser_limit`. After the splice, the existing stream refusal codes travel the same way
+  (for example `target_offline`). Close code 1000 is a normal end. The browser shows the code's message and never
+  retries on its own.
+- **Implicit Passkey root.** A web-only account whose chain is only an implicit Passkey root may sign a terminal
+  key. The 12.3.4 rule applies: the root is trusted through the terminal key itself or its delegation, signed by
+  that same Passkey (`policy.VerifyChainProof`, then `VerifyTerminalKey`).
+- **Registration clock.** Connect also requires `issuedAt` within 5 minutes of its clock (`issued_at_not_recent`)
+  and `CanOpen(now)` at registration. A key that could never open a stream is not stored.
+- **Low-order Noise keys** are refused at parse time (`terminal_key_invalid`), not only at the first handshake.
+- **Delegation expiry.** An open stream stays up until the terminal key's `expiresAt` or a revocation, even if the
+  delegation expires or is re-bound first. A new stream needs `CanOpen`, so a fresh verification anyway.
+- **Proof readers.** hsulabd reads v1 arrays as before (lenient, for current CLIs). The v2 object is parsed
+  strictly (`policy.ParseRequesterProof`): no `null`, at most 32 links, at most 256 KiB, no `chains` inside the
+  terminal or delegation envelopes.
+
 **Requester proof v2 (target side).**
 - The proof frame after the StreamHeader may be a JSON object `{"links": [...], "delegation": env?, "terminal": env}`
   instead of the v1 array. v1 is unchanged.
