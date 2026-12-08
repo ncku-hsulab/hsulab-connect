@@ -36,6 +36,11 @@ type Config struct {
 	// BrowserOrigins are the exact Origin values the browser endpoint accepts (production:
 	// https://portal.hsulab.net). Required when BrowserAddr is set.
 	BrowserOrigins []string
+	// BrowserPendingLimit bounds the browser connections that have not completed their hello, in total;
+	// BrowserPendingPerSource bounds them per source (IPv6 by /64, IPv4 by address). Connections over a bound
+	// are refused with HTTP 429 before the upgrade (PROTOCOL.md 12.8).
+	BrowserPendingLimit     int
+	BrowserPendingPerSource int
 
 	// CertFile and KeyFile are the public relay certificate (cert-manager). Read at start.
 	CertFile string
@@ -100,6 +105,8 @@ func DefaultConfig() Config {
 		MaxStreamsPerUserPerMachine:   256,
 		MaxStreamsPerDevicePerMachine: 64,
 		MaxPublicStreamsPerMachine:    256,
+		BrowserPendingLimit:           256,
+		BrowserPendingPerSource:       8,
 		ProofTimeout:                  2 * time.Second,
 		ShutdownGrace:                 10 * time.Second,
 		LogLevel:                      "info",
@@ -150,6 +157,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		"MAX_STREAMS_PER_USER":   &cfg.MaxStreamsPerUserPerMachine,
 		"MAX_STREAMS_PER_DEVICE": &cfg.MaxStreamsPerDevicePerMachine,
 		"MAX_PUBLIC_STREAMS":     &cfg.MaxPublicStreamsPerMachine,
+		"BROWSER_PENDING":            &cfg.BrowserPendingLimit,
+		"BROWSER_PENDING_PER_SOURCE": &cfg.BrowserPendingPerSource,
 	} {
 		if v := get(name); v != "" {
 			n, err := strconv.Atoi(v)
@@ -294,6 +303,9 @@ func (c Config) validateBrowser() error {
 	}
 	if len(c.BrowserOrigins) == 0 {
 		return fmt.Errorf("%sBROWSER_ORIGINS is required with %sBROWSER_ADDR", EnvPrefix, EnvPrefix)
+	}
+	if c.BrowserPendingLimit > 0 && c.BrowserPendingPerSource > c.BrowserPendingLimit {
+		return fmt.Errorf("%sBROWSER_PENDING_PER_SOURCE must not exceed %sBROWSER_PENDING", EnvPrefix, EnvPrefix)
 	}
 	for _, o := range c.BrowserOrigins {
 		u, err := url.Parse(o)

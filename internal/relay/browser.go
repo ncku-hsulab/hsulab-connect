@@ -36,6 +36,10 @@ const (
 	browserTransport = "browser"
 	// browserHeadLimit bounds the upgrade request head.
 	browserHeadLimit = 16 << 10
+	// browserHelloReadLimit bounds one WebSocket message before the hello: a length-prefixed hello frame.
+	browserHelloReadLimit = clientstream.MaxBrowserFrame + 4
+	// browserStreamReadLimit is the WebSocket read limit of the spliced stream (the library default).
+	browserStreamReadLimit = 32768
 )
 
 // Refusal codes of the browser endpoint, before the splice. After it, the stream refusal codes apply.
@@ -144,6 +148,15 @@ func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
+	// A connection that has not completed its hello holds a pending slot, bounded in total and per source, so that
+	// unauthenticated connections cannot fill the endpoint (PROTOCOL.md 12.8). The slot is released once the hello
+	// has been read or refused.
+	release, ok := r.browserPending.acquire(ip)
+	if !ok {
+		r.metrics.handshakeFail.Inc("browser_pending")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
 	// The Origin check is done here, exactly against the configured list, instead of the library's
 	// same-host rule: the page is on the Portal origin, not on connect.hsulab.net.
 	ws, err := websocket.Accept(w, req, &websocket.AcceptOptions{
@@ -151,14 +164,81 @@ func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
 		CompressionMode:    websocket.CompressionDisabled,
 	})
 	if err != nil {
+		release()
 		return
 	}
+	// Before the hello, one message may be no larger than a hello frame.
+	ws.SetReadLimit(browserHelloReadLimit)
 	bs := newBrowserStream(ws)
 	if !r.browserOriginAllowed(req.Header.Values("Origin")) {
+		release()
 		r.refuseBrowser(bs, refuseBrowserOrigin)
 		return
 	}
-	r.runBrowserStream(bs)
+	r.runBrowserStream(bs, release)
+}
+
+// browserPending counts the browser connections that have not completed their hello, in total and per source.
+// A source is an IPv4 address or the /64 of an IPv6 address, so one host cannot spread its attempts over a block.
+type browserPending struct {
+	mu         sync.Mutex
+	total      int
+	perSource  map[netip.Addr]int
+	limitTotal int
+	limitSrc   int
+}
+
+// Defaults of the pending bounds, used when the configuration leaves them zero (DefaultConfig sets the same).
+const (
+	defaultBrowserPending          = 256
+	defaultBrowserPendingPerSource = 8
+)
+
+func newBrowserPending(total, perSource int) *browserPending {
+	if total <= 0 {
+		total = defaultBrowserPending
+	}
+	if perSource <= 0 {
+		perSource = defaultBrowserPendingPerSource
+	}
+	return &browserPending{perSource: make(map[netip.Addr]int), limitTotal: total, limitSrc: perSource}
+}
+
+// pendingSource is the bucket an address counts against.
+func pendingSource(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().Addr()
+	}
+	return ip
+}
+
+// acquire takes a pending slot for ip. It reports false when the total or the source bound is reached. The returned
+// release is idempotent.
+func (p *browserPending) acquire(ip netip.Addr) (release func(), ok bool) {
+	if !ip.IsValid() {
+		return nil, false
+	}
+	src := pendingSource(ip)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.total >= p.limitTotal || p.perSource[src] >= p.limitSrc {
+		return nil, false
+	}
+	p.total++
+	p.perSource[src]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.total--
+			p.perSource[src]--
+			if p.perSource[src] <= 0 {
+				delete(p.perSource, src)
+			}
+		})
+	}, true
 }
 
 // browserOriginAllowed reports whether the request carries exactly one Origin from the configured list.
@@ -173,12 +253,15 @@ func (r *Relay) refuseBrowser(bs *browserStream, code string) {
 	bs.closeWithReason(code)
 }
 
-// runBrowserStream runs the challenge and hello, applies the checks of 12.8 and splices the stream.
-func (r *Relay) runBrowserStream(bs *browserStream) {
+// runBrowserStream runs the challenge and hello, applies the checks of 12.8 and splices the stream. release frees the
+// connection's pending slot once the hello is read or refused.
+func (r *Relay) runBrowserStream(bs *browserStream, release func()) {
 	hello, nonce, ok := r.readBrowserHello(bs)
+	release()
 	if !ok {
 		return
 	}
+	bs.ws.SetReadLimit(browserStreamReadLimit)
 	h := hello.GetHeader()
 	if h.GetKind() != controlv1.StreamHeader_KIND_SSH || h.GetTargetMachineId() == "" {
 		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
@@ -207,12 +290,12 @@ func (r *Relay) runBrowserStream(bs *browserStream) {
 		r.refuseBrowser(bs, refuseBrowserUserDisabled)
 		return
 	}
-	release, ok := r.browserSlots.acquire(key.userID)
+	slot, ok := r.browserSlots.acquire(key.userID)
 	if !ok {
 		r.refuseBrowser(bs, refuseBrowserLimit)
 		return
 	}
-	defer release()
+	defer slot()
 	r.spliceBrowser(bs, key, h)
 }
 

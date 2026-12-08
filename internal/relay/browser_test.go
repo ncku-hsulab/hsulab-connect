@@ -420,6 +420,93 @@ func TestBrowserRightsReducedCutsAsReduced(t *testing.T) {
 	waitFor(t, 5*time.Second, "pipe released", func() bool { return r.hub.pipeCount() == 0 })
 }
 
+// dialBrowserRaw opens the browser endpoint and returns the HTTP status of a refused upgrade (0 when accepted).
+func dialBrowserRaw(t *testing.T, r *testRelay) (net.Conn, int) {
+	t.Helper()
+	ctx, cancel := timeoutCtx(5 * time.Second)
+	defer cancel()
+	hdr := http.Header{}
+	hdr.Set("Origin", testPortalOrigin)
+	ws, resp, err := websocket.Dial(ctx, "ws://"+r.BrowserAddr().String()+browserPath, &websocket.DialOptions{HTTPHeader: hdr})
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if resp == nil {
+			t.Fatalf("dial: %v", err)
+		}
+		return nil, resp.StatusCode
+	}
+	nc := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
+	t.Cleanup(func() { _ = nc.Close() })
+	return nc, 0
+}
+
+// TestBrowserPendingCaps checks the bounds on connections that have not completed their hello: a source may hold
+// BrowserPendingPerSource, the endpoint BrowserPendingLimit in total, and a refused hello frees its slot.
+func TestBrowserPendingCaps(t *testing.T) {
+	t.Run("per source", func(t *testing.T) {
+		r := startBrowserRelay(t, func(c *Config) {
+			c.BrowserPendingLimit = 3
+			c.BrowserPendingPerSource = 2
+		})
+		c1, status := dialBrowserRaw(t, r)
+		if status != 0 {
+			t.Fatalf("first pending connection refused: %d", status)
+		}
+		if _, status := dialBrowserRaw(t, r); status != 0 {
+			t.Fatalf("second pending connection refused: %d", status)
+		}
+		if _, status := dialBrowserRaw(t, r); status != http.StatusTooManyRequests {
+			t.Fatalf("third pending connection from one source: status %d, want 429", status)
+		}
+		if got := counterValue(r.metrics.handshakeFail, "browser_pending"); got < 1 {
+			t.Fatalf("browser_pending refusals = %d", got)
+		}
+		// A malformed hello refuses c1, which frees its slot for the next connection.
+		if _, err := c1.Write([]byte{0, 0, 0, 3, 0xff, 0xff, 0xff}); err != nil {
+			t.Fatal(err)
+		}
+		wantRefusal(t, c1, refuseBrowserHelloInvalid)
+		waitFor(t, 5*time.Second, "slot released", func() bool {
+			r.browserPending.mu.Lock()
+			defer r.browserPending.mu.Unlock()
+			return r.browserPending.total < 2
+		})
+		if _, status := dialBrowserRaw(t, r); status != 0 {
+			t.Fatalf("connection after a released slot refused: %d", status)
+		}
+	})
+	t.Run("total", func(t *testing.T) {
+		r := startBrowserRelay(t, func(c *Config) {
+			c.BrowserPendingLimit = 2
+			c.BrowserPendingPerSource = 2
+		})
+		_, _ = dialBrowserRaw(t, r)
+		_, _ = dialBrowserRaw(t, r)
+		if _, status := dialBrowserRaw(t, r); status != http.StatusTooManyRequests {
+			t.Fatalf("connection over the total bound: status %d, want 429", status)
+		}
+	})
+	t.Run("pre-hello message size", func(t *testing.T) {
+		r := startBrowserRelay(t, nil)
+		c, status := dialBrowserRaw(t, r)
+		if status != 0 {
+			t.Fatalf("refused: %d", status)
+		}
+		if _, err := clientstream.ReadBrowserChallenge(c); err != nil {
+			t.Fatal(err)
+		}
+		// One message larger than a hello frame: the read limit ends the connection before any parsing.
+		if _, err := c.Write(make([]byte, clientstream.MaxBrowserFrame+1024)); err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := closeOf(t, c, 5*time.Second); status == websocket.StatusNormalClosure {
+			t.Fatal("an oversize hello closed normally")
+		}
+	})
+}
+
 // TestBrowserStreamEndsAtExpiry checks that the relay closes a browser stream when its key expires.
 func TestBrowserStreamEndsAtExpiry(t *testing.T) {
 	r := startBrowserRelay(t, nil)

@@ -68,6 +68,8 @@ type Relay struct {
 	browserLn    net.Listener
 	browserSrv   *http.Server
 	browserSlots browserSlots
+	// browserPending bounds the browser connections that have not completed their hello (PROTOCOL.md 12.8).
+	browserPending *browserPending
 
 	wg sync.WaitGroup
 }
@@ -93,6 +95,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 		dir:      newDirectory(),
 		metrics:  newRelayMetrics(),
 		adm:      transportserver.NewAdmission(cfg.admissionClock),
+		browserPending: newBrowserPending(cfg.BrowserPendingLimit, cfg.BrowserPendingPerSource),
 		feedHTTP: feedHTTP,
 		closing:  make(chan struct{}),
 	}

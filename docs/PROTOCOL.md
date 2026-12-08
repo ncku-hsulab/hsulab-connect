@@ -2393,6 +2393,14 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   admission limit bounds attempts. The signature is checked before any key-state answer, so a key ID alone reveals
   nothing.
 - **Hello timeout** is 10 seconds (`browser_hello_invalid`).
+- **Pending connections (2026-12-08 security review).** A connection that has not completed its hello holds a pending
+  slot. At most `HSULAB_RELAY_BROWSER_PENDING` (default 256) are pending in total and at most
+  `HSULAB_RELAY_BROWSER_PENDING_PER_SOURCE` (default 8) per source; a source is an IPv4 address or the /64 of an IPv6
+  address. A connection over a bound gets HTTP 429 before the upgrade, and the metric
+  `relay_handshake_failures_total{reason="browser_pending"}` counts it. The slot is released when the hello is read or
+  refused. Before the hello, one WebSocket message may be at most one hello frame (`MaxBrowserFrame` + 4 bytes); the
+  limit is raised to the library default once the stream is spliced. The source address is the peer, or the
+  `X-Forwarded-For` entry that `HSULAB_RELAY_PROXY_TRUSTED_CIDRS` lets the relay trust, as for admission.
 - **Implicit Passkey root.** A web-only account whose chain is only an implicit Passkey root may sign a terminal
   key. The 12.3.4 rule applies: the root is trusted through the terminal key itself or its delegation, signed by
   that same Passkey (`policy.VerifyChainProof`, then `VerifyTerminalKey`).
