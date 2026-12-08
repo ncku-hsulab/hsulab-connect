@@ -276,8 +276,14 @@ func (sf *signingFixture) clock() time.Time        { return time.Now().Add(time.
 
 func newSigningFixture(t *testing.T) *signingFixture {
 	t.Helper()
+	return newSigningFixtureWith(t, nil)
+}
+
+// newSigningFixtureWith is newSigningFixture with an SSH certificate authority (nil: no certificates).
+func newSigningFixtureWith(t *testing.T, signer api.SSHSigner) *signingFixture {
+	t.Helper()
 	offset := &atomic.Int64{}
-	f := newFixtureOpts(t, nil, func(c *api.Config) {
+	f := newFixtureOpts(t, signer, func(c *api.Config) {
 		c.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
 	})
 	sf := &signingFixture{fixture: f, offset: offset, passkey: newTestPasskey(t)}

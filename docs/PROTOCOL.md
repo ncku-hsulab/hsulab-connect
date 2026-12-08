@@ -2340,7 +2340,10 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   closing sends this best effort). Revocation goes out as a `device_key` revocation item.
 - `POST /ssh/certificates` accepts a live terminal key of the caller for that machine as `deviceKeyId`, named by its
   row ID (`POST /terminal-keys` returns it as `id`), like device keys. The certificate key ID is
-  `<user>:<grant>:<terminal key row ID>`. The browser's SSH user key is a separate non-extractable Ed25519 WebCrypto key.
+  `<user>:<grant>:<terminal key sha256 key ID>` (2026-12-08: it was the row ID, which hsulabd's revocations never
+  named). The certificate ends at the earlier of 8 h and the terminal key's `expiresAt`, and carries the OpenSSH critical
+  option `source-address=127.0.0.1/32,::1/128`, because hsulabd dials sshd on loopback. Device-key certificates are
+  unchanged. The browser's SSH user key is a separate non-extractable Ed25519 WebCrypto key.
 
 **Relay browser endpoint `wss://connect.hsulab.net/v1/browser`.**
 - Why not `relay.hsulab.net`: it is SNI passthrough, and its TLS requires a client certificate for the whole

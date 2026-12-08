@@ -44,6 +44,12 @@ type Request struct {
 	PublicKey  string
 	KeyID      string
 	Principals []string
+	// ValidUntil, when set and earlier than the default lifetime, ends the certificate (a terminal key's expiry,
+	// PROTOCOL.md 12.8). A value not after the signing time is refused.
+	ValidUntil time.Time
+	// SourceAddress, when set, becomes the OpenSSH critical option source-address: a comma-separated CIDR list the
+	// connecting address must match. Browser terminal certificates name loopback, where hsulabd dials sshd.
+	SourceAddress string
 }
 
 // Result is the signed certificate.
@@ -126,6 +132,12 @@ func (a *Authority) Sign(_ context.Context, req Request) (Result, error) {
 	}
 	now := a.now()
 	validBefore := now.Add(CertLifetime)
+	if !req.ValidUntil.IsZero() && req.ValidUntil.Before(validBefore) {
+		validBefore = req.ValidUntil
+	}
+	if !validBefore.After(now) {
+		return Result{}, errors.New("sshca: certificate would already have expired")
+	}
 	cert := &ssh.Certificate{
 		Key:             pub,
 		Serial:          uint64(now.UnixNano()),
@@ -137,6 +149,9 @@ func (a *Authority) Sign(_ context.Context, req Request) (Result, error) {
 		Permissions: ssh.Permissions{
 			Extensions: map[string]string{"permit-pty": "", "permit-port-forwarding": ""},
 		},
+	}
+	if req.SourceAddress != "" {
+		cert.CriticalOptions = map[string]string{"source-address": req.SourceAddress}
 	}
 	if err := cert.SignCert(rand.Reader, a.signer); err != nil {
 		return Result{}, fmt.Errorf("sshca: sign: %w", err)

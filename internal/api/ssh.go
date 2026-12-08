@@ -135,14 +135,25 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	deviceKey := "none"
+	var signing sshca.Request
+	signing.PublicKey, signing.Principals = body.PublicKey, accounts
 	if body.DeviceKeyID != "" {
-		if deviceKey, err = s.certificateDeviceKey(ctx, q, p, m.ID, body.DeviceKeyID); err != nil {
+		dk, err := s.certificateDeviceKey(ctx, q, p, m.ID, body.DeviceKeyID)
+		if err != nil {
 			s.fail(w, err)
 			return
 		}
+		deviceKey = dk.keyID
+		if dk.terminal {
+			// A terminal key's certificate ends with the key and only works through loopback, where hsulabd dials
+			// sshd (PROTOCOL.md 12.8). The key ID is the sha256 key ID, so revoking the key revokes the certificate.
+			signing.ValidUntil = dk.expiresAt
+			signing.SourceAddress = terminalSourceAddress
+		}
 	}
 	keyID := fmt.Sprintf("%s:%s:%s", p.UserID, grantID, deviceKey)
-	res, err := s.ssh.Sign(ctx, sshca.Request{PublicKey: body.PublicKey, KeyID: keyID, Principals: accounts})
+	signing.KeyID = keyID
+	res, err := s.ssh.Sign(ctx, signing)
 	if err != nil {
 		s.fail(w, unprocessable("public_key", err.Error()))
 		return
@@ -199,33 +210,44 @@ func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, ma
 	return m, login, nil
 }
 
+// terminalSourceAddress is the source-address critical option of terminal certificates: loopback, both families.
+const terminalSourceAddress = "127.0.0.1/32,::1/128"
+
+// certificateDevice is the device part of a certificate key ID and, for a terminal key, the constraints it brings.
+type certificateDevice struct {
+	keyID    string
+	terminal bool
+	// expiresAt is the terminal key's expiry (zero for a device key).
+	expiresAt time.Time
+}
+
 // certificateDeviceKey resolves deviceKeyId of POST /ssh/certificates: an active device key of the caller, or a live
-// terminal key of the caller for this machine (12.8). Both are named by their row ID; the result goes into the
-// certificate key ID.
-func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, raw string) (string, error) {
+// terminal key of the caller for this machine (12.8). Both are named by their row ID in the request. A device key's
+// certificate key ID uses that row ID; a terminal key's uses its sha256 key ID, the one hsulabd's revocations name.
+func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, raw string) (certificateDevice, error) {
 	id, err := uuid.Parse(raw)
 	if err != nil {
-		return "", unprocessable("device_key_unknown", "deviceKeyId must be a UUID")
+		return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId must be a UUID")
 	}
 	if key, err := q.GetDeviceKey(ctx, id); err == nil {
 		if key.UserID != p.UserID || key.RevokedAt.Valid {
-			return "", unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
+			return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
 		}
-		return id.String(), nil
+		return certificateDevice{keyID: id.String()}, nil
 	} else if !noRows(err) {
-		return "", internalErr(err)
+		return certificateDevice{}, internalErr(err)
 	}
 	t, err := q.GetTerminalKey(ctx, id)
 	if err != nil {
 		if noRows(err) {
-			return "", unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
+			return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
 		}
-		return "", internalErr(err)
+		return certificateDevice{}, internalErr(err)
 	}
 	if t.UserID != p.UserID || t.RevokedAt.Valid || t.MachineID != machineID || !s.now().Before(t.ExpiresAt.Time) {
-		return "", unprocessable("device_key_unknown", "deviceKeyId is not a live terminal key of the caller for this machine")
+		return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId is not a live terminal key of the caller for this machine")
 	}
-	return id.String(), nil
+	return certificateDevice{keyID: t.KeyID, terminal: true, expiresAt: t.ExpiresAt.Time}, nil
 }
 
 // getSSHCAPublicKey handles GET /ssh/ca.pub (public, no token).
