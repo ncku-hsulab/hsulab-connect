@@ -1953,7 +1953,7 @@ the trust never passes through Portal. The open points are listed in Q-S1 to Q-S
   Passkey (a re-bind) or an approval on another device. Lower-risk documents (sharing without SSH, services, removals,
   revocations, a lower-risk policy) are accepted for the whole life of the delegation.
 - **Backdating.** `issuedAt` is written by the signer, so two more checks bound it: Connect refuses any upload signed only
-  by session keys whose `issuedAt` differs from its clock by more than 5 minutes (`issued_at_not_recent`), and `hsulabd`
+  by session keys whose `issuedAt` is more than 5 minutes old or more than 30 seconds ahead of its clock (`issued_at_not_recent`, 2026-12-08), and `hsulabd`
   refuses a session-signed high-risk policy whose `issuedAt` is earlier than the previous accepted version's. Residual
   risk: someone who holds a stolen session key **and** controls Connect could date a high-risk change into the first 10
   minutes of that sign-in (no earlier than the machine's last policy). See Q-S1.
@@ -2382,8 +2382,10 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - **Implicit Passkey root.** A web-only account whose chain is only an implicit Passkey root may sign a terminal
   key. The 12.3.4 rule applies: the root is trusted through the terminal key itself or its delegation, signed by
   that same Passkey (`policy.VerifyChainProof`, then `VerifyTerminalKey`).
-- **Registration clock.** Connect also requires `issuedAt` within 5 minutes of its clock (`issued_at_not_recent`)
-  and `CanOpen(now)` at registration. A key that could never open a stream is not stored.
+- **Registration clock.** Connect also requires `issuedAt` to be at most 5 minutes old and at most 30 seconds ahead of its
+  clock (`issued_at_not_recent`), and `CanOpen(now)` at registration. The same rule applies to session-key delegations and
+  browser-signed documents (12.3). The 30-second future bound keeps the open window within 10 minutes plus 30 seconds of
+  Connect's clock; a future `issuedAt` would otherwise extend it (2026-12-08 security review). A key that could never open a stream is not stored.
 - **Low-order Noise keys** are refused at parse time (`terminal_key_invalid`), not only at the first handshake.
 - **Delegation expiry.** An open stream stays up until the terminal key's `expiresAt` or a revocation, even if the
   delegation expires or is re-bound first. A new stream needs `CanOpen`, so a fresh verification anyway.

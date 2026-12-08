@@ -113,6 +113,9 @@ func TestTerminalKeys(t *testing.T) {
 	// An old document is refused at registration, before it could never open a stream anyway.
 	env, _ = byPasskey(sf.clock().Add(-6 * time.Minute))
 	expectCode(t, register("owner", env), "issued_at_not_recent")
+	// A document dated more than 30 seconds ahead would stretch the open window past 10 minutes from now.
+	env, _ = byPasskey(sf.clock().Add(31 * time.Second))
+	expectCode(t, register("owner", env), "issued_at_not_recent")
 
 	// The tab closes: revoked, fed as a device-key revocation, idempotent.
 	del := sf.callSID("DELETE", "/api/v1/terminal-keys/"+keyID, "owner", "sid-owner", nil)

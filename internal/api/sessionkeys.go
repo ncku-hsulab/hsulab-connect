@@ -20,9 +20,14 @@ import (
 // sign-in Passkey signed. Connect verifies the Passkey's signature itself and never trusts a key Portal vouches for.
 // Machines verify the delegation again from the chain proof, so Connect's checks are an extra gate, not the trust.
 
-// sessionIssuedWindow is how far a delegation's or a session-signed document's issuedAt may be from Connect's
-// clock (issued_at_not_recent).
+// sessionIssuedWindow is how old a delegation's or a session-signed document's issuedAt may be, measured on
+// Connect's clock (issued_at_not_recent).
 const sessionIssuedWindow = 5 * time.Minute
+
+// issuedAtFutureSkew is how far ahead of Connect's clock issuedAt may be. A future issuedAt would move the 10-minute
+// open window of a terminal key past now, so the window is never longer than HighRiskWindow plus this skew
+// (PROTOCOL.md 12.8, registration clock).
+const issuedAtFutureSkew = 30 * time.Second
 
 // sessionKeyJSON is the wire shape of a SessionKey (GET /device-keys sessionKeys[]).
 func sessionKeyJSON(k db.SessionKey, sid string) map[string]any {
@@ -46,10 +51,10 @@ func (s *Server) listSessionKeys(ctx context.Context, p principal) ([]map[string
 	return out, nil
 }
 
-// recentIssuedAt reports whether t is within sessionIssuedWindow of now.
+// recentIssuedAt reports whether t is at most sessionIssuedWindow before now and at most issuedAtFutureSkew after it.
 func recentIssuedAt(t, now time.Time) bool {
 	d := now.Sub(t)
-	return d <= sessionIssuedWindow && d >= -sessionIssuedWindow
+	return d <= sessionIssuedWindow && d >= -issuedAtFutureSkew
 }
 
 // registerSessionKey handles POST /session-keys {delegation, passkeyRoot?}. The delegation must be signed by a Passkey
@@ -94,7 +99,7 @@ func (s *Server) registerSessionKey(w http.ResponseWriter, r *http.Request, p pr
 	}
 	now := s.now()
 	if !recentIssuedAt(doc.IssuedAt.Time, now) {
-		s.fail(w, unprocessable("issued_at_not_recent", "the delegation's issuedAt is more than 5 minutes from the clock"))
+		s.fail(w, unprocessable("issued_at_not_recent", "the delegation's issuedAt is more than 5 minutes old or more than 30 seconds ahead of the clock"))
 		return
 	}
 	delegator := env.Signatures[0].KeyID
@@ -370,7 +375,7 @@ func (s *Server) checkSessionSignatures(ctx context.Context, q *db.Queries, p pr
 	}
 	issued, ok := documentIssuedAt(out.payload)
 	if !ok || !recentIssuedAt(issued, now) {
-		return sessionSigners{}, unprocessable("issued_at_not_recent", "a document signed in the browser must be issued within 5 minutes of the clock")
+		return sessionSigners{}, unprocessable("issued_at_not_recent", "a document signed in the browser must be issued at most 5 minutes ago and at most 30 seconds ahead of the clock")
 	}
 	return out, nil
 }

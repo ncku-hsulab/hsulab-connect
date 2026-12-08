@@ -131,7 +131,7 @@ func TestSessionKeyRegistration(t *testing.T) {
 	}
 
 	// A re-bind (fresh sign-in assertion for the same key) replaces the delegation in place.
-	again := delegation(t, u.passkey, sk, "Safari · MacBook", now.Add(time.Minute), now.Add(48*time.Hour))
+	again := delegation(t, u.passkey, sk, "Safari · MacBook", now.Add(10*time.Second), now.Add(48*time.Hour))
 	status, raw = f.do(http.MethodPost, "/api/v1/session-keys", u, map[string]any{"delegation": again})
 	if status != http.StatusCreated {
 		t.Fatalf("re-bind: %d %s", status, raw)

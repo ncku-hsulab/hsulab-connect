@@ -62,7 +62,7 @@ func (s *Server) registerTerminalKey(w http.ResponseWriter, r *http.Request, p p
 	}
 	now := s.now()
 	if !recentIssuedAt(doc.IssuedAt.Time, now) {
-		s.fail(w, unprocessable("issued_at_not_recent", "the terminal key's issuedAt is more than 5 minutes from the clock"))
+		s.fail(w, unprocessable("issued_at_not_recent", "the terminal key's issuedAt is more than 5 minutes old or more than 30 seconds ahead of the clock"))
 		return
 	}
 	machineID, err := uuid.Parse(doc.MachineID)
