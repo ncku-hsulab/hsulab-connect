@@ -18,6 +18,10 @@ import (
 // Retention is the age after which finished rows are deleted.
 const Retention = 30 * 24 * time.Hour
 
+// SessionsPerMachine caps a machine's activity rows within the retention window: a busy
+// self-hosted service writes one row per connection, so the newest rows win.
+const SessionsPerMachine = 5000
+
 // Job runs the periodic work.
 type Job struct {
 	st  *store.Store
@@ -170,6 +174,7 @@ func (j *Job) Sweep(ctx context.Context) error {
 		func() (int64, error) { return q.DeleteMachineAliasesBefore(ctx, pgTS(cutoff)) },
 		// Session activity and removal documents are kept 30 days (PROTOCOL.md 12.1a, T-B2).
 		func() (int64, error) { return q.DeleteMachineSessionsBefore(ctx, pgTS(cutoff)) },
+		func() (int64, error) { return q.DeleteMachineSessionsOverCap(ctx, SessionsPerMachine) },
 		func() (int64, error) { return q.DeleteAccountRemovalDocumentsBefore(ctx, pgTS(cutoff)) },
 		// Browser session keys last at most 30 days; their rows go 30 days after expiry, signing requests 30 days
 		// after they were made (PROTOCOL.md 12.3.9).

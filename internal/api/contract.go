@@ -302,6 +302,15 @@ func (s *Server) listMachineActivity(w http.ResponseWriter, r *http.Request, p p
 	}
 	const pageSize = 50
 	arg := db.ListMachineSessionsParams{MachineID: id, MaxRows: pageSize + 1}
+	// ?kind=SSH|FORWARD|ROUTE filters on the server, so each kind pages on its own.
+	switch kind := r.URL.Query().Get("kind"); kind {
+	case "":
+	case "SSH", "FORWARD", "ROUTE":
+		arg.Kind = kind
+	default:
+		s.fail(w, badRequest("kind", "unknown kind"))
+		return
+	}
 	if raw := r.URL.Query().Get("before"); raw != "" {
 		at, sid, err := parseActivityCursor(raw)
 		if err != nil {

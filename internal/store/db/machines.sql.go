@@ -88,6 +88,28 @@ func (q *Queries) DeleteMachineSessionsBefore(ctx context.Context, cutoff pgtype
 	return result.RowsAffected(), nil
 }
 
+const deleteMachineSessionsOverCap = `-- name: DeleteMachineSessionsOverCap :execrows
+DELETE FROM machine_sessions s
+USING (
+  SELECT id FROM (
+    SELECT id, row_number() OVER (PARTITION BY machine_id ORDER BY started_at DESC, id DESC) AS n
+    FROM machine_sessions
+  ) ranked
+  WHERE n > $1::bigint
+) old
+WHERE s.id = old.id
+`
+
+// Keeps each machine's newest @keep rows: a busy service (one row per connection) cannot grow
+// the table without bound inside the 30-day window.
+func (q *Queries) DeleteMachineSessionsOverCap(ctx context.Context, keep int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMachineSessionsOverCap, keep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getAccountRemoval = `-- name: GetAccountRemoval :one
 SELECT document_hash, machine_id, uploaded_by_user_id, created_at, removal_id, status, expires_at, result_code, result_at FROM machine_account_removals WHERE machine_id = $1 AND removal_id = $2
 `
@@ -721,13 +743,15 @@ func (q *Queries) ListMachineServicesForMachines(ctx context.Context, machineIds
 const listMachineSessions = `-- name: ListMachineSessions :many
 SELECT id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out, reported_at FROM machine_sessions
 WHERE machine_id = $1
-  AND ($2::boolean = false OR (started_at, id) < ($3::timestamptz, $4::uuid))
+  AND ($2::text = '' OR kind = $2::text)
+  AND ($3::boolean = false OR (started_at, id) < ($4::timestamptz, $5::uuid))
 ORDER BY started_at DESC, id DESC
-LIMIT $5
+LIMIT $6
 `
 
 type ListMachineSessionsParams struct {
 	MachineID       uuid.UUID
+	Kind            string
 	HasCursor       bool
 	CursorStartedAt pgtype.Timestamptz
 	CursorID        uuid.UUID
@@ -738,6 +762,7 @@ type ListMachineSessionsParams struct {
 func (q *Queries) ListMachineSessions(ctx context.Context, arg ListMachineSessionsParams) ([]MachineSession, error) {
 	rows, err := q.db.Query(ctx, listMachineSessions,
 		arg.MachineID,
+		arg.Kind,
 		arg.HasCursor,
 		arg.CursorStartedAt,
 		arg.CursorID,

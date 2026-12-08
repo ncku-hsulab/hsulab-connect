@@ -1100,6 +1100,27 @@ func (e ListMachinesParamsScope) Valid() bool {
 	}
 }
 
+// Defines values for ListMachineActivityParamsKind.
+const (
+	ListMachineActivityParamsKindFORWARD ListMachineActivityParamsKind = "FORWARD"
+	ListMachineActivityParamsKindROUTE   ListMachineActivityParamsKind = "ROUTE"
+	ListMachineActivityParamsKindSSH     ListMachineActivityParamsKind = "SSH"
+)
+
+// Valid indicates whether the value is a known member of the ListMachineActivityParamsKind enum.
+func (e ListMachineActivityParamsKind) Valid() bool {
+	switch e {
+	case ListMachineActivityParamsKindFORWARD:
+		return true
+	case ListMachineActivityParamsKindROUTE:
+		return true
+	case ListMachineActivityParamsKindSSH:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CancelMachineCommand200JSONResponseBodyCanceled.
 const (
 	CancelMachineCommand200JSONResponseBodyCanceledTrue CancelMachineCommand200JSONResponseBodyCanceled = true
@@ -2759,7 +2780,13 @@ type GetMachineByNameParams struct {
 type ListMachineActivityParams struct {
 	// Before Opaque cursor: the `next` value of the previous page.
 	Before *string `form:"before,omitempty" json:"before,omitempty"`
+
+	// Kind Only sessions of this kind; the cursor pages within it.
+	Kind *ListMachineActivityParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
 }
+
+// ListMachineActivityParamsKind defines parameters for ListMachineActivity.
+type ListMachineActivityParamsKind string
 
 // CancelMachineCommand200JSONResponseBodyCanceled defines model for CancelMachineCommand200JSONResponseBody.Canceled.
 type CancelMachineCommand200JSONResponseBodyCanceled bool

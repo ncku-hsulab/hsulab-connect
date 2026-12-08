@@ -211,12 +211,26 @@ ON CONFLICT (id) DO UPDATE SET ended_at = EXCLUDED.ended_at, bytes_in = EXCLUDED
 -- Newest first. The cursor is the started_at and id of the last row of the previous page.
 SELECT * FROM machine_sessions
 WHERE machine_id = @machine_id
+  AND (@kind::text = '' OR kind = @kind::text)
   AND (@has_cursor::boolean = false OR (started_at, id) < (@cursor_started_at::timestamptz, @cursor_id::uuid))
 ORDER BY started_at DESC, id DESC
 LIMIT @max_rows;
 
 -- name: DeleteMachineSessionsBefore :execrows
 DELETE FROM machine_sessions WHERE started_at < @cutoff;
+
+-- name: DeleteMachineSessionsOverCap :execrows
+-- Keeps each machine's newest @keep rows: a busy service (one row per connection) cannot grow
+-- the table without bound inside the 30-day window.
+DELETE FROM machine_sessions s
+USING (
+  SELECT id FROM (
+    SELECT id, row_number() OVER (PARTITION BY machine_id ORDER BY started_at DESC, id DESC) AS n
+    FROM machine_sessions
+  ) ranked
+  WHERE n > @keep::bigint
+) old
+WHERE s.id = old.id;
 
 -- name: ListActiveGrantsBoundOrSignedByKey :many
 -- Grants bound to a device key, or introduced (signed) by it, that are still in force.

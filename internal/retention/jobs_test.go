@@ -10,6 +10,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/retention"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
 
@@ -121,5 +122,57 @@ func TestGrantLifecycleNotifiesOnceEach(t *testing.T) {
 	}
 	if n := count(t, st, "SELECT count(*) FROM bridge_outbox"); n != 3 {
 		t.Fatalf("outbox rows %d, want 3", n)
+	}
+}
+
+// TestSweepCapsSessionsPerMachine: a machine keeps only its newest SessionsPerMachine activity
+// rows; other machines are untouched, and the kind filter pages within one kind.
+func TestSweepCapsSessionsPerMachine(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	busy := storetest.SeedMachine(t, st, "busy")
+	quiet := storetest.SeedMachine(t, st, "quiet")
+	over := retention.SessionsPerMachine + 3
+	// Row i started i minutes ago; every third row is SSH, the rest ROUTE.
+	if _, err := st.Pool().Exec(ctx,
+		`INSERT INTO machine_sessions (id, machine_id, kind, started_at)
+		 SELECT gen_random_uuid(), $1, CASE WHEN i % 3 = 0 THEN 'SSH' ELSE 'ROUTE' END,
+		        now() - make_interval(mins => i)
+		 FROM generate_series(1, $2::int) AS i`, busy, over); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx,
+		`INSERT INTO machine_sessions (id, machine_id, kind, started_at)
+		 SELECT gen_random_uuid(), $1, 'SSH', now() - make_interval(mins => i) FROM generate_series(1, 2) AS i`,
+		quiet); err != nil {
+		t.Fatal(err)
+	}
+	job := retention.New(st, slog.Default(), nil)
+	if err := job.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, st, "SELECT count(*) FROM machine_sessions WHERE machine_id = $1", busy); n != retention.SessionsPerMachine {
+		t.Fatalf("busy machine rows %d, want %d", n, retention.SessionsPerMachine)
+	}
+	// The three oldest (i = over-2 … over) are the ones removed.
+	if n := count(t, st,
+		"SELECT count(*) FROM machine_sessions WHERE machine_id = $1 AND started_at < now() - make_interval(mins => $2::int)",
+		busy, retention.SessionsPerMachine+1); n != 0 {
+		t.Fatalf("old rows kept: %d", n)
+	}
+	if n := count(t, st, "SELECT count(*) FROM machine_sessions WHERE machine_id = $1", quiet); n != 2 {
+		t.Fatalf("quiet machine rows %d, want 2", n)
+	}
+	rows, err := st.Queries().ListMachineSessions(ctx, db.ListMachineSessionsParams{MachineID: busy, Kind: "SSH", MaxRows: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 10 {
+		t.Fatalf("SSH page %d rows, want 10", len(rows))
+	}
+	for _, row := range rows {
+		if row.Kind != "SSH" {
+			t.Fatalf("kind filter let %s through", row.Kind)
+		}
 	}
 }

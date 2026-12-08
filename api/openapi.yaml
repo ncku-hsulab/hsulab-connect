@@ -732,9 +732,14 @@ paths:
           required: false
           description: "Opaque cursor: the `next` value of the previous page."
           schema: {type: string}
+        - name: kind
+          in: query
+          required: false
+          description: "Only sessions of this kind; the cursor pages within it."
+          schema: {type: string, enum: [SSH, FORWARD, ROUTE]}
       responses:
         "200":
-          description: One page of sessions. `next` is null on the last page.
+          description: One page of sessions. `next` is null on the last page. A machine keeps at most its newest 5000 within the 30 days.
           content:
             application/json:
               schema:

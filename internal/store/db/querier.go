@@ -51,6 +51,9 @@ type Querier interface {
 	DeleteMachineRoute(ctx context.Context, routeID uuid.UUID) (int64, error)
 	DeleteMachineServices(ctx context.Context, machineID uuid.UUID) error
 	DeleteMachineSessionsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
+	// Keeps each machine's newest @keep rows: a busy service (one row per connection) cannot grow
+	// the table without bound inside the 30-day window.
+	DeleteMachineSessionsOverCap(ctx context.Context, keep int64) (int64, error)
 	DeleteRevokedSessionsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRouteStateForMachine(ctx context.Context, machineID uuid.UUID) error
 	// Removes a change once Portal took it, unless it merged a newer change meanwhile (rev moved).
