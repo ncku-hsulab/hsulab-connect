@@ -73,8 +73,8 @@ github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsRe
 github.com/mattn/go-isatty v0.0.24/go.mod h1:nMCL3Zebbrt45jsMDgnfIwz6ydEQApk5oEI3HqDio6A=
 github.com/mfridman/interpolate v0.2.0 h1:HM9ID8p6CUxoMJX+fECOtGQ2Mu7TW/GIMPyu48nnvUg=
 github.com/mfridman/interpolate v0.2.0/go.mod h1:8SfDy95IaPNnIokZh9mvIppmc3fGl8fx+Gu7uusuO9Q=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.5.2 h1:EcwGmXrt+pYRTlY8LvU6x+79UJtaK/ed1D76Kpd52ks=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.5.2/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
+github.com/ncku-hsulab/hsulab-connect-protocol v0.6.0 h1:hEUcGbT2FfHLW76ERH2DtydnngchE/jRYELoveh6B4Q=
+github.com/ncku-hsulab/hsulab-connect-protocol v0.6.0/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
 github.com/ncruces/go-sqlite3 v0.32.0 h1:hNBUXp88LrfQCsuyXLqWTbTUG35sUuktDsqhhgHvU20=
 github.com/ncruces/go-sqlite3 v0.32.0/go.mod h1:MIWTK60ONDl0oVY073zYvJP21C3Dly6P9bxVpgkLwdQ=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
