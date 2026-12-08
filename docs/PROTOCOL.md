@@ -266,7 +266,7 @@ Connect never calls any other Portal endpoint.
 |---|---|---|---|
 | P1 | `GET /api/v1/connect-bridge/stream?generation&digest` | `stream:read`; one long poll per credential (second gets 409); waits up to 25 s; gzip; full snapshot at most once per minute unless the digest mismatches | One leader holds `pg_try_advisory_lock` in the `connect` database. Applies snapshot or delta to `directory_*`, then stores `generation` and `digest` in `directory_state`. Triggers: users, roles, statuses, machine-attached routes. |
 | P2 | `GET /api/v1/connect-bridge/stream-keys` | public, cacheable 1 h | Verifies P1 signatures. Refetched on unknown key ID. |
-| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), `connect.session_signed`, `connect.signing_request`, `connect.automation_signed` (12.4), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
+| P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), `connect.session_signed`, `connect.signing_request`, `connect.automation_signed` (12.4), `connect.authority_offered`, `connect.authority_decided`, `connect.machine_became_lab` (12.1b, only with `CONNECT_AUTHORITY_NOTIFY=true`, default off), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
 | P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; `machine.services_changed`: sent when queued, newest full set per machine, Portal 1000/min; the other events coalesced to ≤ 1 per machine per 60 s, Portal 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
 | P8 | `POST /api/v1/connect-bridge/machine-changes` | `notify:write`; ≤ 200 changes/request; Portal 120 requests/min | Hints for open dashboards: which machines changed and who may see them. ≤ 1 request/s, a burst merged per machine. Shapes in 6.2. |
@@ -757,6 +757,61 @@ The authority, the tuple `(kind, ownerUserId)`, is immutable except through one 
 
 Tests: `pkg/policy/handover_test.go` (rule table, offer hash, field validation, high-risk), and
 `policy-chain.json` / `session-key.json` vectors (kind recorded as `LAB` in their fixtures).
+
+### 12.1b (continued) Handover API (H1, 2026-12-09)
+
+Implemented in `internal/api/authority.go` (migration 00028, `machine_authority_changes`). Connect stores offers and
+acceptances and gives the final version to the current signers. It never signs a version.
+
+- **Flow.** A current signer proposes. A user target accepts with a signature from its own chain (or declines). A
+  current signer then signs the final version and submits it. The final version carries the acceptance, so it can only
+  be made by a signer, and the signer's envelope goes through the ordinary policy path (`acceptPolicy`). A lab target
+  needs no acceptance: the proposal is ready to sign at once.
+- **Why accept does not apply the change.** Under 12.1b a version's own signatures are checked against the previous
+  signer set, and the acceptance is inside that version. The acceptance cannot be applied without a current signer's
+  signature over the version that contains it, and Connect may not sign. So the acceptance step stores the acceptance
+  and the final document, and a current signer applies it. Decision needed if the product wants accept to apply on its own.
+- **Offer.** The offer is the next version: the new kind, owner and signer set (a user target: its chain alone; a lab
+  target: the administrator chains from `adminSignerChains`, the set a lab genesis pins), plus `authorityChange: {to}`.
+  Active reductions are folded in as the policy draft does. `offerHash` is the hash of the offer, which the acceptance signs.
+  A change is stale when the head moved after it was made: accept and submit refuse it (`409 authority_change_stale`),
+  and a new proposal cancels it.
+- **previousOwner.** `keep`: the old owner becomes a normal grantee with `VIEW`, `FORWARD` and, when they hold an SSH
+  account as owner, `SSH` with that account. `remove`: the old owner's grants and account-map entries leave the document,
+  so the mirror revokes them through the existing path. Only the grant entry is new; the revocation and grant mirror are
+  the existing code.
+- **Who may propose.** The owner of a personal machine, or any current administrator of a lab machine. A lab target needs
+  the proposer to be an administrator with a chain (the proposer is the recorded administrator). A user target must be an
+  active directory user with a device chain. Other callers get `403 not_a_signer` (or 404 when they cannot see the machine).
+- **Endpoints.** All under `/api/v1`:
+  - `POST /machines/{id}/authority-changes` `{target:{type:"user",userId|username} | {type:"lab"}, previousOwner}` → 201 AuthorityChange with `payload` (the offer) and `challenge`.
+  - `GET /machines/{id}/authority-changes` → `{items}`, newest first, at most 50 (current signers).
+  - `GET /machines/{id}/authority-changes/{cid}` → AuthorityChange with `payload` (signers and the target).
+  - `POST /machines/{id}/authority-changes/{cid}/accept` body: the acceptance envelope (target) → 200 AuthorityChange, `PENDING_SIGNATURE`, `payload` = final.
+  - `POST /machines/{id}/authority-changes/{cid}/decline` (target) → 200, `DECLINED`.
+  - `POST /machines/{id}/authority-changes/{cid}/cancel` (proposer or current signer) → 200, `CANCELED`.
+  - `POST /machines/{id}/authority-changes/{cid}/submit` body: the signed envelope whose payload is exactly the final document (current signer) → 201 `{machineId, version, headHash, status: "APPLIED"}`.
+  - `GET /me/authority-changes` → `{items}` of offers waiting for the caller's acceptance, each with `machineName`.
+  - States: `PENDING_ACCEPTANCE` (user target, before acceptance), `PENDING_SIGNATURE`, `APPLIED`, `DECLINED`, `CANCELED`.
+  - At most one open change per machine (partial unique index).
+- **Machine detail.** `authority` `{type: "user"|"lab", userId}` and `pendingAuthorityChange` (the open change without its
+  payload) are null in limited views. `capabilities` is always present (see below).
+- **Capabilities.** `capabilitiesOf` in `internal/api/access.go` is the one mapping from access to names:
+  `view_all` (`access.full`: owner, administrator or a VIEW grant), `reduce` (`canManage`: reductions, commands, deletion),
+  `sign`, `approve` and `handover` (`canApproveRequests`: owner of a personal machine, any administrator of a lab
+  machine). The three current-signer names share one rule today and are separate so each UI names its action. `canSign` is kept unchanged.
+- **Lab rule.** When an accepted version moves a machine's authority to the lab, every current administrator is notified
+  (`connect.machine_became_lab`). This runs in the same path whether the handover or a local reset applied the change.
+- **Notifications (P3, behind `CONNECT_AUTHORITY_NOTIFY`, default off).** Portal must allow the three topics before this is
+  switched on, or every event is rejected with the batch.
+  - `connect.authority_offered`: recipient the target. Data `{changeId, machineId, machineName, proposerUserId, previousOwner}`. Copy: 「{machineName} 要轉交給你」, 「請到 Connect 檢視，接受或拒絕。」
+  - `connect.authority_decided`: recipient the proposer. Data `{changeId, machineId, machineName, status: "ACCEPTED"|"DECLINED", targetUserId}`. Copy: 「{machineName} 的轉交已被接受」「請由目前的簽署者完成簽署。」 / 「{machineName} 的轉交已被拒絕」
+  - `connect.machine_became_lab`: recipients every current administrator. Data `{machineId, machineName}`. Copy: 「{machineName} 已成為實驗室機器」
+  Event IDs: `connect.authority_offered:<changeId>`, `connect.authority_decided:<changeId>:<status>`,
+  `connect.machine_became_lab:<machineId>:<version>:<adminId>`.
+- **Tests.** `internal/api/handover_test.go` (personal to user, accept/decline/cancel, proposal authorization, personal to lab by one administrator,
+  lab to user by one administrator, acceptance checks, stale head and submit mismatch, the policy path refusing an unaccepted change, capabilities,
+  `previousOwner` keep and remove) and `handover_capabilities_test.go` (the capability rules). The database tests need `CONNECT_TEST_DATABASE_URL`.
 
 ### 12.1a Implementation status (T-A, 2026-11-29)
 
