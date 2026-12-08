@@ -2497,3 +2497,35 @@ Changes made by the other workers of this review, as recorded in the shared cont
   `genesisBundle`) and `trustAnchors` (the signing passkey key IDs from Portal's `GET /api/v1/connect/trust-anchors`). The
   browser verifies the genesis against the machine key and the Noise key, and checks that one genesis signer's root is in
   `trustAnchors`. Otherwise it stops with `target_unverified`, before it opens the relay.
+
+### 12.9 Relay traffic metrics
+
+Per machine and per user, approved 2026-12-08, 30-day retention in Prometheus, following Connect activity.
+
+| Family | Labels | Value |
+|---|---|---|
+| `relay_machine_streams_open` | `machine_id` | Open pipes on a machine |
+| `relay_user_streams_open` | `machine_id,user_id` | Open pipes for a machine and user |
+| `relay_user_streams_opened_total` | `machine_id,user_id,kind` | Successful splices |
+| `relay_user_bytes_total` | `machine_id,user_id,direction` | Bytes written while pipes are open |
+| `hsulab_connect_machine_info` | `machine_id,name,kind,owner_user_id` | 1 per non-removed machine |
+| `hsulab_connect_user_info` | `user_id,username` | 1 per directory user with recorded activity in the last 30 days or an open relay pipe |
+
+The relay serves the traffic families alongside `relay_streams_open` at `GET /metrics` on its
+internal `HSULAB_RELAY_METRICS_ADDR` (default `:9100`). Directions are `requester_to_target` and
+`target_to_requester`. Traefik HTTP_ROUTE pipes use `user_id=""`. Gauge series disappear when
+their last pipe closes. Counters persist until relay restart. Plain HTTP routes count the response
+body, matching the aggregate counter's scope. Upgraded routes count bytes written in both directions
+after forwarding the request header.
+
+Connect-api serves the two info families at `GET /metrics` on its separate
+`CONNECT_METRICS_ADDR` listener (default `127.0.0.1:9101`). It caches the lookup for 30 seconds
+and exports username as the only human name for a user. Connect-api gets the distinct non-empty
+user IDs with open pipes from `GET /internal/metrics/active-users` on the relay's existing internal
+listener, using `CONNECT_RELAY_INTERNAL_URL` and the configured relay client mTLS credentials.
+Without a relay URL the lookup uses stored activity alone.
+
+Scrape each relay's internal metrics port and connect-api's internal metrics port. Allow the
+Prometheus workload to reach these ports over the private network. Keep the API metrics port off
+public Services and ingress routes. In Grafana, join machine labels on `machine_id` and user labels
+on `user_id`. Deduplicate the info series across API replicas before joining.

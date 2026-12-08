@@ -207,6 +207,7 @@ type Querier interface {
 	ListMachineAudiences(ctx context.Context, machineIds []uuid.UUID) ([]ListMachineAudiencesRow, error)
 	// The pending machine changes (P8), oldest first. Each row is one machine with its merged kinds.
 	ListMachineChanges(ctx context.Context, maxRows int32) ([]MachineChange, error)
+	ListMachineInfoMetrics(ctx context.Context) ([]ListMachineInfoMetricsRow, error)
 	// Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
 	ListMachinePolicyVersions(ctx context.Context) ([]ListMachinePolicyVersionsRow, error)
 	ListMachineRoutes(ctx context.Context, machineID uuid.UUID) ([]DirectoryMachineRoute, error)
@@ -240,6 +241,7 @@ type Querier interface {
 	ListSessionKeysForUser(ctx context.Context, arg ListSessionKeysForUserParams) ([]SessionKey, error)
 	// Maps key IDs (hex SHA-256 of the public key) to the owning users of active chain entries.
 	ListUserIDsByKeyHashes(ctx context.Context, keyHashes []string) ([]uuid.UUID, error)
+	ListUserInfoMetrics(ctx context.Context, arg ListUserInfoMetricsParams) ([]ListUserInfoMetricsRow, error)
 	// Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the
 	// same chain position (PROTOCOL.md 12.1a, chain positions).
 	LockDeviceChain(ctx context.Context, userID string) error

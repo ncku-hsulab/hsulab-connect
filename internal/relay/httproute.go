@@ -138,7 +138,7 @@ func (r *Relay) routePlain(ctx context.Context, w http.ResponseWriter, req *http
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	r.metrics.opened.Inc(p.kind.String())
+	r.countPipeOpened(p)
 	for name, values := range resp.Header {
 		if isHopByHop(name) {
 			continue
@@ -148,8 +148,7 @@ func (r *Relay) routePlain(ctx context.Context, w http.ResponseWriter, req *http
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, _ := io.Copy(w, resp.Body)
-	r.metrics.bytes.Add("target_to_requester", nonNegative(n))
+	_, _ = r.copyPipeDirection(p, w, resp.Body, "target_to_requester")
 }
 
 // routeUpgrade splices an upgrade request (WebSocket and the like) to its target. The connection is hijacked, so it
@@ -191,7 +190,7 @@ func (r *Relay) routeUpgrade(ctx context.Context, w http.ResponseWriter, req *ht
 		r.hub.releasePipe(p)
 		return
 	}
-	r.metrics.opened.Inc(p.kind.String())
+	r.countPipeOpened(p)
 	r.runPipe(p)
 }
 

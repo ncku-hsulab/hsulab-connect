@@ -3,13 +3,15 @@ package relay
 import (
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
 )
 
-// counter is an unlabelled monotonic counter.
+// counter is an unlabeled monotonic counter.
 type counter struct {
 	name, help string
 	v          atomic.Uint64
@@ -18,30 +20,30 @@ type counter struct {
 // Add increases the counter.
 func (c *counter) Add(n uint64) { c.v.Add(n) }
 
-// counterVec is a counter family with one label.
+// counterVec is a counter family with up to three labels.
 type counterVec struct {
-	name, help, label string
-	mu                sync.Mutex
-	vals              map[string]*atomic.Uint64
+	name, help string
+	labels     []string
+	mu         sync.Mutex
+	vals       map[[3]string]*atomic.Uint64
 }
 
-func newCounterVec(name, help, label string) *counterVec {
-	return &counterVec{name: name, help: help, label: label, vals: make(map[string]*atomic.Uint64)}
+func newCounterVec(name, help string, labels ...string) *counterVec {
+	return &counterVec{name: name, help: help, labels: labels, vals: make(map[[3]string]*atomic.Uint64)}
 }
 
-// Inc increases the series for value by one.
-func (c *counterVec) Inc(value string) { c.Add(value, 1) }
+// Inc increases a single-label series by one.
+func (c *counterVec) Inc(value string) { c.series([3]string{value}).Add(1) }
 
-// Add increases the series for value by n.
-func (c *counterVec) Add(value string, n uint64) {
+func (c *counterVec) series(key [3]string) *atomic.Uint64 {
 	c.mu.Lock()
-	v, ok := c.vals[value]
-	if !ok {
+	defer c.mu.Unlock()
+	v := c.vals[key]
+	if v == nil {
 		v = new(atomic.Uint64)
-		c.vals[value] = v
+		c.vals[key] = v
 	}
-	c.mu.Unlock()
-	v.Add(n)
+	return v
 }
 
 // gauge is computed at scrape time.
@@ -59,6 +61,8 @@ type relayMetrics struct {
 	opened           *counterVec
 	browserStreams   *counterVec
 	bytes            *counterVec
+	userOpened       *counterVec
+	userBytes        *counterVec
 	replacements     *counter
 	migrations       *counter
 	cut              *counter
@@ -74,15 +78,15 @@ type relayMetrics struct {
 	gaugeVecs        []gaugeVec
 }
 
-// gaugeVec is a labelled gauge family computed at scrape time.
+// gaugeVec is a labeled gauge family computed at scrape time.
 type gaugeVec struct {
 	name, help string
 	labels     []string
-	values     func() []labelled
+	values     func() []labeled
 }
 
-// labelled is one series of a gaugeVec: label values in the family's label order.
-type labelled struct {
+// labeled is one series of a gaugeVec: label values in the family's label order.
+type labeled struct {
 	values []string
 	v      float64
 }
@@ -96,6 +100,8 @@ func newRelayMetrics() *relayMetrics {
 		opened:           newCounterVec("relay_streams_opened_total", "Data streams spliced to a target, by kind.", "kind"),
 		browserStreams:   newCounterVec("relay_browser_streams_total", "Browser endpoint streams, by result: opened or the refusal code.", "result"),
 		bytes:            newCounterVec("relay_bytes_total", "Bytes copied by splices, by direction.", "direction"),
+		userOpened:       newCounterVec("relay_user_streams_opened_total", "Data streams spliced to a target, by machine, user and kind.", "machine_id", "user_id", "kind"),
+		userBytes:        newCounterVec("relay_user_bytes_total", "Bytes copied by splices, by machine, user and direction.", "machine_id", "user_id", "direction"),
 		replacements:     &counter{name: "relay_session_replacements_total", help: "Sessions replaced by a different path ID (flagged in audit)."},
 		migrations:       &counter{name: "relay_session_migrations_total", help: "Control stream migrations to another carrier."},
 		cut:              &counter{name: "relay_streams_cut_total", help: "Open data streams closed by revocation or disconnect."},
@@ -119,6 +125,8 @@ func (m *relayMetrics) write(w io.Writer) {
 	writeCounterVec(w, m.opened)
 	writeCounterVec(w, m.browserStreams)
 	writeCounterVec(w, m.bytes)
+	writeCounterVec(w, m.userOpened)
+	writeCounterVec(w, m.userBytes)
 	writeCounter(w, m.replacements)
 	writeCounter(w, m.migrations)
 	writeCounter(w, m.cut)
@@ -136,15 +144,7 @@ func (m *relayMetrics) write(w io.Writer) {
 	for _, g := range m.gaugeVecs {
 		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n", g.name, g.help, g.name)
 		for _, s := range g.values() {
-			pairs := make([]string, len(g.labels))
-			for i, l := range g.labels {
-				v := ""
-				if i < len(s.values) {
-					v = s.values[i]
-				}
-				pairs[i] = fmt.Sprintf("%s=%q", l, strings.ReplaceAll(v, `"`, ""))
-			}
-			fmt.Fprintf(w, "%s{%s} %g\n", g.name, strings.Join(pairs, ","), s.v)
+			fmt.Fprintf(w, "%s{%s} %g\n", g.name, formatLabels(g.labels, s.values), s.v)
 		}
 	}
 }
@@ -156,15 +156,29 @@ func writeCounter(w io.Writer, c *counter) {
 func writeCounterVec(w io.Writer, c *counterVec) {
 	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n", c.name, c.help, c.name)
 	c.mu.Lock()
-	keys := make([]string, 0, len(c.vals))
-	for k := range c.vals {
-		keys = append(keys, k)
+	type series struct {
+		key   [3]string
+		value *atomic.Uint64
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(w, "%s{%s=%q} %d\n", c.name, c.label, strings.ReplaceAll(k, `"`, ""), c.vals[k].Load())
+	samples := make([]series, 0, len(c.vals))
+	for k, v := range c.vals {
+		samples = append(samples, series{key: k, value: v})
 	}
 	c.mu.Unlock()
+	slices.SortFunc(samples, func(a, b series) int {
+		return slices.Compare(a.key[:], b.key[:])
+	})
+	for _, sample := range samples {
+		fmt.Fprintf(w, "%s{%s} %d\n", c.name, formatLabels(c.labels, sample.key[:]), sample.value.Load())
+	}
+}
+
+func formatLabels(names, values []string) string {
+	var pairs []string
+	for i, name := range names {
+		pairs = append(pairs, name+"="+promtext.QuoteLabel(values[i]))
+	}
+	return strings.Join(pairs, ",")
 }
 
 // Inc increases the counter by one.

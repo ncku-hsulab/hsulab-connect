@@ -19,6 +19,7 @@ type apiConfig struct {
 	DBMaxConns         int32
 	ListenAddr         string
 	InternalListenAddr string
+	MetricsAddr        string
 	InternalTLSCert    string
 	InternalTLSKey     string
 	InternalClientCA   string
@@ -56,6 +57,7 @@ type apiConfig struct {
 const (
 	defaultListen     = ":8080"
 	defaultInternal   = ":8081"
+	defaultMetrics    = "127.0.0.1:9101"
 	defaultAudience   = "https://connect.hsulab.net"
 	defaultPortal     = "https://portal.hsulab.net"
 	defaultPublicBase = "https://connect.hsulab.net/api/v1"
@@ -78,6 +80,7 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 		MigrationsDir:       get("CONNECT_MIGRATIONS_DIR", defaultMigrations),
 		ListenAddr:          get("CONNECT_LISTEN_ADDR", defaultListen),
 		InternalListenAddr:  get("CONNECT_INTERNAL_LISTEN_ADDR", defaultInternal),
+		MetricsAddr:         get("CONNECT_METRICS_ADDR", defaultMetrics),
 		InternalTLSCert:     getenv("CONNECT_INTERNAL_TLS_CERT"),
 		InternalTLSKey:      getenv("CONNECT_INTERNAL_TLS_KEY"),
 		InternalClientCA:    getenv("CONNECT_INTERNAL_CLIENT_CA"),

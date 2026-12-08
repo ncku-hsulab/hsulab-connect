@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -231,11 +232,17 @@ func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.Stream
 		r.hub.releasePipe(p)
 		return
 	}
-	r.metrics.opened.Inc(p.kind.String())
+	r.countPipeOpened(p)
 	if p.browser {
 		r.browserOpened(p)
 	}
 	r.runPipe(p)
+}
+
+func (r *Relay) countPipeOpened(p *pipe) {
+	kind := p.kind.String()
+	r.metrics.opened.Inc(kind)
+	r.metrics.userOpened.series([3]string{p.machineID, p.userID, kind}).Add(1)
 }
 
 // openTarget opens a stream to the target machine and writes the header. Carriers are tried in
@@ -269,9 +276,8 @@ func (r *Relay) runPipe(p *pipe) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		n, err := copyStream(t, p.client)
+		n, err := r.copyPipeDirection(p, t, p.client, "requester_to_target")
 		reqToTarget = nonNegative(n)
-		r.metrics.bytes.Add("requester_to_target", reqToTarget)
 		if err != nil {
 			// The requester reset. Nothing can be delivered any more, so the stream ends now.
 			p.cut(cutRequesterReset)
@@ -281,9 +287,8 @@ func (r *Relay) runPipe(p *pipe) {
 	}()
 	go func() {
 		defer wg.Done()
-		n, _ := copyStream(p.client, t)
+		n, _ := r.copyPipeDirection(p, p.client, t, "target_to_requester")
 		targetToReq = nonNegative(n)
-		r.metrics.bytes.Add("target_to_requester", targetToReq)
 		// The target closed or reset. Everything it sent is already written to the requester, so the
 		// requester gets its FIN and the stream ends in both directions at once, rather than waiting
 		// for the requester to close (PROTOCOL.md 12.1a, disable_ssh latency).
@@ -325,11 +330,28 @@ var copyBuffers = sync.Pool{New: func() any {
 	return &b
 }}
 
-// copyStream copies src to dst with a pooled buffer.
-func copyStream(dst io.Writer, src io.Reader) (int64, error) {
+// copyPipeDirection counts bytes as each write completes and returns the same total for the session report.
+func (r *Relay) copyPipeDirection(p *pipe, dst io.Writer, src io.Reader, direction string) (int64, error) {
+	counted := trafficWriter{
+		dst:       dst,
+		aggregate: r.metrics.bytes.series([3]string{direction}),
+		user:      r.metrics.userBytes.series([3]string{p.machineID, p.userID, direction}),
+	}
 	bp := copyBuffers.Get().(*[]byte) //nolint:forcetypeassert // the pool only holds *[]byte
 	defer copyBuffers.Put(bp)
-	return io.CopyBuffer(dst, src, *bp)
+	return io.CopyBuffer(counted, struct{ io.Reader }{src}, *bp)
+}
+
+type trafficWriter struct {
+	dst             io.Writer
+	aggregate, user *atomic.Uint64
+}
+
+func (w trafficWriter) Write(b []byte) (int, error) {
+	n, err := w.dst.Write(b)
+	w.aggregate.Add(nonNegative(int64(n)))
+	w.user.Add(nonNegative(int64(n)))
+	return n, err
 }
 
 // nonNegative converts a byte count. io.Copy never reports a negative count, so the clamp only

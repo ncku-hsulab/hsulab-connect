@@ -31,6 +31,19 @@ func TestConfigValid(t *testing.T) {
 	}
 }
 
+func TestMetricsListenAddr(t *testing.T) {
+	env := baseEnv()
+	cfg, err := load(env)
+	if err != nil || cfg.MetricsAddr != "127.0.0.1:9101" {
+		t.Fatalf("default metrics address = %q, error %v", cfg.MetricsAddr, err)
+	}
+	env["CONNECT_METRICS_ADDR"] = ":9101"
+	cfg, err = load(env)
+	if err != nil || cfg.MetricsAddr != ":9101" {
+		t.Fatalf("configured metrics address = %q, error %v", cfg.MetricsAddr, err)
+	}
+}
+
 // TestConfigRejects checks each bad value is reported with its variable name.
 func TestConfigRejects(t *testing.T) {
 	cases := map[string]struct {

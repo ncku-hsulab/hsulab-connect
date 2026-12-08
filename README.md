@@ -56,3 +56,10 @@ packages have no tagged releases, and the signed documents only need the integer
 - No secret is stored in this repository. Test vector keys are derived from public labels and are
   marked as test-only.
 - Keep the README and `docs/PROTOCOL.md` in sync with the contracts. Generated files are not edited by hand.
+
+## Prometheus
+
+The relay exposes `relay_streams_open` and the per-machine and per-user traffic metrics at internal
+`GET /metrics` (`HSULAB_RELAY_METRICS_ADDR`, default `:9100`). Connect-api exposes the machine and
+username lookup metrics at internal `GET /metrics` (`CONNECT_METRICS_ADDR`, default
+`127.0.0.1:9101`). [Metric families and scrape setup](docs/PROTOCOL.md#129-relay-traffic-metrics).

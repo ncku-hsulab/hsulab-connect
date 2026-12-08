@@ -27,7 +27,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
 
-// runAPI starts the Connect API, the internal feed listener and the background workers. It returns
+// runAPI starts the Connect API, its internal listeners and the background workers. It returns
 // when ctx is canceled, after a bounded graceful shutdown.
 func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) error {
 	cfg, err := loadAPIConfig(getenv)
@@ -75,6 +75,11 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		log.Warn("SSH certificates disabled: CONNECT_SSH_CA_SEAL_KEY is not set")
 	}
 
+	relayMetrics := metricsSource(cfg, log)
+	var dashboardMetrics api.MetricsSource
+	if relayMetrics != nil {
+		dashboardMetrics = relayMetrics
+	}
 	apiServer := api.New(api.Config{
 		Audience:            cfg.Audience,
 		Issuer:              cfg.Issuer,
@@ -87,7 +92,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		PortalOrigin:        cfg.PortalOrigin,
 		TrustedProxies:      cfg.TrustedProxyCIDRs,
 		ChainResetNotify:    cfg.ChainResetNotify,
-	}, api.Deps{Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: metricsSource(cfg, log)})
+	}, api.Deps{Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics})
 
 	public := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -101,6 +106,13 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		return err
 	}
 
+	metrics := &http.Server{
+		Addr:              cfg.MetricsAddr,
+		Handler:           api.InfoMetricsHandler(st.Queries(), relayMetrics),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+
 	if cfg.BridgeToken == "" {
 		log.Warn("Portal bridge disabled: HSULAB_PORTAL_BRIDGE_TOKEN is not set")
 	} else {
@@ -109,7 +121,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 	go retention.New(st, log, nil).Run(ctx)
 	go apiServer.RunDenialFinalizer(ctx)
 
-	errc := make(chan error, 2)
+	errc := make(chan error, 3)
 	go func() {
 		log.Info("api listening", "addr", cfg.ListenAddr)
 		errc <- ignoreClosed(public.ListenAndServe())
@@ -123,6 +135,11 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		errc <- ignoreClosed(internal.ListenAndServe())
 	}()
 
+	go func() {
+		log.Info("metrics listening", "addr", cfg.MetricsAddr)
+		errc <- ignoreClosed(metrics.ListenAndServe())
+	}()
+
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
@@ -134,6 +151,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 	defer cancel()
 	_ = public.Shutdown(shutdown)
 	_ = internal.Shutdown(shutdown)
+	_ = metrics.Shutdown(shutdown)
 	return nil
 }
 
@@ -209,7 +227,7 @@ func newLogger(w io.Writer, level string) *slog.Logger {
 }
 
 // metricsSource returns the relay-backed metrics reader, or nil when no relay is configured.
-func metricsSource(cfg apiConfig, log *slog.Logger) api.MetricsSource {
+func metricsSource(cfg apiConfig, log *slog.Logger) *api.RelayMetrics {
 	if cfg.RelayInternalURL == "" {
 		log.Warn("dashboard metrics disabled: CONNECT_RELAY_INTERNAL_URL is not set")
 		return nil

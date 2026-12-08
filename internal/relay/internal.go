@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -30,7 +31,25 @@ func (r *Relay) internalMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /internal/machines/{id}/metrics", r.handleMetricsRange)
 	mux.HandleFunc("GET /internal/machines/{id}/metrics/live", r.handleMetricsLive)
+	mux.HandleFunc("GET /internal/metrics/active-users", r.handleActiveUsers)
 	return mux
+}
+
+func (r *Relay) handleActiveUsers(w http.ResponseWriter, _ *http.Request) {
+	r.hub.mu.Lock()
+	users := make(map[string]struct{})
+	for p := range r.hub.pipes {
+		if p.userID != "" {
+			users[p.userID] = struct{}{}
+		}
+	}
+	r.hub.mu.Unlock()
+	ids := make([]string, 0, len(users))
+	for id := range users {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	writeJSON(w, http.StatusOK, ids)
 }
 
 func (r *Relay) metricsMux() http.Handler {
@@ -185,21 +204,53 @@ func metricLabel(s string) string {
 		return "other"
 	}
 	for _, ch := range s {
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_' || ch == '+') {
-			return "other"
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune(".-_+", ch) {
+			continue
 		}
+		return "other"
 	}
 	return s
 }
 
-// gaugeVecs returns the labelled gauges computed at scrape time.
+// gaugeVecs returns the labeled gauges computed at scrape time.
 func (r *Relay) gaugeVecs() []gaugeVec {
 	return []gaugeVec{
+		{
+			name:   "relay_machine_streams_open",
+			help:   "Open data streams (pipes) by machine.",
+			labels: []string{"machine_id"},
+			values: func() []labeled {
+				counts, _ := r.hub.streamCounts()
+				out := make([]labeled, 0, len(counts))
+				for id, count := range counts {
+					out = append(out, labeled{values: []string{id}, v: float64(count)})
+				}
+				return out
+			},
+		},
+		{
+			name:   "relay_user_streams_open",
+			help:   "Open data streams (pipes) by machine and user.",
+			labels: []string{"machine_id", "user_id"},
+			values: func() []labeled {
+				counts := make(map[[2]string]float64)
+				r.hub.mu.Lock()
+				for p := range r.hub.pipes {
+					counts[[2]string{p.machineID, p.userID}]++
+				}
+				r.hub.mu.Unlock()
+				out := make([]labeled, 0, len(counts))
+				for pair, count := range counts {
+					out = append(out, labeled{values: []string{pair[0], pair[1]}, v: count})
+				}
+				return out
+			},
+		},
 		{
 			name:   "relay_machines_by_version",
 			help:   "Online machines by daemon version, OS and transport of the control carrier.",
 			labels: []string{"version", "os", "transport"},
-			values: func() []labelled {
+			values: func() []labeled {
 				counts := map[[3]string]float64{}
 				r.hub.mu.Lock()
 				for _, ms := range r.hub.machines {
@@ -210,9 +261,9 @@ func (r *Relay) gaugeVecs() []gaugeVec {
 					counts[[3]string{metricLabel(c.hello.GetDaemonVersion()), metricLabel(c.hello.GetOs()), string(c.kind)}]++
 				}
 				r.hub.mu.Unlock()
-				out := make([]labelled, 0, len(counts))
+				out := make([]labeled, 0, len(counts))
 				for k, v := range counts {
-					out = append(out, labelled{values: []string{k[0], k[1], k[2]}, v: v})
+					out = append(out, labeled{values: []string{k[0], k[1], k[2]}, v: v})
 				}
 				return out
 			},

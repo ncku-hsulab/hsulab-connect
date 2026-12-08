@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -124,7 +127,7 @@ func TestSessionReportedWhenForwardStreamEnds(t *testing.T) {
 	acceptTargetStreams(t, dm.sess, echo)
 	cliSess, _ := setupCLI(t, r, cli, ownerA)
 
-	payload := bytes.Repeat([]byte("s"), 10000)
+	payload := bytes.Repeat([]byte("s"), 100000)
 	s := openForward(t, cliSess, mid, "svc", "", 8889)
 	if _, err := s.Write(payload); err != nil {
 		t.Fatal(err)
@@ -132,6 +135,44 @@ func TestSessionReportedWhenForwardStreamEnds(t *testing.T) {
 	if got := readFull(t, s, len(payload), 10*time.Second); !bytes.Equal(got, payload) {
 		t.Fatal("echo mismatch")
 	}
+	pair := fmt.Sprintf(`machine_id="%s",user_id="%s"`, mid, ownerA)
+	checkActive := func(want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		r.internalMux().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/metrics/active-users", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Errorf("active user response = %d %q, want %q", rec.Code, rec.Body.String(), want)
+		}
+	}
+	machineGauge := fmt.Sprintf("relay_machine_streams_open{machine_id=%q}", mid)
+	userGauge := "relay_user_streams_open{" + pair + "}"
+	opened := fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", pair, controlv1.StreamHeader_KIND_FORWARD.String())
+	counters := []string{opened}
+	for _, direction := range []string{"requester_to_target", "target_to_requester"} {
+		counters = append(counters,
+			fmt.Sprintf("relay_bytes_total{direction=%q} %d\n", direction, len(payload)),
+			fmt.Sprintf("relay_user_bytes_total{%s,direction=%q} %d\n", pair, direction, len(payload)))
+	}
+	waitFor(t, 5*time.Second, "live byte counters", func() bool {
+		body := scrapeTrafficMetrics(t, r)
+		for _, line := range counters {
+			if !strings.Contains(body, line) {
+				return false
+			}
+		}
+		return true
+	})
+	body := scrapeTrafficMetrics(t, r)
+	for _, line := range []string{
+		"# TYPE relay_machine_streams_open gauge\n", "# TYPE relay_user_streams_open gauge\n",
+		"# TYPE relay_user_bytes_total counter\n", "# TYPE relay_user_streams_opened_total counter\n",
+		machineGauge + " 1\n", userGauge + " 1\n",
+	} {
+		if !strings.Contains(body, line) {
+			t.Errorf("open pipe metrics missing %q", line)
+		}
+	}
+	checkActive(fmt.Sprintf("[%q]\n", ownerA))
 	_ = s.Close()
 
 	item := waitReport(t, r, "session", func(it map[string]any) bool { return it["machineId"] == mid })
@@ -150,6 +191,39 @@ func TestSessionReportedWhenForwardStreamEnds(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, item["startedAt"].(string)); err != nil {
 		t.Errorf("startedAt: %v", err)
 	}
+	checkActive("[]\n")
+	body = scrapeTrafficMetrics(t, r)
+	if strings.Contains(body, userGauge) || strings.Contains(body, machineGauge) {
+		t.Error("closed pipe still has a gauge series")
+	}
+	for _, line := range counters {
+		if !strings.Contains(body, line) {
+			t.Errorf("closed pipe metrics missing %q", line)
+		}
+	}
+}
+
+func scrapeTrafficMetrics(t *testing.T, r *testRelay) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+r.MetricsAddr().String()+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/plain; version=0.0.4" {
+		t.Fatalf("unexpected scrape response: %s, %s", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 // TestSessionKindMapping checks which stream kinds are reported and under which name.

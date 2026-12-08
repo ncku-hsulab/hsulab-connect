@@ -99,3 +99,24 @@ func (m *RelayMetrics) Live(ctx context.Context, machineID uuid.UUID) (<-chan ma
 	}()
 	return out, nil
 }
+
+// activeUsers returns the users of open relay pipes, including those that have yet to report a session.
+func (m *RelayMetrics) activeUsers(ctx context.Context) ([]uuid.UUID, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.base+"/internal/metrics/active-users", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("relay active users status %d", resp.StatusCode)
+	}
+	var users []uuid.UUID
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&users); err != nil {
+		return nil, err
+	}
+	return users, nil
+}

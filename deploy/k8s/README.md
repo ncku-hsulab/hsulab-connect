@@ -14,6 +14,7 @@ The production manifests, Flux delivery, receiver steps, Secrets, DNS and the op
 
 | Setting | Used by | Source |
 |---|---|---|
+| `CONNECT_METRICS_ADDR` | api | set to `:9101` for private Prometheus scraping |
 | `CONNECT_DATABASE_URL` | api, migration Job | `connect-runtime` Secret |
 | `HSULAB_PORTAL_BRIDGE_TOKEN` | api | `connect-portal-bridge` Secret (Portal operator path) |
 | `CONNECT_ACTION_TOKEN_KEY`, `CONNECT_SSH_CA_SEAL_KEY` | api | `connect-runtime` Secret |
@@ -24,3 +25,9 @@ The production manifests, Flux delivery, receiver steps, Secrets, DNS and the op
 The relay's browser endpoint (web terminal, `docs/PROTOCOL.md` 12.8) is off unless `HSULAB_RELAY_BROWSER_ADDR` is set (for example `:8090`, plain HTTP, path `/v1/browser` only). apps-wan Traefik terminates TLS for `connect.hsulab.net` and routes `/v1/browser` there. `HSULAB_RELAY_BROWSER_ORIGINS` is required with it: a comma list of exact `Origin` values (production `https://portal.hsulab.net`). The client address is read from `X-Forwarded-For` only when the peer is in `HSULAB_RELAY_PROXY_TRUSTED_CIDRS`, the same list that trusts PROXY headers on TCP 443.
 
 `hsulab-connect migrate` runs the goose migrations once and sets `statement_timeout=0` for its session. The Portal release Job calls it. Serving pods never migrate (`CONNECT_MIGRATE=false`). The image also needs PROXY v2 parsing on the relay TCP listener, the `HSULAB_PORTAL_BRIDGE_URL` client, and `X-HsuLab-Route` handling on `:8080`.
+
+For Prometheus, declare a named metrics container port on connect-api and scrape HTTP `/metrics` on
+that port through a PodMonitor or a dedicated ClusterIP Service and ServiceMonitor. Allow ingress from
+Prometheus to TCP 9101 in the API NetworkPolicy and retain the API's mTLS access to
+`CONNECT_RELAY_INTERNAL_URL` for live user IDs. The public connect-api Service and ingress only need
+the public API listener.

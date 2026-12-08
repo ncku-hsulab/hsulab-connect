@@ -18,6 +18,7 @@ x-connect-env: &connect-env
     CONNECT_DATABASE_URL: postgres://postgres:postgres-dev-only@postgres:5432/connect?sslmode=disable
     CONNECT_LISTEN_ADDR: ":8080"
     CONNECT_INTERNAL_LISTEN_ADDR: ":8081"
+    CONNECT_METRICS_ADDR: ":9101"
     CONNECT_INTERNAL_TLS_CERT: /pki/connect-internal.pem
     CONNECT_INTERNAL_TLS_KEY: /pki/connect-internal.key
     CONNECT_INTERNAL_CLIENT_CA: /pki/ca.pem
@@ -79,6 +80,7 @@ services:
       dockerfile: Dockerfile
     image: ${E2E_PROJECT:-hsulab-e2e}-connect:local
     command: ["api"]
+    expose: ["9101"]
     depends_on:
       postgres: {condition: service_healthy}
       devportal: {condition: service_started}

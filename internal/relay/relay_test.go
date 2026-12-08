@@ -379,6 +379,17 @@ func TestHTTPRouteSplicesAndStripsHeader(t *testing.T) {
 		t.Fatalf("plain request head not rewritten to Connection: close: %q", got)
 	}
 
+	body := scrapeTrafficMetrics(t, r)
+	pair := fmt.Sprintf(`machine_id="%s",user_id=""`, mid)
+	for _, line := range []string{
+		fmt.Sprintf("relay_user_streams_opened_total{%s,kind=%q} 1\n", pair, controlv1.StreamHeader_KIND_HTTP_ROUTE.String()),
+		fmt.Sprintf("relay_user_bytes_total{%s,direction=\"target_to_requester\"} 2\n", pair),
+	} {
+		if !strings.Contains(body, line) {
+			t.Errorf("plain HTTP route metrics missing %q", line)
+		}
+	}
+
 	ws := dialTraefik(t, r)
 	_, _ = ws.Write([]byte("GET /ws HTTP/1.1\r\nHost: app.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-HsuLab-Route: route-web\r\nSec-WebSocket-Version: 13\r\n\r\n"))
 	br := bufio.NewReader(ws)
@@ -559,7 +570,7 @@ func TestStreamCeilingRefusesExtraStreams(t *testing.T) {
 func counterValue(c *counterVec, label string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if v, ok := c.vals[label]; ok {
+	if v, ok := c.vals[[3]string{label}]; ok {
 		return v.Load()
 	}
 	return 0
