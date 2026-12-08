@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
@@ -48,7 +49,7 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		add(map[string]any{
 			"kind": "machine_key", "machineId": m.ID.String(), "keyId": policy.KeyIDFor(m.PublicKey),
-			"publicKey": policy.EncodeBase64URL(m.PublicKey), "ownerUserId": m.OwnerUserID.String(),
+			"publicKey": policy.EncodeBase64URL(m.PublicKey), "ownerUserId": FeedOwner(m.Kind, m.OwnerUserID),
 			"noiseKey": noiseOrEmpty(m.NoiseKey), "noiseKeyId": noiseKeyID(m.NoiseKey),
 			"autoUpdate": m.AutoUpdate,
 		})
@@ -203,4 +204,13 @@ func noiseKeyID(b []byte) string {
 		return ""
 	}
 	return policy.KeyIDFor(b)
+}
+
+// FeedOwner is the ownerUserId a machine_key item carries. A lab machine acts as no person, so it has
+// none: the relay then gives its daemon no access view and refuses its outbound streams (2026-12-08).
+func FeedOwner(kind string, owner uuid.UUID) string {
+	if kind == "LAB" {
+		return ""
+	}
+	return owner.String()
 }

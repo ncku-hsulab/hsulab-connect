@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -63,7 +64,7 @@ func grantActive(g db.MachineGrant, now time.Time) bool {
 
 // decideAccess computes the caller's access from the machine and its grant mirror.
 func decideAccess(p principal, m db.Machine, grants []db.MachineGrant, now time.Time) access {
-	a := access{caller: p, machine: m, owner: m.OwnerUserID == p.UserID, admin: p.Admin}
+	a := access{caller: p, machine: m, owner: isOwner(m, p.UserID), admin: p.Admin}
 	seen := map[string]bool{}
 	if a.owner {
 		a.perms = append(a.perms, allPerms...)
@@ -95,6 +96,25 @@ func decideAccess(p principal, m db.Machine, grants []db.MachineGrant, now time.
 	// Administrators get no implicit permissions: only their own grants count.
 	a.full = a.owner || a.admin || seen[permVIEW]
 	return a
+}
+
+// isOwner reports whether user owns the machine. A lab machine belongs to the lab: the administrator who
+// enrolled it is recorded (ownerUserId, for display) but holds no owner rights. Current administrators act
+// on it through their admin role instead (2026-12-08).
+func isOwner(m db.Machine, user uuid.UUID) bool {
+	return m.Kind != kindLab && m.OwnerUserID == user
+}
+
+// labAdmin is true for a current administrator on a lab machine.
+func (a access) labAdmin() bool { return a.admin && a.machine.Kind == kindLab }
+
+// adminLogin is the root-style login an administrator gets on a lab machine: the signed policy's
+// adminsAllowed.sshAccounts under the "admin" pseudo-grant. ok is false when the policy offers none.
+func adminLogin(a access, doc policy.MachinePolicy) (sshLogin, bool) {
+	if !a.labAdmin() || !doc.SSH.Enabled || len(doc.AdminsAllowed.SSHAccounts) == 0 {
+		return sshLogin{}, false
+	}
+	return sshLogin{GrantID: "admin", Accounts: dedupe(doc.AdminsAllowed.SSHAccounts)}, true
 }
 
 // loadAccess reads the machine and its grants and decides the caller's access.

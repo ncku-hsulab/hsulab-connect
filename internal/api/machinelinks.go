@@ -22,7 +22,7 @@ func (s *Server) postMachineLink(w http.ResponseWriter, r *http.Request, p princ
 		s.fail(w, err)
 		return
 	}
-	if !a.owner {
+	if !a.owner && !a.labAdmin() {
 		s.fail(w, forbidden("not_owner"))
 		return
 	}

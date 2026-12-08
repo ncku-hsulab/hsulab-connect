@@ -386,7 +386,13 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		wasActive := map[string]bool{}
 		var automation []uuid.UUID
+		// Lab machines give current administrators an "admin" access-view entry, so a change of the admin set
+		// recomputes the views of everyone who was or is an administrator (unchanged views are skipped).
+		adminViews := map[uuid.UUID]bool{}
 		for _, u := range previous {
+			if u.Admin {
+				adminViews[u.ID] = true
+			}
 			wasActive[u.ID.String()] = u.Status == "ACTIVE"
 			if u.Automation {
 				automation = append(automation, u.ID)
@@ -418,6 +424,16 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		sort.Strings(left)
 		if err := emitRouteChanges(ctx, q, previousRoutes, *snap.MachineRoutes); err != nil {
+			return err
+		}
+		admins, err := q.ListActiveAdminUsers(ctx)
+		if err != nil {
+			return err
+		}
+		for _, a := range admins {
+			adminViews[a.ID] = true
+		}
+		if err := accessview.Recompute(ctx, q, sortedUUIDs(adminViews)); err != nil {
 			return err
 		}
 		// A generation older than the stored one means Portal no longer knows Connect's state (unknown
@@ -699,4 +715,14 @@ func emitRouteChanges(ctx context.Context, q *db.Queries, previous []db.Director
 		}
 	}
 	return nil
+}
+
+// sortedUUIDs returns the set's members in a stable order.
+func sortedUUIDs(set map[uuid.UUID]bool) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
 }

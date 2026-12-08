@@ -449,7 +449,7 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		if err != nil {
 			return err
 		}
-		if m.OwnerUserID != p.UserID && (!p.Admin || m.Kind != kindLab) {
+		if !isOwner(m, p.UserID) && (!p.Admin || m.Kind != kindLab) {
 			return forbidden("not_a_signer")
 		}
 		if req.Status != "PENDING" {
@@ -673,7 +673,7 @@ func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID
 		}
 		// The same signer rule applies at use time: the owner, or an administrator of a lab machine. A recipient who
 		// lost that role since the token was issued cannot deny with it.
-		if m.OwnerUserID != actor && (!signerAdmin || m.Kind != kindLab) {
+		if !isOwner(m, actor) && (!signerAdmin || m.Kind != kindLab) {
 			return forbidden("not_a_signer")
 		}
 		if req.Status != "PENDING" {

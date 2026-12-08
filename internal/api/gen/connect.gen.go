@@ -1645,8 +1645,15 @@ type Enrollment struct {
 	SignerChainFingerprint *string `json:"signerChainFingerprint,omitempty"`
 
 	// SignerChainWords Six words of the pinned signer chains (method A poll, after approval).
-	SignerChainWords *string          `json:"signerChainWords,omitempty"`
-	Status           EnrollmentStatus `json:"status"`
+	SignerChainWords *string `json:"signerChainWords,omitempty"`
+
+	// Signers Method B, LAB without a join secret. The current administrator chains the genesis must pin exactly (2026-12-08).
+	Signers *[]struct {
+		ChainRootKeyId string             `json:"chainRootKeyId"`
+		Name           string             `json:"name"`
+		UserId         openapi_types.UUID `json:"userId"`
+	} `json:"signers,omitempty"`
+	Status EnrollmentStatus `json:"status"`
 
 	// UserCode Method A. Shown once, typed in the dashboard.
 	UserCode *string `json:"userCode,omitempty"`

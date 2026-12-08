@@ -2252,3 +2252,42 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - **Latency.** Normal case: the Flush woken by the commit sends it (measured 2–18 ms from queueing to Portal in
   `TestServicesChangedLatency`, local database). A resync drains one machine per Flush, about 50 ms apart.
 - **Tests.** `internal/machineevents/services_now_test.go`, `internal/machineevents/services_budget_test.go`.
+
+### 12.7 Lab machines belong to the lab (2026-12-08, owner approved, not released)
+
+- **Decision (owner, 2026-12-08).** Shared lab and infrastructure machines (first: PVE, PBS, K3s control plane) must
+  not be owned by, or act as, a person. They belong to the lab, are run by the current administrators, and stay
+  when people change. Administrators reach them over Connect SSH and log in as root with a Portal certificate. The
+  administrator list is Portal's and follows it live.
+- **Owner.** `ownerUserId` of a LAB machine stays in genesis (it is signed and fixed) but means "enrolled by" only.
+  Connect gives it no owner rights (`isOwner` is false for LAB): no implicit permissions, no `owner` access-view
+  entry, no request approval or policy upload unless the person is a current administrator.
+- **Acting as nobody.** `machine_key` feed items of a LAB machine carry `ownerUserId: ""`. The relay then gives the
+  daemon no access view and refuses its outbound streams (`no_requester`), so root on a lab machine cannot use the
+  enroller's MACHINE link to reach that person's other machines.
+- **Administrators.** `adminsAllowed` is the lever, signed once by an administrator (`hsulab machine admins
+  <machine> --ssh root`, which also turns on `ssh.enabled` and `ssh.portalCert`).
+  - `POST /ssh/certificates`: a current administrator on a LAB machine gets `adminsAllowed.sshAccounts` under key ID
+    `<user>:admin:<device>`.
+  - MachineDetail: `grantId` is `"admin"`, and `sshLogin` lists those accounts.
+  - Access views: every current administrator gets an `admin` entry per LAB machine whose policy allows admins.
+    Directory snapshots recompute the views of everyone who was or is an administrator.
+- **hsulabd.**
+  - The principals index lists the current administrators from the verified directory snapshot under `admin`,
+    with `validBefore` = snapshot time + 5 min (`CacheTTL`). It is rebuilt on every directory refresh, so a
+    removed administrator loses certificate logins at the next refresh, and in any case once the snapshot goes stale.
+  - On a LAB machine, a pinned signer is treated as owner (`Requester.Owner`, index owner entries) only while the
+    directory lists them as an administrator.
+- **Signers.**
+  - A LAB genesis pins every current administrator chain (12.1a). Method B (`hsulab machine add --kind LAB --ssh`)
+    now reads that set from the `signers` field of the `createEnrollment` response and shows the names.
+  - A new administrator is not a signer until an existing signer signs a policy that adds them. Root access does
+    not need that: it follows the directory.
+  - A former administrator's chain stays pinned but has no effect: Connect takes policy uploads only from current
+    administrators on LAB, and hsulabd ignores the chain for owner rights.
+- **Trust note.** Root follows Portal's signed directory admin flag, not a machine signer's signature. Whoever can
+  make Portal sign `admin: true` for a person gives them root on every lab machine whose policy allows admins. The
+  owner accepted this for automatic sync. Reductions stay server-side and instant (`disable_admins`).
+- **Tests.**
+  - Connect: `internal/api/lab_admin_test.go`.
+  - hsulab-cli: `internal/daemon/sshd/lab_test.go` and `internal/cmd/machinecmd/labsigners_test.go`.

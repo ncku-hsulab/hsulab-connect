@@ -25,6 +25,7 @@ const (
 	refuseHeader            = "header_invalid"
 	refuseKind              = "kind_not_allowed"
 	refuseRevokedKey        = "requester_revoked"
+	refuseNoRequester       = "no_requester"
 	refuseGrantRevoked      = "grant_revoked"
 	refuseTargetUnknown     = "target_unknown"
 	refuseTargetOffline     = "target_offline"
@@ -127,6 +128,12 @@ func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *contro
 		return
 	}
 	machineID := h.GetTargetMachineId()
+	// A lab machine acts as no person: the feed gives it no owner, so its daemon cannot open forwards or
+	// SSH to other machines as the administrator who enrolled it (2026-12-08).
+	if c.userID == "" {
+		r.refuseClose(client, refuseNoRequester)
+		return
+	}
 	if reason := r.checkRequest(c, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
 		r.refuseClose(client, reason)
 		return

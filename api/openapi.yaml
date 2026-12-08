@@ -2913,6 +2913,16 @@ components:
         signerChainFingerprint:
           type: string
           description: Fingerprint of the approver's signer chain, shown on the machine for local confirmation.
+        signers:
+          type: array
+          description: Method B, LAB without a join secret. The current administrator chains the genesis must pin exactly (2026-12-08).
+          items:
+            type: object
+            required: [userId, name, chainRootKeyId]
+            properties:
+              userId: {type: string, format: uuid}
+              name: {type: string}
+              chainRootKeyId: {type: string}
         machineWords:
           type: string
           description: Six words of the machine key (method A poll, after approval).

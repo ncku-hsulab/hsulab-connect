@@ -44,7 +44,7 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 		s.fail(w, notFound())
 		return
 	}
-	owner := m.OwnerUserID == p.UserID
+	owner := isOwner(m, p.UserID)
 	if !owner && !p.Admin && !granteeMatches(p, g) {
 		s.fail(w, notFound())
 		return

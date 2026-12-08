@@ -150,6 +150,9 @@ func (s *Server) callerGrantID(a access) any {
 	if a.owner {
 		return "owner"
 	}
+	if a.labAdmin() {
+		return "admin"
+	}
 	now := s.now()
 	// Prefer an active grant that carries SSH: the SSH tunnel names this grant, and a VIEW-only grant
 	// (for example a share used to see a personal machine) cannot open it.

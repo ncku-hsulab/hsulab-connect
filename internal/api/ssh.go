@@ -100,7 +100,8 @@ func dedupe(in []string) []string {
 }
 
 // createSSHCertificate handles POST /ssh/certificates: an 8 hour user certificate whose principals
-// come from the signed policy and the caller's grant. Administrators get nothing without a grant.
+// come from the signed policy and the caller's grant. Administrators get nothing without a grant, except
+// on a lab machine, where they get the policy's adminsAllowed.sshAccounts under the "admin" pseudo-grant.
 func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		MachineID   string `json:"machineId"`
@@ -137,7 +138,7 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	a := decideAccess(p, m, grants, s.now())
-	if !a.owner && !a.hasPerm(permSSH) {
+	if !a.owner && !a.hasPerm(permSSH) && !a.labAdmin() {
 		s.fail(w, forbidden("ssh_not_granted"))
 		return
 	}
@@ -153,6 +154,12 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	login := principalsFor(p, doc, grants, a.owner, s.now())
+	if admin, ok := adminLogin(a, doc); ok {
+		login = admin
+	} else if !a.owner && !a.hasPerm(permSSH) {
+		s.fail(w, forbidden("ssh_not_granted"))
+		return
+	}
 	accounts, grantID := login.Accounts, login.GrantID
 	if len(accounts) == 0 {
 		s.fail(w, unprocessable("no_principals", "no local account is allowed for this caller"))

@@ -37,7 +37,7 @@ func sshdJSON(a access, logins []string) any {
 // sshLoginJSON is MachineDetail.sshLogin: the accounts the caller's Portal certificate would carry
 // (principalsFor), and whether they are the same-name default. nil when the caller has no SSH access.
 func sshLoginJSON(a access, now time.Time) (any, []string) {
-	if !a.owner && !a.hasPerm(permSSH) {
+	if !a.owner && !a.hasPerm(permSSH) && !a.labAdmin() {
 		return nil, nil
 	}
 	doc, ok := decodePolicy(a.machine.PolicyEnvelope)
@@ -45,6 +45,11 @@ func sshLoginJSON(a access, now time.Time) (any, []string) {
 		return nil, nil
 	}
 	login := principalsFor(a.caller, doc, a.grants, a.owner, now)
+	if admin, ok := adminLogin(a, doc); ok {
+		login = admin
+	} else if !a.owner && !a.hasPerm(permSSH) {
+		return nil, nil
+	}
 	accounts := login.Accounts
 	if accounts == nil {
 		accounts = []string{}

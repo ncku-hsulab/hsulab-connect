@@ -19,6 +19,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
+	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -164,6 +165,19 @@ func (s *Server) createEnrollmentB(w http.ResponseWriter, r *http.Request, p pri
 	out := s.enrollmentJSON(enr)
 	out["deviceCode"] = code
 	out["verificationUrl"] = s.cfg.PortalOrigin + "/connect/enroll?id=" + enr.ID.String()
+	// A LAB genesis must pin exactly the current administrator chains (genesisSigners). Method B signs it
+	// in the CLI, which reads the set here and shows it before signing (2026-12-08).
+	if body.Kind == kindLab && body.JoinSecret == "" {
+		_, infos, err := s.adminSignerChains(ctx, s.st.Queries())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if infos == nil {
+			infos = []signerInfo{}
+		}
+		out["signers"] = infos
+	}
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -621,7 +635,7 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 			"machineId": m.ID.String(), "keyId": "sha256:" + hexSHA256(enr.PublicKey), "publicKey": policy.EncodeBase64URL(enr.PublicKey),
 			"noiseKey": policy.EncodeBase64URL(enr.NoiseKey), "autoUpdate": m.AutoUpdate,
 			// The relay keys the machine's owner (access views, owner pushes) on this field (feed.go applyMachineKey).
-			"ownerUserId": m.OwnerUserID.String(),
+			"ownerUserId": internalfeed.FeedOwner(m.Kind, m.OwnerUserID),
 		}); err != nil {
 			return internalErr(err)
 		}

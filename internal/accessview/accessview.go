@@ -42,8 +42,9 @@ type Service struct {
 	Enabled bool `json:"enabled"`
 }
 
-// OwnersOfMachine returns the owner and every user that holds or held a grant on the machine. Those
-// are the views that change when the machine changes.
+// OwnersOfMachine returns the owner and every user that holds or held a grant on the machine, and for a
+// lab machine every active administrator (their "admin" entry). Those are the views that change when the
+// machine changes.
 func OwnersOfMachine(ctx context.Context, q *db.Queries, machineID uuid.UUID) ([]uuid.UUID, error) {
 	m, err := q.GetMachine(ctx, machineID)
 	if err != nil {
@@ -53,6 +54,15 @@ func OwnersOfMachine(ctx context.Context, q *db.Queries, machineID uuid.UUID) ([
 		return nil, err
 	}
 	set := map[uuid.UUID]bool{m.OwnerUserID: true}
+	if m.Kind == kindLab {
+		admins, err := q.ListActiveAdminUsers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range admins {
+			set[a.ID] = true
+		}
+	}
 	grants, err := q.ListGrantsForMachine(ctx, machineID)
 	if err != nil {
 		return nil, err
@@ -112,6 +122,10 @@ func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 		return nil, err
 	}
 	for _, m := range owned {
+		// A lab machine belongs to the lab: the enrolling administrator is recorded, not an owner (2026-12-08).
+		if m.Kind == kindLab {
+			continue
+		}
 		e, err := entryFor(ctx, q, m, "owner", true, nil, nil)
 		if err != nil {
 			return nil, err
@@ -149,7 +163,7 @@ func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 			}
 			return nil, err
 		}
-		if m.OwnerUserID == owner {
+		if m.OwnerUserID == owner && m.Kind != kindLab {
 			continue // the owner already has the full entry
 		}
 		hasSSH := false
@@ -173,6 +187,11 @@ func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 		FoldReductions(&e, granteeID, reds)
 		out = append(out, e)
 	}
+	adminEntries, err := labAdminEntries(ctx, q, owner)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, adminEntries...)
 	mounts, err := q.ListServiceMountsForUser(ctx, owner)
 	if err != nil {
 		return nil, err
@@ -196,6 +215,59 @@ func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 	})
 	return out, nil
 }
+
+// labAdminEntries returns the "admin" entries of a current administrator: one per lab machine whose
+// signed policy lets administrators in (adminsAllowed). SSH accounts are the policy's adminsAllowed.sshAccounts;
+// services are listed only when adminsAllowed.tunnel is on. Anyone else gets none.
+func labAdminEntries(ctx context.Context, q *db.Queries, user uuid.UUID) ([]Entry, error) {
+	du, err := q.GetDirectoryUser(ctx, user)
+	if err != nil {
+		if store.IsNoRows(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !du.Admin || du.Status != "ACTIVE" {
+		return nil, nil
+	}
+	machines, err := q.ListAllMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, m := range machines {
+		if m.Kind != kindLab || m.DisabledAt.Valid {
+			continue
+		}
+		doc, err := policyOf(m.PolicyEnvelope)
+		if err != nil {
+			continue
+		}
+		allowed := doc.AdminsAllowed
+		if !allowed.Tunnel && len(allowed.SSHAccounts) == 0 {
+			continue
+		}
+		e, err := entryFor(ctx, q, m, "admin", false, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed.Tunnel {
+			e.Services = []Service{}
+		}
+		e.SSH = doc.SSH.Enabled && len(allowed.SSHAccounts) > 0
+		e.SSHAccounts = append([]string{}, allowed.SSHAccounts...)
+		reds, err := q.ListActiveReductionsForMachine(ctx, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		FoldReductions(&e, user.String(), reds)
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// kindLab is the stored kind of a lab machine.
+const kindLab = "LAB"
 
 // ownerRoles returns the owner's directory role IDs. An owner missing from the mirror has none.
 func ownerRoles(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]uuid.UUID, error) {
