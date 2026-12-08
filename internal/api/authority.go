@@ -245,6 +245,10 @@ func (s *Server) proposeInTx(ctx context.Context, q *db.Queries, p principal, ma
 	if err != nil {
 		return db.MachineAuthorityChange{}, internalErr(err)
 	}
+	offerHash, err := policy.OfferHash(doc)
+	if err != nil {
+		return db.MachineAuthorityChange{}, internalErr(err)
+	}
 	status := authorityPendingAcceptance
 	var final []byte
 	if target.kind == kindLab {
@@ -255,7 +259,7 @@ func (s *Server) proposeInTx(ctx context.Context, q *db.Queries, p principal, ma
 	arg := db.InsertAuthorityChangeParams{
 		MachineID: machineID, ProposerUserID: p.UserID, TargetKind: target.targetKind,
 		PreviousOwner: body.PreviousOwner, Status: status, PrevVersion: int64(doc.Version - 1), //nolint:gosec // versions are small counters
-		PrevHash: doc.PrevHash, Offer: raw, OfferHash: policy.HashBase64URL(raw), FinalDoc: final,
+		PrevHash: doc.PrevHash, Offer: raw, OfferHash: offerHash, FinalDoc: final,
 	}
 	if target.targetKind == authorityTargetUser {
 		arg.TargetUserID = uuid.NullUUID{UUID: target.owner, Valid: true}
