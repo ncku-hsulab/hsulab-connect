@@ -76,7 +76,8 @@ func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p princip
 	out["ownerName"] = s.userName(ctx, q, m.OwnerUserID)
 	out["ownerUsername"] = s.userUsername(ctx, q, m.OwnerUserID)
 	out["canSign"] = false
-	if doc, ok := decodePolicy(m.PolicyEnvelope); ok {
+	// A pinned signer of a lab machine signs only while they are a current administrator (PROTOCOL.md 12.7).
+	if doc, ok := decodePolicy(m.PolicyEnvelope); ok && (m.Kind != kindLab || p.Admin) {
 		for _, sg := range doc.Signers {
 			if sg.UserID == p.UserID.String() {
 				out["canSign"] = true
