@@ -396,6 +396,10 @@ A feed item that is not a signed document is still checked by the target machine
     client cannot choose its own address. A trusted peer that sends no header is served with its own address.
   - The client address the header names is used for the per-source-IP admission (60 s penalty after a failed mTLS
     handshake) and for the logs. A `/0` is refused as too broad.
+- **Relay health probes.** `GET /healthz` on the metrics listener (`HSULAB_RELAY_METRICS_ADDR`, default `:9100`) returns
+  `200 ok` once `Serve` has started the listeners, and `503 unavailable` before that and while shutting down. It is
+  unauthenticated, returns no state, and is the readiness and liveness target in production. Probing the TLS port with a
+  bare TCP connect counts as a handshake failure (`proxy_header`), so kubelet must not use a tcpSocket probe on 443.
 - **`HSULAB_PORTAL_BRIDGE_URL`** (API). Base URL for the Portal bridge calls P1 to P5 (directory, notifications, machine
   events, leases). It defaults to `CONNECT_PORTAL_ORIGIN`. In production it is the in-cluster Portal service. Plain
   `http` is accepted only for `.svc` and `.svc.cluster.local` names, so the bridge token never travels in clear over the

@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -58,7 +59,23 @@ func (r *Relay) metricsMux() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		r.metrics.write(w)
 	})
+	mux.HandleFunc("GET /healthz", r.handleHealthz)
 	return mux
+}
+
+// handleHealthz answers kubelet probes on the metrics listener. It reports only whether the relay
+// is serving: 200 "ok" after Serve starts the listeners, 503 "unavailable" before and during shutdown.
+// It is unauthenticated and exposes no state.
+func (r *Relay) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.ready.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, "ok")
 }
 
 // handleMetricsRange answers a range query from the in-memory ring.

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/logstate"
@@ -46,6 +47,9 @@ type Relay struct {
 	adm            *transportserver.Admission
 	// uplinkMu guards the uplink queues. It is taken while hub.mu is held, never the other way.
 	uplinkMu sync.Mutex
+	// ready is set once Serve has started every listener and cleared when shutdown begins. It backs
+	// /healthz on the metrics listener, so kubelet probes fail while the relay cannot take streams.
+	ready atomic.Bool
 
 	feedHTTP  *http.Client
 	closing   chan struct{}
@@ -294,6 +298,7 @@ func (r *Relay) Serve(ctx context.Context) error {
 		})
 	}()
 
+	r.ready.Store(true)
 	<-ctx.Done()
 	r.shutdown()
 	r.wg.Wait()
@@ -332,6 +337,7 @@ func (r *Relay) serveHTTPSafely(srv *http.Server, ln net.Listener) {
 // everything. It is idempotent.
 func (r *Relay) shutdown() {
 	r.closeOnce.Do(func() {
+		r.ready.Store(false)
 		close(r.closing)
 		// Stop accepting on the stream listeners first. The QUIC listener closes its packet conn,
 		// which would silence the Goodbye and CONNECTION_CLOSE frames, so it is closed last.
