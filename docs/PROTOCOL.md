@@ -2291,3 +2291,102 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - **Tests.**
   - Connect: `internal/api/lab_admin_test.go`.
   - hsulab-cli: `internal/daemon/sshd/lab_test.go` and `internal/cmd/machinecmd/labsigners_test.go`.
+
+### 12.8 Web terminal: browser SSH, end to end (2026-12-08, owner approved, DESIGN)
+
+**Decision (owner, 2026-12-08).**
+- Portal gets a web terminal: SSH to a Connect machine from the browser, on phone and desktop (with a pop-out
+  window).
+- It is end to end. The browser holds its own non-extractable WebCrypto keys and runs Noise and SSH itself, so
+  Portal, Connect and the relay never see plaintext and cannot connect on the user's behalf.
+- Opening a terminal needs a Passkey when the last verification is more than 10 minutes old (the 12.3 high-risk
+  rule).
+- The page is on the Portal origin with a strict CSP enforced on the terminal document.
+- **SSH only.** Browser service forwarding was declined: a forwarded web app on the Portal origin could read the
+  signing state, and Service Workers cannot carry WebSocket. Services keep app routes and CLI forwards.
+- This amends Q4 ("browsers do not open data streams") for SSH streams only.
+
+**Terminal key (`hsulab.terminal-key/1`).**
+- The document has exactly these members: `type`, `userId`, `machineId`, `publicKey`, `keyId`, `noiseKey`,
+  `noiseKeyId`, `label`, `nonce`, `issuedAt`, `expiresAt`.
+- `publicKey` is a raw Ed25519 key (32 bytes, base64url) and `keyId` = `KeyIDFor(publicKey)`. `noiseKey` is a raw
+  X25519 key and `noiseKeyId` its key ID. `label` follows the device-link rule. `nonce` is 16–64 bytes.
+- The browser generates both keys with WebCrypto as non-extractable keys and keeps them in memory only, never in
+  IndexedDB. Closing the tab ends them.
+- Exactly one signature, from one of:
+  - a Passkey of the user's chain (`webauthn`); or
+  - a session key (12.3) whose delegation `issuedAt` is no more than `HighRiskWindow` (10 min) before this
+    document's `issuedAt`. In that case the delegation envelope travels with the proof.
+- Lifetime: `expiresAt − issuedAt ≤ 8 h`.
+- New streams only while `now < issuedAt + 10 min` (the open window). A stream opened in the window stays up until
+  `expiresAt` or revocation; hsulabd closes it then. Reconnecting after the open window needs a new key, so a new
+  verification.
+- The key opens SSH to `machineId` only (one key per terminal), never FORWARD, UDP or routes.
+- It is not a chain member. It adds no link and never signs links, policies or other delegations.
+
+**Registration and revocation (connect-api).**
+- `POST /terminal-keys {envelope, proof}` (bearer JWT):
+  - Verifies the document against the caller's chain: the Passkey is an active chain member, or a session key
+    delegated by one within the window.
+  - Checks that `userId` is the caller and that `machineId` is a machine where the caller may SSH (the same rule as
+    `POST /ssh/certificates`).
+  - Binds the key to the JWT `sid`, stores it, and appends feed item `terminal_key` `{keyId, userId, machineId,
+    publicKey, noiseKey, openUntil, expiresAt}`.
+  - Limit: 20 per user per hour.
+  - Audited as `terminal_key.created`.
+- The key is revoked when the sign-in ends (the sid appears in `directory_revoked_sessions`), when the user is
+  disabled, when the signing Passkey or session key is revoked, or by `DELETE /terminal-keys/{keyId}` (the tab
+  closing sends this best effort). Revocation goes out as a `device_key` revocation item.
+- `POST /ssh/certificates` accepts a terminal key ID as `deviceKeyId`. The certificate key ID is
+  `<user>:<grant>:<terminalKeyId>`. The browser's SSH user key is a separate non-extractable Ed25519 WebCrypto key.
+
+**Relay browser endpoint `wss://relay.hsulab.net/v1/browser`.**
+- No client certificate. `Origin` must be in `HSULAB_RELAY_BROWSER_ORIGINS` (production: `https://portal.hsulab.net`).
+- Normal admission limits apply.
+- One WebSocket carries one SSH stream, with no yamux. Binary messages carry length-prefixed protobuf frames, then
+  raw stream bytes:
+  1. relay → browser: `BrowserChallenge{nonce (32 bytes), serverTime}`;
+  2. browser → relay: `BrowserHello{terminalKeyId, signature, header (StreamHeader)}`. The signature is Ed25519 by
+     the terminal key over `"hsulab.relay-browser/1\n" ‖ nonce ‖ deterministic(header without requester)`.
+  3. The relay checks that the key is known from the feed, not revoked, inside its open window and not expired,
+     that its `machineId` = `header.targetMachineId`, that `kind` = SSH, and that the user is not disabled.
+     Otherwise it sends refusal codes `browser_*`. It then sets `Requester{userId, deviceKeyId = terminalKeyId}`
+     and splices the stream exactly like `openClientRequest`.
+- After the hello, the bytes are the normal SSH stream: chain proof, Noise IK handshake, then SSH.
+- At most 8 open browser streams per user.
+- Audited like other streams (`session.open`, transport `browser`).
+
+**Requester proof v2 (target side).**
+- The proof frame after the StreamHeader may be a JSON object `{"links": [...], "delegation": env?, "terminal": env}`
+  instead of the v1 array. v1 is unchanged.
+- hsulabd checks, in order:
+  1. it replays the chain from the links;
+  2. it verifies the terminal document's signer (a Passkey in the chain, or a session key delegated by one within
+     the window);
+  3. `machineId` is this machine;
+  4. now is inside the open window for a new stream, and before `expiresAt`;
+  5. the Noise static key equals `noiseKey`;
+  6. neither the terminal key nor the delegation is revoked.
+- The requester is `{userId, deviceKeyId = terminalKeyId, rootKeyId}`. Owner and Admin are decided as for any device
+  of that chain (12.7 for lab machines).
+- `Recheck` closes browser streams at `expiresAt` or on revocation.
+
+**Client code.**
+- The browser client is Go compiled to WebAssembly from `hsulab-connect-protocol` (`cmd/webterm`): Noise
+  (`pkg/noise`), stream framing (`pkg/clientstream`, moved from hsulab-cli `forward/wire.go`), and
+  `golang.org/x/crypto/ssh`.
+- Private-key operations call back into WebCrypto: X25519 `deriveBits` for Noise DH, Ed25519 `sign` for the relay
+  hello and for SSH user authentication. The ephemeral Noise key lives in WASM memory for one handshake.
+- Host keys are pinned from the machine-signed `hsulab.host-keys/1`. There is no trust on first use.
+
+**Portal.**
+- The terminal is its own document, `terminal.html`, a top-level page and never framed. Desktop opens it in-app
+  or as a pop-out window; phone opens it full screen.
+- Headers: `Cross-Origin-Opener-Policy: same-origin`, and an enforced CSP of `default-src 'none'; script-src 'self'
+  'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'
+  https://connect.hsulab.net wss://relay.hsulab.net; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`.
+- The WASM and JS are versioned files from this module, checked by SRI.
+- The terminal is xterm.js. All keys are forwarded (Tab completion and history are the remote shell's). Phones get a
+  key bar: Esc, Tab, sticky Ctrl/Alt, arrows, Home/End, PgUp/PgDn, `| ~ / -`, F1–F12, paste.
+- Multi-line paste into a shell asks first, and bracketed paste is on.
+- Nothing typed or shown is sent to Portal or Connect, or logged.
