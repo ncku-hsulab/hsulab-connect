@@ -747,8 +747,10 @@ The authority, the tuple `(kind, ownerUserId)`, is immutable except through one 
   `prevHash` is the head the change replaces, `offerHash` is the hash of the version's canonical form with its
   acceptance removed (the new user accepts exactly what they are shown). Until then the change is pending; it is
   cancelled by the proposer on the server, and nothing changes on the machine.
+- **Unchanged authority.** Outside `authorityChange`, `kind` and `ownerUserId` must repeat the previous version in every
+  version, for LAB too (a LAB's recorded owner included). A change without the declaration is `owner_mismatch`.
 - **Reset.** A version signed by the machine's own key (the local reset path, `cli machinecmd resetlock`) may set any
-  authority without acceptance. The machine's root decides; the server cannot produce that signature.
+  authority without acceptance. The machine's root decides and is the trust anchor, so no user acceptance is needed; the server cannot produce that signature. Its recorded authority and the cloud's view follow from the accepted version.
 - **High risk.** A change of authority is high risk (`HighRisk`): a session key alone never signs it.
 - **Server.** Connect and the relay never sign a change. Portal notifications and the CLI sessions step are outside
   the protocol.
