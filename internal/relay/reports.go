@@ -193,11 +193,26 @@ func (r *Relay) reportSshdStatus(machineID string, st *controlv1.SshdStatus) {
 		}
 		accounts = append(accounts, map[string]any{"username": a.GetUsername(), "exists": a.GetExists(), "system": a.GetSystem()})
 	}
+	// The login-account list (PROTOCOL.md 12.5) is cut at its own cap, like the accounts list. An older daemon sends
+	// no list and no flag, so the report carries loginAccountsReported false and connect-api stores no list.
+	logins := make([]string, 0, len(st.GetLoginAccounts()))
+	for _, name := range st.GetLoginAccounts() {
+		if len(logins) == maxLoginAccounts {
+			break
+		}
+		if name != "" {
+			logins = append(logins, name)
+		}
+	}
 	r.uplink.report(map[string]any{
 		"type": "sshd_status", "machineId": machineID, "at": nowString(),
 		"listening": st.GetListening(), "hostKeys": st.GetHostKeys(), "accounts": accounts,
+		"loginAccounts": logins, "loginAccountsReported": st.GetLoginAccountsReported(),
 	})
 }
+
+// maxLoginAccounts bounds the login account list of one sshd_status report (the daemon cuts at the same number).
+const maxLoginAccounts = 200
 
 // sessionKind maps a data stream kind to the kind of its session report. UDP streams are not reported.
 func sessionKind(k controlv1.StreamHeader_Kind) (string, bool) {

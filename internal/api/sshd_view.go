@@ -5,6 +5,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 )
 
@@ -26,12 +28,38 @@ func sshdJSON(a access, logins []string) any {
 		}
 		accounts = append(accounts, map[string]any{"username": acc.Username, "exists": acc.Exists, "system": acc.System})
 	}
-	return map[string]any{
-		"listening":  st.Listening,
-		"hostKeys":   st.HostKeys,
-		"accounts":   accounts,
-		"reportedAt": timeOrNil(a.machine.SshdStatusAt),
+	// loginAccounts is nil unless the daemon listed them (an older daemon never does) and the caller manages the machine.
+	var loginAccounts any
+	if st.LoginAccountsReported && seesLoginAccounts(a) {
+		names := st.LoginAccounts
+		if names == nil {
+			names = []string{}
+		}
+		loginAccounts = names
 	}
+	return map[string]any{
+		"listening":     st.Listening,
+		"hostKeys":      st.HostKeys,
+		"accounts":      accounts,
+		"loginAccounts": loginAccounts,
+		"reportedAt":    timeOrNil(a.machine.SshdStatusAt),
+	}
+}
+
+// seesLoginAccounts reports whether the caller may see the machine's login account list (PROTOCOL.md 12.5): the
+// owner, a signer of the machine's signed policy, and an administrator of a lab machine. Grantees and other
+// administrators never see it; the list helps choose an account and is not an authorization.
+func seesLoginAccounts(a access) bool {
+	if a.owner || a.labAdmin() {
+		return true
+	}
+	doc, ok := decodePolicy(a.machine.PolicyEnvelope)
+	return ok && isSigner(doc, a.caller.UserID.String())
+}
+
+// isSigner reports whether userID is one of the signers the policy pins.
+func isSigner(doc policy.MachinePolicy, userID string) bool {
+	return slices.ContainsFunc(doc.Signers, func(sg policy.SignerChain) bool { return sg.UserID == userID })
 }
 
 // sshLoginJSON is MachineDetail.sshLogin: the accounts the caller's Portal certificate would carry

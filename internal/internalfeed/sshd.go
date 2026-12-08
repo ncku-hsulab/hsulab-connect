@@ -14,11 +14,19 @@ import (
 // MaxSshdAccounts caps the account list of one sshd_status report (the relay cuts at the same number).
 const MaxSshdAccounts = 256
 
+// MaxLoginAccounts caps the login account list of one sshd_status report (the daemon and the relay cut at the same
+// number). The list is shown only to people who manage the machine (PROTOCOL.md 12.5).
+const MaxLoginAccounts = 200
+
 // SshdStatus is the stored form of an sshd_status report (machines.sshd_status, PROTOCOL.md 12.5).
 type SshdStatus struct {
 	Listening bool                 `json:"listening"`
 	HostKeys  bool                 `json:"hostKeys"`
 	Accounts  []SSHAccountPresence `json:"accounts"`
+	// LoginAccounts are the machine's ordinary login accounts, sorted. They are stored only when the daemon listed
+	// them (LoginAccountsReported); an older daemon sends neither field.
+	LoginAccounts         []string `json:"loginAccounts,omitempty"`
+	LoginAccountsReported bool     `json:"loginAccountsReported,omitempty"`
 }
 
 // SSHAccountPresence says whether one would-be-mapped account name exists on the machine, and whether it is a
@@ -45,6 +53,15 @@ func (h *handler) storeSshdStatus(ctx context.Context, q *db.Queries, machineID 
 		}
 		st.Accounts = append(st.Accounts, SSHAccountPresence{Username: str(m, "username"), Exists: okBool(m, "exists"), System: okBool(m, "system")})
 	}
+	reported, _ := it["loginAccountsReported"].(bool)
+	if reported {
+		logins, ok := loginAccountNames(it["loginAccounts"])
+		if !ok {
+			return errBadReport
+		}
+		st.LoginAccounts = logins
+		st.LoginAccountsReported = true
+	}
 	at, err := time.Parse(time.RFC3339, str(it, "at"))
 	if err != nil {
 		at = time.Now()
@@ -57,4 +74,25 @@ func (h *handler) storeSshdStatus(ctx context.Context, q *db.Queries, machineID 
 		ID: machineID, SshdStatus: body, At: pgtype.Timestamptz{Time: at.UTC(), Valid: true},
 	})
 	return err
+}
+
+// loginAccountNames reads the login account list of a report. Every name must pass the POSIX rule and the list is
+// capped, like the account presence list: a bad list rejects the report rather than storing part of it.
+func loginAccountNames(v any) ([]string, bool) {
+	if v == nil {
+		return nil, true
+	}
+	raw, ok := v.([]any)
+	if !ok || len(raw) > MaxLoginAccounts {
+		return nil, false
+	}
+	names := make([]string, 0, len(raw))
+	for _, item := range raw {
+		name, ok := item.(string)
+		if !ok || !usernamePattern.MatchString(name) {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	return names, true
 }

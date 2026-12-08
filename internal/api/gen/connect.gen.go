@@ -2652,8 +2652,11 @@ type SshdStatus struct {
 	HostKeys bool `json:"hostKeys"`
 
 	// Listening sshd accepts connections on 127.0.0.1:22.
-	Listening  bool       `json:"listening"`
-	ReportedAt *time.Time `json:"reportedAt"`
+	Listening bool `json:"listening"`
+
+	// LoginAccounts The machine's ordinary login accounts (usernames only, sorted, at most 200), for choosing an account in the sheet. Null when the daemon did not list them (an older daemon) or the caller does not manage the machine: the owner, a signer of its policy, and an administrator of a lab machine. A convenience, never an authorization.
+	LoginAccounts *[]string  `json:"loginAccounts"`
+	ReportedAt    *time.Time `json:"reportedAt"`
 }
 
 // TerminalKeyRegistered defines model for TerminalKeyRegistered.

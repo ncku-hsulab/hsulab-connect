@@ -2241,6 +2241,15 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
     report. Owners and administrators see every account; others only their own `sshLogin.accounts`. `exists: false`
     shows as 「本機沒有這個帳號」.
   `hsulab ssh` uses both to explain a refusal before connecting.
+- **Login accounts (2026-12-08, branch `login-accounts`, not released).** `SshdStatus` gains `login_accounts`
+  (usernames only, sorted, at most 200) and `login_accounts_reported`. hsulabd lists the ordinary login accounts:
+  UID from `UID_MIN` (`/etc/login.defs`, default 1000; macOS 500) below 60000, a shell other than nologin or false,
+  and a name that passes the same-name rule (portable, not `_`-prefixed, not reserved). An unreadable account
+  database reports nothing (`login_accounts_reported` false). Connect stores the list in `machines.sshd_status`
+  and shows it as `sshd.loginAccounts` (string[] or null) only to the owner, a signer of the machine's policy, and
+  administrators of a lab machine. Everyone else, and a daemon that reports no list, gets null. The list is a
+  convenience for choosing an account in Portal; the signed policy and hsulabd's refusal of system accounts still
+  decide every login. Tests: `internal/daemon/sysaccount/login_test.go`, `internal/api/login_accounts_test.go`.
 
 ### 12.6 services_changed without the per-machine interval (2026-12-07, branch `services-now`, not released)
 

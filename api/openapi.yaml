@@ -2299,7 +2299,7 @@ components:
 
     SshdStatus:
       type: object
-      required: [listening, hostKeys, accounts, reportedAt]
+      required: [listening, hostKeys, accounts, loginAccounts, reportedAt]
       properties:
         listening: {type: boolean, description: "sshd accepts connections on 127.0.0.1:22."}
         hostKeys: {type: boolean, description: "The machine has SSH host keys."}
@@ -2315,6 +2315,13 @@ components:
               username: {type: string}
               exists: {type: boolean, description: "False shows as 「本機沒有這個帳號」."}
               system: {type: boolean, description: "A system account (Linux uid below 1000, macOS below 500 or a leading _); never mapped by default."}
+        loginAccounts:
+          type: [array, "null"]
+          description: >-
+            The machine's ordinary login accounts (usernames only, sorted, at most 200), for choosing an account in the
+            sheet. Null when the daemon did not list them (an older daemon) or the caller does not manage the machine:
+            the owner, a signer of its policy, and an administrator of a lab machine. A convenience, never an authorization.
+          items: {type: string}
         reportedAt: {type: [string, "null"], format: date-time}
 
     MachinePolicySummary:
