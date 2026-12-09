@@ -185,11 +185,20 @@ keys in `known_hosts`, so there is no trust-on-first-use.
 (`RosterHash`: base64url SHA-256 of the signed payload bytes). The protocol module implements it as `AdminRoster` in
 `pkg/policy/roster.go` (v0.7.0).
 
-Signer rule. Each envelope is signed by one administrator of the previous version. The genesis is signed by one of the
-administrators it names. The signature is a Passkey, or a browser session key that a Passkey delegated, inside the high-risk
-window of 12.3 (dated by the roster's `issuedAt`). A plain device key is refused (`roster_signer_not_passkey`). Connect also
-requires every signature to come from the submitting administrator's own keys (`roster_signer_not_caller`), so a version is
-one administrator's act.
+Signer rule (protocol v0.8.0). Each envelope is signed by one administrator of the previous version; the genesis is signed by
+one of the administrators it names. Signers are Passkeys only: a browser session key is refused, and so is a plain device key
+(`roster_signer_not_passkey`). Connect also requires every signature to come from the submitting administrator's own keys
+(`roster_signer_not_caller`), so a version is one administrator's act.
+
+Roots (Connect, M3 and H3). Every named administrator's active chain root must be a Passkey (`admin_root_not_passkey`), and
+that Passkey must be one that Portal's directory lists for the user (`admin_root_not_in_portal`). Both are 409s naming the users.
+
+Revocation is positional by roster version (protocol v0.8.0). A device key revoked at roster version `n` may sign only the
+versions up to `n`; a version after that is refused for it. A signer that is revoked in the chain but has no roster position is
+treated as revoked at 0 (fail closed). Connect derives both maps only from its stored revocations, never from the document:
+`rosterRevokedAt` (key ID to roster version current at revocation; 0 before any roster) and `chainRevoked` (key ID to
+`revokedAtChainSeq` and `revokedAtHeadHash`). Revocation writes its roster position in the same transaction, serialised with
+roster versions by an advisory lock (`revoked_at_roster_version`, migration 00030). Carried-over rows are not revocations.
 
 Content rules that Connect checks before it stores a version (409 codes, see `POST /admin-roster`):
 
@@ -207,11 +216,28 @@ That pin is the trust anchor. Connect's own genesis check trusts the first genes
 rules above. Portal derives its administrator role from the latest verified version. Connect and Portal never sign roster
 versions.
 
-Storage and delivery. Connect stores accepted versions append-only in `admin_roster_versions` (a trigger refuses UPDATE and
-DELETE) and serves them with `GET /api/v1/admin-roster`. It sends the whole chain to Portal after each stored version and
-every ten minutes (`internal/adminroster`). The request is described in that package: `POST /api/v1/connect-bridge/admin-roster`
-with the bridge bearer and body `{"versions": [Envelope]}`, ascending from the genesis. Portal's acceptance is idempotent.
-Every accepted version writes an `admin_roster.accepted` audit event (version, hash, signer, added and removed userIds).
+Storage and reads. Connect stores accepted versions append-only in `admin_roster_versions` (a trigger refuses UPDATE and
+DELETE) and serves them with `GET /api/v1/admin-roster`, whose body is `{versions: [Envelope], current: {version, hash, admins}
+| null, revoked: [{keyId, rosterVersion}], chainRevoked: [{keyId, revokedAtChainSeq, revokedAtHeadHash}]}`. Every accepted
+version writes an `admin_roster.accepted` audit event (version, hash, signer, added and removed userIds).
+
+Delivery to Portal. Connect sends the whole chain after each stored version and every ten minutes (`internal/adminroster`).
+`POST /api/v1/connect-bridge/admin-roster` with the bridge bearer and body:
+
+```
+{ "versions": [Envelope, ...],            ascending from the genesis
+  "rosterRevokedAt": {keyId: version},    object; 0 = before any roster
+  "chainRevoked": [{keyId, revokedAtChainSeq, revokedAtHeadHash}] }
+```
+
+Portal's acceptance is idempotent. Its answer codes are described in `internal/adminroster/sender.go`.
+
+Delivery to hsulabd (second source). Connect appends a feed item `admin_roster` per stored version, carrying `{version, envelopes}`
+where `envelopes` is the full chain, ascending, as canonical envelope JSON. Relays forward it globally, so a compromised Portal
+cannot freeze roster updates. Device-key revocation feed items carry `rosterVersion` next to `revokedAtChainSeq`. The relay
+control message that hsulabd reads is not in protocol v0.8.0 yet; the required shape is a `roster` body in `Envelope` carrying
+`repeated bytes versions` (canonical envelope JSON, ascending) and `uint64 current_version`, and a `uint64 roster_version` field
+on `Revocation`. Until then relays skip the item (unknown kinds are skipped).
 
 ## 4. Chain rules
 
@@ -2722,3 +2748,10 @@ Status. The rules belong to hsulabd (`hsulab-cli`) and sshd configuration; this 
 already provides for them: the certificate's key ID is `userId:grantId:deviceKey` (`internal/api/ssh.go`), so the user is
 recoverable from the certificate, and the principals are the login accounts that the grant maps. The relay verifies the
 tunnel's requester.
+
+### 12.11 Session-signed issuedAt window (H5, 2026-12-09)
+
+A document that carries a browser session-key signature is accepted only when its `issuedAt` is at most two minutes old and
+at most 30 seconds ahead of Connect's clock (`sessionSignedMaxAge`, enforced in `checkSessionSignatures`). The high-risk
+window of 12.3.3 is measured from `issuedAt`, so a backdated `issuedAt` would otherwise stretch it. Delegations and terminal
+keys keep their five-minute window.

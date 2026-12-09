@@ -21,14 +21,21 @@ import (
 
 // Path is Portal's bridge endpoint for the administrator roster. It is the only place the path is written.
 //
-// Request: POST Path with the bridge credential (Authorization: Bearer, from HSULAB_PORTAL_BRIDGE_TOKEN), body Body.
+// Request: POST Path with the bridge credential (Authorization: Bearer, from HSULAB_PORTAL_BRIDGE_TOKEN), body Body:
+//
+//	{"versions": [Envelope...], "rosterRevokedAt": {keyId: rosterVersion}, "chainRevoked": [{keyId, revokedAtChainSeq, revokedAtHeadHash}]}
+//
 // Portal answers 200 (or any 2xx) once it has verified and stored the chain. Other answers are retried by this sender.
 const Path = "/api/v1/connect-bridge/admin-roster"
 
-// Body is the request body of Path: every stored version, ascending from the genesis (version 1). Each element is the
-// canonical envelope JSON that Connect verified and stored (the same shape as GET /api/v1/admin-roster versions).
+// Body is the request body of Path. Versions is every stored version, ascending from the genesis (version 1), each the
+// canonical envelope JSON that Connect verified and stored. RosterRevokedAt maps a revoked device key ID to the roster
+// version current when it was revoked (0 = before any roster; an object, never null). ChainRevoked lists the same keys
+// with their chain positions, which the chain proofs of the versions need (an array, never null).
 type Body struct {
-	Versions []json.RawMessage `json:"versions"`
+	Versions        []json.RawMessage `json:"versions"`
+	RosterRevokedAt map[string]uint64 `json:"rosterRevokedAt"`
+	ChainRevoked    []ChainRevocation `json:"chainRevoked"`
 }
 
 // Timing. Resync repeats the full send even without a change. Pause is the wait after Portal refused the credential
@@ -108,7 +115,16 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 	if len(rows) == 0 {
 		return 0
 	}
-	body := Body{Versions: make([]json.RawMessage, 0, len(rows))}
+	rev, err := LoadRevocations(ctx, s.st.Queries())
+	if err != nil {
+		s.log.Warn("admin roster revocations read failed", "error", err.Error())
+		return s.retry(now, 0)
+	}
+	body := Body{
+		Versions:        make([]json.RawMessage, 0, len(rows)),
+		RosterRevokedAt: rev.RosterRevokedAt,
+		ChainRevoked:    rev.ChainList(),
+	}
 	for _, row := range rows {
 		body.Versions = append(body.Versions, json.RawMessage(row.Envelope))
 	}

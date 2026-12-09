@@ -57,10 +57,15 @@ func TestFlushSendsWholeChainAscending(t *testing.T) {
 		t.Fatalf("posts %v", portal.paths)
 	}
 	var body struct {
-		Versions []json.RawMessage `json:"versions"`
+		Versions        []json.RawMessage `json:"versions"`
+		RosterRevokedAt map[string]uint64 `json:"rosterRevokedAt"`
+		ChainRevoked    []json.RawMessage `json:"chainRevoked"`
 	}
 	if err := json.Unmarshal(portal.bodies[0], &body); err != nil {
 		t.Fatal(err)
+	}
+	if body.RosterRevokedAt == nil || body.ChainRevoked == nil {
+		t.Fatalf("rosterRevokedAt and chainRevoked must be present (object and array): %s", portal.bodies[0])
 	}
 	if len(body.Versions) != 2 || string(body.Versions[0]) != string(env1) || string(body.Versions[1]) != string(env2) {
 		t.Fatalf("body versions %s", portal.bodies[0])
