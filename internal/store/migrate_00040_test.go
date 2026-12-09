@@ -68,6 +68,17 @@ func TestMigration00040Backfill(t *testing.T) {
 	      revoked_at, revoked_at_chain_seq, revocation_unsigned_reason)
 	      VALUES ($1, $2, 'CLI', $3, 'k2', 2, $4, '\x00', $5, $6, 3, 'reset')`,
 		k2, userID, pub(3), rootID, link(2), at.Add(time.Minute))
+	// Two revocations without a chain head to copy: a legacy one with no position, and one whose position has no link
+	// before it. They are kept (no position, no head), not lost with their feed items.
+	k3, k4 := uuid.New(), uuid.New()
+	exec(`INSERT INTO user_device_keys (id, user_id, kind, public_key, label, chain_seq, signed_by_id, signature, link_envelope,
+	      revoked_at, revocation_unsigned_reason)
+	      VALUES ($1, $2, 'CLI', $3, 'k3', 3, $4, '\x00', $5, $6, 'legacy')`,
+		k3, userID, pub(4), rootID, link(3), at.Add(2*time.Minute))
+	exec(`INSERT INTO user_device_keys (id, user_id, kind, public_key, label, chain_seq, signed_by_id, signature, link_envelope,
+	      revoked_at, revoked_at_chain_seq, revocation_unsigned_reason)
+	      VALUES ($1, $2, 'CLI', $3, 'k4', 4, $4, '\x00', $5, $6, 9, 'directory')`,
+		k4, userID, pub(5), rootID, link(4), at.Add(3*time.Minute))
 
 	// A revoked grant, a disabled user and an active one.
 	grantID := uuid.New()
@@ -132,8 +143,8 @@ func TestMigration00040Backfill(t *testing.T) {
 		}
 		seqs[r.seq] = true
 	}
-	if len(got) != 7 {
-		t.Fatalf("got %d access changes, want 7: %+v", len(got), byKind)
+	if len(got) != 9 {
+		t.Fatalf("got %d access changes, want 9: %+v", len(got), byKind)
 	}
 
 	// Reductions keep their ID, feed seq and cleared state.
@@ -167,7 +178,7 @@ func TestMigration00040Backfill(t *testing.T) {
 		return h
 	}
 	dk := byKind["device_key"]
-	if len(dk) != 2 {
+	if len(dk) != 4 {
 		t.Fatalf("device key changes: %+v", dk)
 	}
 	if *dk[0].key != keyID(pub(2)) || *dk[0].chainSeq != 2 || *dk[0].head != head(1) || len(dk[0].envelope) == 0 || dk[0].reason != "" {
@@ -175,6 +186,13 @@ func TestMigration00040Backfill(t *testing.T) {
 	}
 	if *dk[1].key != keyID(pub(3)) || *dk[1].chainSeq != 3 || *dk[1].head != head(2) || dk[1].envelope != nil || dk[1].reason != "reset" {
 		t.Fatalf("unsigned device key change: %+v", dk[1])
+	}
+	// In feed order, which is the order the keys were revoked.
+	if *dk[2].key != keyID(pub(4)) || dk[2].chainSeq != nil || dk[2].head != nil || dk[2].reason != "legacy" {
+		t.Fatalf("legacy device key change: %+v", dk[2])
+	}
+	if *dk[3].key != keyID(pub(5)) || *dk[3].chainSeq != 9 || dk[3].head != nil || dk[3].reason != "directory" {
+		t.Fatalf("device key change without a link at its position: %+v", dk[3])
 	}
 	for _, r := range dk {
 		if r.seq <= maxBefore {

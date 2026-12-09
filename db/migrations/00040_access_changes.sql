@@ -39,18 +39,26 @@ CREATE UNIQUE INDEX access_changes_grant_expired_once ON access_changes (grant_i
 -- The backfill. Each source is what the old snapshot replayed (or, for session and terminal keys, what only the feed carried):
 --   - machine_reductions: every row, with its own ID, feed seq and cleared time;
 --   - revoked device keys (not carried over): the chain position and the head at it, read from the link at position
---     revoked_at_chain_seq - 1 of the same generation (the head is the base64url SHA-256 of that link's payload bytes);
+--     revoked_at_chain_seq - 1 of the same generation (the head is the base64url SHA-256 of that link's payload bytes).
+--     A key revoked without a chain position (a 'legacy' or 'directory' revocation, or no link at that position) is
+--     kept, with no position and no head: every revocation in force is copied, none is lost with its feed item;
 --   - revoked grants; disabled directory users;
 --   - session and terminal keys that are revoked and not yet expired: their revocation feed item, at its own feed seq.
--- Rows without a feed seq of their own take the next feed seqs, in the order the changes happened.
+-- Rows without a feed seq of their own take the next feed seqs, in the order the changes happened: the sources are
+-- counted in server-time order, and row k without a seq gets base + k, where base is one nextval(); the sequence is moved
+-- past the last one afterwards. (A nextval() in the target list beside an ORDER BY would run before the sort.)
 INSERT INTO access_changes (
     id, feed_seq, kind, machine_id, user_id, grant_id, key_id, target, reason,
     chain_seq, head_hash, envelope, actor_user_id, server_time, cleared_at
 )
-SELECT COALESCE(src.id, gen_random_uuid()), COALESCE(src.feed_seq, nextval(pg_get_serial_sequence('feed_items', 'seq'))),
+SELECT COALESCE(src.id, gen_random_uuid()),
+       COALESCE(src.feed_seq, base.seq + src.k),
        src.kind, src.machine_id, src.user_id, src.grant_id, src.key_id, src.target, src.reason,
        src.chain_seq, src.head_hash, src.envelope, src.actor_user_id, src.server_time, src.cleared_at
-FROM (
+FROM (SELECT all_src.*,
+             count(*) FILTER (WHERE all_src.feed_seq IS NULL)
+                 OVER (ORDER BY all_src.server_time ROWS UNBOUNDED PRECEDING) AS k
+      FROM (
     SELECT r.id, r.feed_seq, r.kind, r.machine_id, NULL::uuid AS user_id, NULL::uuid AS grant_id, NULL::text AS key_id,
            r.target, ''::text AS reason, NULL::integer AS chain_seq, NULL::text AS head_hash, NULL::bytea AS envelope,
            r.actor_user_id, r.server_time, r.cleared_at
@@ -64,7 +72,7 @@ FROM (
                'base64')), 'base64'), '+/', '-_'), '='),
            k.revocation_envelope, NULL, date_trunc('second', k.revoked_at), NULL
     FROM user_device_keys k
-    JOIN user_device_keys prev ON prev.user_id = k.user_id AND prev.chain_generation = k.chain_generation
+    LEFT JOIN user_device_keys prev ON prev.user_id = k.user_id AND prev.chain_generation = k.chain_generation
         AND prev.chain_seq = k.revoked_at_chain_seq - 1 AND prev.link_envelope IS NOT NULL
     WHERE k.revoked_at IS NOT NULL AND NOT k.carried_over
     UNION ALL
@@ -93,8 +101,12 @@ FROM (
           )
         ORDER BY f.payload ->> 'keyId', f.seq
     ) s
+) all_src
 ) src
-ORDER BY src.server_time;
+CROSS JOIN (SELECT nextval(pg_get_serial_sequence('feed_items', 'seq')) - 1 AS seq) base;
+SELECT setval(pg_get_serial_sequence('feed_items', 'seq'), max(feed_seq))
+FROM access_changes
+HAVING max(feed_seq) > pg_sequence_last_value(pg_get_serial_sequence('feed_items', 'seq')::regclass);
 
 DELETE FROM feed_items WHERE kind IN ('revocation', 'reduction');
 ALTER TABLE feed_items DROP CONSTRAINT feed_items_kind_check;

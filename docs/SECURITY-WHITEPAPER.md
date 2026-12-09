@@ -426,6 +426,7 @@ AuthorizedPrincipalsCommandUser nobody
 - **CLI 與常駐程式。** `hsulab` 由 GitHub Actions 建置；`checksums.txt` 以 Sigstore 無金鑰簽章，並附 GitHub 建置來源證明。`hsulab update`、安裝腳本（有 `cosign` 時）與 `hsulabd` 的更新程式，只接受本 repo 的 `release.yml` 在版本 tag 上的簽章（發行者 `https://token.actions.githubusercontent.com`），且壓縮檔必須符合校驗和（`internal/update/verify.go`）。
 - **自動更新。** `hsulabd` 在 10 分鐘內沒有 SSH 或轉送連線時安裝新版，最晚在第一次看到新版後 24 小時。每台機器可以選擇不自動更新。
 - **伺服器映像。** Portal、網站與 Connect 以 Sigstore 無金鑰簽署映像摘要與發行中繼資料。Flux 驗證中繼資料；叢集內的發行接收端在**任何變更之前**，對每個映像執行 `cosign verify`，要求是該 repo 的 `release.yml` 在這個 tag 上簽的。檢查失敗就什麼都不改。
+- **復原派送。** 手動重跑發行流程（發布失敗時）只能部署最新或前一個發行版，無法把 Connect 退回更舊的已簽章版本。能派送工作流程或推送版本 tag 的人就能部署，這些權限只給維護者。
 - **部署順序。** Flux 只拉取發行中繼資料。接收端依序執行備份 → 遷移 → 更新，從不執行發行物提供的程式或清單。映像以摘要部署。
 - **建置。** 第三方 Actions 以 commit SHA 釘選。映像以 `bun install --ignore-scripts` 安裝依賴。CI 會做依賴稽核。
 - **公開原始碼。** CLI 與協定模組（MIT）、Connect、Portal、網站與 UI 函式庫都是公開的，用戶端與伺服器的行為都可以審查。

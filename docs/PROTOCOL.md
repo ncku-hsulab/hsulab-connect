@@ -273,7 +273,9 @@ Operations and their paths match the design's §4.3 table; section 12 lists the 
   rejects unknown claims. `auth_time` (Unix seconds) is the session's last verification; `amr` (optional,
   a JSON array of at most 8 strings of at most 32 characters, RFC 8176 style Portal names such as
   `passkey`, `totp`, `oauth_2fa`, `oauth`, `email`, `recovery`, `device`, `automation_key`) is the factor
-  behind it. A token outside those bounds is rejected; a token without `amr` has no factor.
+  behind it. A token outside those bounds is rejected; a token without `amr` has no factor. Administrator
+  rights (the trusted administrator set) count only in a strong session: `amr` names `passkey`, `totp`, `oauth_2fa` or
+  `device` (Portal's strong factors). Any other session, and a token without `amr`, acts as a plain member.
 - **Per-request checks** (design §4.3 obligations): `exp`, audience, signature, `sid` not in
   `directory_revoked_sessions`, and `sub` ACTIVE in `directory_users`. A disabled user is cut off
   within about 1 s of the directory delta.

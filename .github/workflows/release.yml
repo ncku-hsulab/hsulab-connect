@@ -41,6 +41,10 @@ jobs:
           [[ "$RECOVERY_REF" == 'main' || ( "$RECOVERY_REF_TYPE" == 'tag' && "$RECOVERY_REF" == "$VERSION" ) ]] || { echo "Dispatch recovery from main or the selected release tag." >&2; exit 1; }
           result=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease --jq '[.tagName, .isDraft, .isPrerelease] | @tsv')
           [[ "$result" == "$VERSION"$'\tfalse\tfalse' ]] || { echo "Manual recovery requires a published production release." >&2; exit 1; }
+          # Recovery redeploys the latest release or the one before it, never an older signed release (review L4):
+          # an old image may carry a fixed vulnerability or predate the schema.
+          recent=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 2 --json tagName --jq '.[].tagName')
+          grep -qxF "$VERSION" <<<"$recent" || { echo "Manual recovery deploys only the latest two releases ($(echo $recent))." >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: refs/tags/${{ github.event.release.tag_name || inputs.version }}

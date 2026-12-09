@@ -2,11 +2,14 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/textproto"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -222,35 +225,67 @@ const (
 )
 
 // copyResponseHeads copies the target's response heads to w: the 1xx interim heads and the final one (101 or other),
-// with every Set-Cookie made host-only. The bytes after the final head are left in br.
+// with every Set-Cookie made host-only. Each head is parsed (net/textproto: folded continuation lines are joined, as
+// Traefik and browsers would join them) and written again, one line per header value, so a folded line cannot carry a
+// Domain attribute past the rewrite. The bytes after the final head are left in br.
 func copyResponseHeads(w io.Writer, br *bufio.Reader) error {
 	size := 0
+	readLine := func() ([]byte, error) {
+		line, err := br.ReadSlice('\n')
+		if err != nil {
+			return nil, err
+		}
+		if size += len(line); size > maxRouteHeadSize {
+			return nil, errors.New("relay: route response head too large")
+		}
+		return line, nil
+	}
 	for {
-		var head []byte
-		status := 0
-		for first := true; ; first = false {
-			line, err := br.ReadSlice('\n')
+		line, err := readLine()
+		if err != nil {
+			return err
+		}
+		statusLine := strings.TrimRight(string(line), "\r\n")
+		f := strings.Fields(statusLine)
+		if len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") || strings.ContainsAny(statusLine, "\r\n") {
+			return errors.New("relay: malformed route response")
+		}
+		status, _ := strconv.Atoi(f[1])
+		var raw []byte
+		for {
+			line, err := readLine()
 			if err != nil {
 				return err
 			}
-			if size += len(line); size > maxRouteHeadSize {
-				return errors.New("relay: route response head too large")
-			}
-			if first {
-				f := strings.Fields(string(line))
-				if len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") {
-					return errors.New("relay: malformed route response")
-				}
-				status, _ = strconv.Atoi(f[1])
-			} else if name, value, ok := strings.Cut(string(line), ":"); ok && strings.EqualFold(strings.TrimSpace(name), "Set-Cookie") {
-				line = []byte(name + ": " + hostOnlyCookie(strings.TrimSpace(value)) + "\r\n")
-			}
-			head = append(head, line...)
-			if len(line) <= 2 && strings.TrimSpace(string(line)) == "" {
+			raw = append(raw, line...)
+			if strings.TrimRight(string(line), "\r\n") == "" {
 				break
 			}
 		}
-		if _, err := w.Write(head); err != nil {
+		hdr, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(raw))).ReadMIMEHeader()
+		if err != nil {
+			return errors.New("relay: malformed route response head")
+		}
+		var head strings.Builder
+		head.WriteString(statusLine + "\r\n")
+		names := make([]string, 0, len(hdr))
+		for name := range hdr {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			for _, v := range hdr[name] {
+				if strings.ContainsAny(v, "\r\n") {
+					return errors.New("relay: malformed route response head")
+				}
+				if name == "Set-Cookie" {
+					v = hostOnlyCookie(v)
+				}
+				head.WriteString(name + ": " + v + "\r\n")
+			}
+		}
+		head.WriteString("\r\n")
+		if _, err := io.WriteString(w, head.String()); err != nil {
 			return err
 		}
 		if status < 100 || status >= 200 || status == http.StatusSwitchingProtocols {

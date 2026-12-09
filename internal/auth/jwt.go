@@ -239,6 +239,21 @@ func ParseJWK(x, y string) (*ecdsa.PublicKey, error) {
 	return key, nil
 }
 
+// strongFactors are the amr values of a strong Portal session (portal apps/api/src/lib/security.ts STRONG_FACTORS,
+// lower-cased by the Connect token code): a Passkey, an authenticator app, GitHub/Discord with two-factor on, or an
+// approval on another signed-in device. email, oauth, recovery and automation_key are not.
+var strongFactors = map[string]bool{"passkey": true, "totp": true, "oauth_2fa": true, "device": true}
+
+// StrongSession reports whether the token's amr names a strong factor. A token without amr is not strong.
+func (c Claims) StrongSession() bool {
+	for _, m := range c.AMR {
+		if strongFactors[m] {
+			return true
+		}
+	}
+	return false
+}
+
 // amrValid bounds the amr claim: at most MaxAMREntries non-empty entries of at most MaxAMREntryLen bytes.
 func amrValid(amr []string) bool {
 	if len(amr) > MaxAMREntries {

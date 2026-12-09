@@ -337,13 +337,15 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 		return principal{}, &problemError{status: http.StatusForbidden, code: "user_disabled", title: "User is disabled"}
 	}
 	// Administrator status is the trusted set (internal/adminset), never the token's admin claim: a token can still carry
-	// an old claim.
+	// an old claim. It counts only in a strong session (the token's amr: Passkey, authenticator app, GitHub/Discord with
+	// two-factor, or another device's approval), as in Portal; any other session acts as a plain member. A CLI token
+	// carries the factor of the browser sign-in that approved it.
 	admins, err := s.trustedAdmins(r.Context(), q)
 	if err != nil {
 		return principal{}, err
 	}
 	return principal{
-		UserID: sub, Username: du.Username, Admin: admins[sub], RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, AMR: claims.AMR,
+		UserID: sub, Username: du.Username, Admin: admins[sub] && claims.StrongSession(), RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, AMR: claims.AMR,
 		HasPasskey: du.HasPasskey, PasskeyKeyIDs: du.PasskeyKeyIds,
 	}, nil
 }

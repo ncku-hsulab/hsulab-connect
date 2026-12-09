@@ -94,3 +94,17 @@ func TestPortalTokenWithAMR(t *testing.T) {
 		}
 	}
 }
+
+// TestStrongSession matches Portal's STRONG_FACTORS (apps/api/src/lib/security.ts), lower-cased as in the token.
+func TestStrongSession(t *testing.T) {
+	for _, m := range []string{"passkey", "totp", "oauth_2fa", "device"} {
+		if !(auth.Claims{AMR: []string{m}}).StrongSession() {
+			t.Fatalf("%s is strong", m)
+		}
+	}
+	for _, amr := range [][]string{nil, {}, {"email"}, {"oauth"}, {"recovery"}, {"automation_key"}, {"PASSKEY"}} {
+		if (auth.Claims{AMR: amr}).StrongSession() {
+			t.Fatalf("%v is not strong", amr)
+		}
+	}
+}
