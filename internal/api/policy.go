@@ -639,9 +639,9 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 func (s *Server) checkResetSigners(ctx context.Context, q *db.Queries, kind string, ownerUserID uuid.UUID, signers []policy.SignerChain) error {
 	allowed := map[string]bool{}
 	if kind == kindLab {
-		pins, err := s.trust.TrustedPins(ctx, q)
+		pins, err := s.trustedPins(ctx, q)
 		if err != nil {
-			return s.trustErr(err)
+			return internalErr(err)
 		}
 		for _, sg := range pins {
 			allowed[sg.UserID] = true

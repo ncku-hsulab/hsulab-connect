@@ -74,10 +74,6 @@ SELECT * FROM user_device_keys
 WHERE revoked_at IS NOT NULL AND NOT carried_over
 ORDER BY user_id, chain_generation, chain_seq;
 
--- name: LockAdminRoster :exec
--- Serializes roster versions with device-key revocations (transaction-scoped advisory lock).
-SELECT pg_advisory_xact_lock(hashtext('admin_roster'));
-
 -- name: CarryDeviceKey :one
 -- Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 -- revocation: no feed item announces it, and the key stays trusted through its new row.

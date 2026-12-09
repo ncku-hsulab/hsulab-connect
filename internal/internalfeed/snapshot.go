@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -124,7 +124,7 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 	// Revoked device keys are current state, read from the rows that keep them (feed items are deleted by retention).
 	// A signed revocation carries its hsulab.key-revocation/1 envelope (protocol v0.9); a legacy or system revocation has
 	// none. Positions are the stored ones, and the relay replays each item on Welcome like a live feed item.
-	revokedKeys, err := adminroster.LoadRevokedKeys(ctx, q)
+	revokedKeys, err := devicechain.LoadRevokedKeys(ctx, q)
 	if err != nil {
 		h.snapshotError(w, err)
 		return
@@ -220,21 +220,6 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 			"kind": "access_view", "ownerUserId": v.OwnerUserID.String(), "version": v.Version,
 			"entries": json.RawMessage(v.Entries),
 		})
-	}
-
-	// The administrator roster chain (hsulab.admin-roster/1) is current state too: a relay that boots from this snapshot
-	// must hold it before it admits daemons.
-	chain, err := q.ListAdminRosterVersions(ctx)
-	if err != nil {
-		h.snapshotError(w, err)
-		return
-	}
-	if len(chain) > 0 {
-		envelopes := make([]json.RawMessage, 0, len(chain))
-		for _, row := range chain {
-			envelopes = append(envelopes, json.RawMessage(row.Envelope))
-		}
-		add(map[string]any{"kind": "admin_roster", "version": chain[len(chain)-1].Version, "envelopes": envelopes})
 	}
 
 	w.Header().Set("Content-Type", "application/json")

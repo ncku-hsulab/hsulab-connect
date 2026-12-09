@@ -135,15 +135,15 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 // validateAdminSigners checks that every signer of a join token is a current administrator whose
 // pinned chain root is that user's chain root and is not revoked (PROTOCOL.md 12.1, "Lab genesis").
 func (s *Server) validateAdminSigners(ctx context.Context, q *db.Queries, signers []policy.SignerChain) error {
-	trusted, err := s.trust.TrustedPins(ctx, q)
+	trusted, err := s.trustedPins(ctx, q)
 	if err != nil {
-		return s.trustErr(err)
+		return internalErr(err)
 	}
 	for _, sg := range signers {
 		if _, err := uuid.Parse(sg.UserID); err != nil {
 			return unprocessable("signer_invalid", "signer userId")
 		}
-		// The administrator rule is the trusted pin set (adminroster.Trust), the same one the roster uses.
+		// The administrator rule is the trusted pin set (internal/adminset).
 		pinned := slices.IndexFunc(trusted, func(t policy.SignerChain) bool { return t.UserID == sg.UserID })
 		if pinned < 0 {
 			return unprocessable("signer_not_admin", "every join token signer must be an active administrator with a Passkey root")

@@ -8,15 +8,15 @@ run = "golangci-lint fmt ./..."
 
 [tasks.lint]
 description = "Lint Go code"
-run = "golangci-lint run --build-tags hsulab_connect_test ./..."
+run = "golangci-lint run ./..."
 
 [tasks.vet]
 description = "Run go vet"
-run = "go vet -tags hsulab_connect_test ./..."
+run = "go vet ./..."
 
 [tasks.test]
-description = "Run the tests (hsulab_connect_test enables the test-only roster genesis override)"
-run = "go test -race -tags hsulab_connect_test ./..."
+description = "Run the tests"
+run = "go test -race ./..."
 
 [tasks.generate]
 description = "Regenerate API types and store code (protobuf code lives in hsulab-connect-protocol)"

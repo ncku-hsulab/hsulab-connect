@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 
 	"github.com/google/uuid"
@@ -567,17 +568,13 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	if len(raw) == 0 {
 		return nil, unprocessable("revocation_documents_required", "every revoked key needs a signed hsulab.key-revocation/1 document (GET revoke-preview lists them)")
 	}
-	roster, err := s.currentRosterState(ctx, q)
+	admins, err := s.trustedAdmins(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	history, err := s.rosterHistoryForRevocation(ctx, q)
+	pins, err := s.revocationPins(ctx, q, userID, rows)
 	if err != nil {
 		return nil, err
-	}
-	var pins []policy.SignerChain
-	if root, ok := chainRootKeyID(rows); ok {
-		pins = []policy.SignerChain{{UserID: userID.String(), RootKeyID: root}}
 	}
 	want := map[string]bool{}
 	for _, k := range plan {
@@ -589,7 +586,7 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", "document: "+err.Error())
 		}
-		doc, err := s.policyVerifier().VerifyKeyRevocation(env, roster, history, pins)
+		doc, err := s.policyVerifier().VerifyKeyRevocation(env, adminUserIDs(admins), pins)
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", err.Error())
 		}
@@ -622,36 +619,39 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	return out, nil
 }
 
-// currentRosterState returns the current administrator roster, or the zero state before the genesis.
-func (s *Server) currentRosterState(ctx context.Context, q *db.Queries) (policy.RosterState, error) {
-	cur, err := latestRoster(ctx, q)
+// revocationPins are the chains a revocation document may be signed by (VerifyKeyRevocation's userPins): the user's own
+// chain root (the self path) and the Passkey chains of the trusted administrators (the administrator path).
+func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) ([]policy.SignerChain, error) {
+	var pins []policy.SignerChain
+	if root, ok := chainRootKeyID(rows); ok {
+		pins = append(pins, policy.SignerChain{UserID: userID.String(), RootKeyID: root})
+	}
+	admins, err := s.trustedPins(ctx, q)
 	if err != nil {
-		return policy.RosterState{}, err
+		return nil, err
 	}
-	if cur == nil {
-		return policy.RosterState{}, nil
+	for _, p := range admins {
+		if p.UserID != userID.String() {
+			pins = append(pins, p)
+		}
 	}
-	return rosterStateOf(*cur)
+	return pins, nil
 }
 
 // revocationDocuments is what a client signs to revoke a key (with alsoRemoveApproved, the devices it approved too): one
 // hsulab.key-revocation/1 document per key of the plan, all at the plan's position. Each envelope carries the user's chain
 // as its one chain proof, which the position is checked against (protocol v0.9).
-func (s *Server) revocationDocuments(ctx context.Context, q *db.Queries, key db.UserDeviceKey, rows []db.UserDeviceKey, alsoRemove bool) (map[string]any, error) {
+func (s *Server) revocationDocuments(key db.UserDeviceKey, rows []db.UserDeviceKey, alsoRemove bool) (map[string]any, error) {
 	plan, seq, head, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: alsoRemove})
 	if err != nil {
 		return nil, internalErr(err)
-	}
-	roster, err := s.currentRosterState(ctx, q)
-	if err != nil {
-		return nil, err
 	}
 	issued := policy.NewTimestamp(s.now())
 	docs := make([]map[string]any, 0, len(plan))
 	for _, k := range plan {
 		docs = append(docs, map[string]any{"keyId": policy.KeyIDFor(k.PublicKey), "document": policy.KeyRevocation{
 			Type: policy.TypeKeyRevocation, UserID: key.UserID.String(), KeyID: policy.KeyIDFor(k.PublicKey),
-			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, RosterVersion: roster.Version, IssuedAt: issued,
+			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, IssuedAt: issued,
 		}})
 	}
 	links := make([]policy.Envelope, 0, len(rows))
@@ -663,7 +663,7 @@ func (s *Server) revocationDocuments(ctx context.Context, q *db.Queries, key db.
 		links = append(links, env)
 	}
 	return map[string]any{
-		"revokedAtChainSeq": seq, "revokedAtHeadHash": head, "rosterVersion": roster.Version,
+		"revokedAtChainSeq": seq, "revokedAtHeadHash": head,
 		"documents": docs, "chains": []policy.ChainProof{{Links: links}},
 	}, nil
 }
@@ -749,7 +749,7 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 			})
 		}
 	}
-	docs, err := s.revocationDocuments(ctx, q, key, rows, r.URL.Query().Get("alsoRemoveApproved") == "true")
+	docs, err := s.revocationDocuments(key, rows, r.URL.Query().Get("alsoRemoveApproved") == "true")
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -784,4 +784,26 @@ func hasControlRune(s string) bool {
 		}
 	}
 	return false
+}
+
+// revocationIssuedMaxAge bounds a revocation document's issuedAt: at most this old at acceptance (and at most
+// issuedAtFutureSkew ahead of Connect's clock).
+const revocationIssuedMaxAge = 2 * time.Minute
+
+// checkIssuedAtRecent requires a revocation document's issuedAt to be recent (see revocationIssuedMaxAge).
+func (s *Server) checkIssuedAtRecent(issued time.Time) error {
+	d := s.now().Sub(issued)
+	if d > revocationIssuedMaxAge || d < -issuedAtFutureSkew {
+		return unprocessable("issued_at_not_recent", "the document's issuedAt must be at most 2 minutes old and at most 30 seconds ahead of Connect's clock")
+	}
+	return nil
+}
+
+// adminUserIDs returns the trusted administrator set as the user IDs VerifyKeyRevocation takes.
+func adminUserIDs(admins accessview.AdminSet) map[string]bool {
+	out := make(map[string]bool, len(admins))
+	for id := range admins {
+		out[id.String()] = true
+	}
+	return out
 }

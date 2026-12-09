@@ -38,7 +38,6 @@ type Querier interface {
 	DecideAccessRequest(ctx context.Context, arg DecideAccessRequestParams) (MachineAccessRequest, error)
 	DeleteAccountRemovalDocumentsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteActionTokensExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
-	DeleteAdminRosterPending(ctx context.Context) error
 	DeleteAllDirectoryRoles(ctx context.Context) error
 	DeleteAllDirectoryUsers(ctx context.Context) error
 	DeleteAllMachineRoutes(ctx context.Context) error
@@ -92,7 +91,6 @@ type Querier interface {
 	GetAccountConfirmation(ctx context.Context, arg GetAccountConfirmationParams) (MachineAccountConfirmation, error)
 	GetAccountRemoval(ctx context.Context, arg GetAccountRemovalParams) (MachineAccountRemoval, error)
 	GetActiveSSHCA(ctx context.Context) (SshCaKey, error)
-	GetAdminRosterPending(ctx context.Context) (AdminRosterPending, error)
 	// The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
 	// The newest one wins; a machine has one enrollment.
 	GetApprovalBundleOfMachine(ctx context.Context, machineID uuid.NullUUID) ([]byte, error)
@@ -106,7 +104,6 @@ type Querier interface {
 	GetGrant(ctx context.Context, id uuid.UUID) (MachineGrant, error)
 	GetJoinToken(ctx context.Context, id uuid.UUID) (JoinToken, error)
 	GetJoinTokenByHash(ctx context.Context, tokenHash string) (JoinToken, error)
-	GetLatestAdminRosterVersion(ctx context.Context) (AdminRosterVersion, error)
 	// The caller's live (not revoked) session key with this key ID, expired or not.
 	GetLiveSessionKeyByKeyID(ctx context.Context, arg GetLiveSessionKeyByKeyIDParams) (SessionKey, error)
 	// The newest live session key a sign-in registered (its label names the requesting device).
@@ -134,8 +131,6 @@ type Querier interface {
 	// A removal is single use, by its payload hash and by its removalId: zero rows means it was already accepted.
 	InsertAccountRemovalDocument(ctx context.Context, arg InsertAccountRemovalDocumentParams) (int64, error)
 	InsertActionToken(ctx context.Context, arg InsertActionTokenParams) error
-	// Returns no row when the version (or its hash) is already stored: a concurrent submit of the same version loses.
-	InsertAdminRosterVersion(ctx context.Context, arg InsertAdminRosterVersionParams) (int64, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertAuthorityChange(ctx context.Context, arg InsertAuthorityChangeParams) (MachineAuthorityChange, error)
 	InsertBridgeOutbox(ctx context.Context, arg InsertBridgeOutboxParams) error
@@ -187,7 +182,8 @@ type Querier interface {
 	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineReduction, error)
 	// Snapshot: a tombstone keeps its daemon admitted only while its removal is still queued and inside its window.
 	ListActiveTombstones(ctx context.Context) ([]MachineTombstone, error)
-	ListAdminRosterVersions(ctx context.Context) ([]AdminRosterVersion, error)
+	// Trusted administrator candidates: ACTIVE, admin in Portal's directory, and not an automation account (internal/adminset).
+	ListAdminUsers(ctx context.Context) ([]DirectoryUser, error)
 	ListAllMachineRoutes(ctx context.Context) ([]DirectoryMachineRoute, error)
 	ListAllMachines(ctx context.Context) ([]Machine, error)
 	ListAllRouteAttachments(ctx context.Context) ([]ListAllRouteAttachmentsRow, error)
@@ -263,8 +259,6 @@ type Querier interface {
 	ListRevokedGrants(ctx context.Context) ([]ListRevokedGrantsRow, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
-	// Administrators who may be named by a roster: ACTIVE, admin in Portal's directory, and not an automation account.
-	ListRosterAdminUsers(ctx context.Context) ([]DirectoryUser, error)
 	ListRouteInfoMetrics(ctx context.Context) ([]ListRouteInfoMetricsRow, error)
 	ListRouteStateForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineRouteState, error)
 	// Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).
@@ -275,8 +269,6 @@ type Querier interface {
 	// Maps key IDs (hex SHA-256 of the public key) to the owning users of active chain entries.
 	ListUserIDsByKeyHashes(ctx context.Context, keyHashes []string) ([]uuid.UUID, error)
 	ListUserInfoMetrics(ctx context.Context, arg ListUserInfoMetricsParams) ([]ListUserInfoMetricsRow, error)
-	// Serializes roster versions with device-key revocations (transaction-scoped advisory lock).
-	LockAdminRoster(ctx context.Context) error
 	// Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the
 	// same chain position (PROTOCOL.md 12.1a, chain positions).
 	LockDeviceChain(ctx context.Context, userID string) error
@@ -363,14 +355,12 @@ type Querier interface {
 	// Coalescing: a newer event of the same type replaces pending ones for that machine.
 	SupersedePendingMachineEvents(ctx context.Context, arg SupersedePendingMachineEventsParams) (int64, error)
 	TouchSessionKey(ctx context.Context, arg TouchSessionKeyParams) error
-	UpdateAdminRosterPendingEnvelope(ctx context.Context, envelope []byte) error
 	// Written only when the inventory actually changed.
 	UpdateMachineInventory(ctx context.Context, arg UpdateMachineInventoryParams) (int64, error)
 	UpdateMachineName(ctx context.Context, arg UpdateMachineNameParams) (int64, error)
 	// Compare-and-set on the current version: zero rows means a 409 conflict.
 	UpdateMachinePolicy(ctx context.Context, arg UpdateMachinePolicyParams) (Machine, error)
 	UpsertAccessViewState(ctx context.Context, arg UpsertAccessViewStateParams) error
-	UpsertAdminRosterPending(ctx context.Context, arg UpsertAdminRosterPendingParams) error
 	UpsertDirectoryProof(ctx context.Context, arg UpsertDirectoryProofParams) error
 	UpsertDirectoryRole(ctx context.Context, arg UpsertDirectoryRoleParams) error
 	UpsertDirectoryState(ctx context.Context, arg UpsertDirectoryStateParams) error

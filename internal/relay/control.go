@@ -129,10 +129,6 @@ func (r *Relay) welcome(c *carrier) {
 // metrics mode.
 func (r *Relay) catchUp(c *carrier) {
 	id := c.machineID
-	// The administrator roster comes first, so a daemon can verify the revocations and versions that follow.
-	if versions, ok := r.dir.rosterChain(); ok {
-		_ = c.send(rosterEnvelope(versions))
-	}
 	if revs := r.dir.revocationsFor(id); len(revs) > 0 {
 		items := make([]*controlv1.Revocation, 0, len(revs))
 		for _, rv := range revs {

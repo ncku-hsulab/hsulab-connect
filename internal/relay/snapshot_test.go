@@ -234,7 +234,7 @@ func TestRevokedUnseenDeviceGetsRevokedNotUnknown(t *testing.T) {
 }
 
 // TestSnapshotRevocationReachesDaemonOnWelcome: a relay that boots from a snapshot holding a device-key revocation (the
-// feed no longer has the item) replays it to a fresh daemon on Welcome, with its roster version.
+// feed no longer has the item) replays it to a fresh daemon on Welcome.
 func TestSnapshotRevocationReachesDaemonOnWelcome(t *testing.T) {
 	feed := newFakeFeed(t)
 	pub := testKey(0x73).Public().(ed25519.PublicKey)

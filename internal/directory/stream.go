@@ -38,7 +38,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
@@ -185,9 +185,6 @@ type Client struct {
 	log     *slog.Logger
 	now     func() time.Time
 
-	// trust decides administrator grants: the verified roster (adminroster.Trust). Nil computes none.
-	trust *adminroster.Trust
-
 	keys   map[string]ed25519.PublicKey
 	keysAt time.Time
 	// jwks is the raw P2 key set the keys above were read from. It is stored with each verified
@@ -210,19 +207,9 @@ func NewClient(st *store.Store, baseURL, token string, log *slog.Logger, now fun
 	return &Client{st: st, baseURL: baseURL, token: token, http: &http.Client{Timeout: 45 * time.Second}, log: log, now: now}
 }
 
-// WithTrust sets the administrator trust gate. Administrator grants (lab "admin" AccessView entries) and the administrator
-// set that decides terminal-key reductions come from its verified roster, never from Portal's admin flag.
-func (c *Client) WithTrust(t *adminroster.Trust) *Client {
-	c.trust = t
-	return c
-}
-
-// admins returns the trusted administrator set: empty while no gate is set or the roster does not verify.
+// admins returns the trusted administrator set (internal/adminset): Portal's directory administrators with a Passkey chain.
 func (c *Client) admins(ctx context.Context, q *db.Queries) (accessview.AdminSet, error) {
-	if c.trust == nil {
-		return accessview.AdminSet{}, nil
-	}
-	return c.trust.TrustedAdmins(ctx, q)
+	return adminset.Trusted(ctx, q)
 }
 
 // PollOnce performs one long poll from the stored generation and applies the result.
@@ -478,7 +465,7 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		// A user who was an administrator and is still ACTIVE, but no longer is one, loses the lab SSH rights their
 		// browser terminals rely on. Their live terminal keys end with reason rights_reduced (PROTOCOL.md 12.8). A user
-		// who left ACTIVE is handled with the disabled path below. "Administrator" is the verified roster's set.
+		// who left ACTIVE is handled with the disabled path below. "Administrator" is the trusted set (internal/adminset).
 		activeAdmin := trusted
 		for _, id := range formerAdmins {
 			if !keep[id.String()] || activeAdmin[id] {

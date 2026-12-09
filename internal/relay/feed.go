@@ -39,8 +39,6 @@ const (
 	// key pin of a machine (T-B3, PROTOCOL.md 12.1a).
 	kindAccountConfirm = "account_confirm"
 	kindPortalKeyPin   = "portal_key_pin"
-	// kindAdminRoster carries the full administrator roster chain (hsulab.admin-roster/1, one item per version).
-	kindAdminRoster = "admin_roster"
 )
 
 // feedHead is the part of every feed item the dispatcher reads before decoding the kind.
@@ -145,8 +143,6 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 		return r.applyPolicy(head, raw)
 	case kindRevocation:
 		return r.applyRevocation(head, raw)
-	case kindAdminRoster:
-		return r.applyAdminRoster(raw)
 	case kindCommand:
 		return r.applyCommand(head, raw)
 	case kindRouteAttach:
@@ -392,34 +388,6 @@ func revocationMsg(rec revocationRec) *controlv1.Revocation {
 		RevokedAtHeadHash: rec.revokedAtHeadHash,
 		KeyRevocation:     rec.keyRevocation,
 	}
-}
-
-// applyAdminRoster keeps the roster chain of an admin_roster item and sends it to every online daemon at once. The item
-// carries {version, envelopes}: each envelope is one version's canonical JSON, ascending from the genesis.
-func (r *Relay) applyAdminRoster(raw []byte) []func() {
-	var p struct {
-		Version   uint64            `json:"version"`
-		Envelopes []json.RawMessage `json:"envelopes"`
-	}
-	if json.Unmarshal(raw, &p) != nil || len(p.Envelopes) == 0 {
-		return nil
-	}
-	versions := make([][]byte, 0, len(p.Envelopes))
-	for _, e := range p.Envelopes {
-		versions = append(versions, []byte(e))
-	}
-	r.dir.setRoster(p.Version, versions)
-	msg := rosterEnvelope(versions)
-	return []func(){func() {
-		for _, id := range r.hub.onlineMachines() {
-			_ = r.hub.sendToMachine(id, msg)
-		}
-	}}
-}
-
-// rosterEnvelope is the control message that carries the roster chain to a daemon (AdminRoster).
-func rosterEnvelope(versions [][]byte) *controlv1.Envelope {
-	return &controlv1.Envelope{Body: &controlv1.Envelope_AdminRoster{AdminRoster: &controlv1.AdminRoster{Versions: versions}}}
 }
 
 func (r *Relay) applyCommand(head feedHead, raw []byte) []func() {

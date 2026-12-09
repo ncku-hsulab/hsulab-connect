@@ -882,9 +882,9 @@ func (s *Server) notifyMachineBecameLab(ctx context.Context, q *db.Queries, mach
 	if !s.cfg.AuthorityNotify {
 		return nil
 	}
-	pins, err := s.trust.TrustedPins(ctx, q)
+	pins, err := s.trustedPins(ctx, q)
 	if err != nil {
-		return s.trustErr(err)
+		return internalErr(err)
 	}
 	for _, sg := range pins {
 		if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{

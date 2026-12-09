@@ -15,8 +15,8 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
 )
 
 // phoneRevocation sets up the owner's root with one approved phone, and returns the phone's preview and its template.
@@ -157,81 +157,26 @@ func TestRevokeRefusals(t *testing.T) {
 	}
 }
 
-// TestAdminKeyRevocationNotifiesRosterAdmins: a revoked key of an administrator (now or before) that the current roster
-// does not list yet notifies each roster administrator once. The roster is seeded here with both administrators in it.
-func TestAdminKeyRevocationNotifiesRosterAdmins(t *testing.T) {
+// TestOrdinaryKeyRevocationNotifiesNoAdministrator: a device key of a user who is not a trusted administrator notifies no
+// administrator. (A key of a trusted administrator notifies each trusted administrator once; see internal/adminnotify.)
+func TestOrdinaryKeyRevocationNotifiesNoAdministrator(t *testing.T) {
 	f, owner, phoneID, preview, template := phoneRevocation(t)
-	admin := f.users["admin"]
-	ctx := t.Context()
-
-	// A roster version naming the owner and the admin. Its signature is not checked here: the notification reads the
-	// roster's administrators and revokedSigners, which decode from the stored payload.
-	roster := map[string]any{
-		"type": "hsulab.admin-roster/1", "version": 1, "issuedAt": time.Now().UTC().Format(time.RFC3339),
-		"admins": []policy.SignerChain{
-			{UserID: owner.id.String(), RootKeyID: policy.KeyIDFor(owner.pub)},
-			{UserID: admin.id.String(), RootKeyID: policy.KeyIDFor(admin.pub)},
-		},
-		"revokedSigners": []any{},
-	}
-	raw, err := json.Marshal(roster)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope, err := json.Marshal(map[string]any{"payload": policy.EncodeBase64URL(raw), "signatures": []any{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.st.Pool().Exec(ctx,
-		"INSERT INTO admin_roster_versions (version, hash, envelope, issued_at, signer_user_id) VALUES (1, 'seeded', $1, now(), $2)",
-		envelope, owner.id); err != nil {
-		t.Fatal(err)
-	}
-
-	chains := chainsOf(t, preview)
 	d := template
 	d.IssuedAt = policy.NewTimestamp(time.Now())
-	r := f.call("POST", "/api/v1/device-keys/"+phoneID+"/revoke", "owner", map[string]any{
-		"documents": []json.RawMessage{signedEnvelope(t, owner, d, chains)},
-	})
-	if r.status != http.StatusOK {
+	if r := f.call("POST", "/api/v1/device-keys/"+phoneID+"/revoke", "owner", map[string]any{
+		"documents": []json.RawMessage{signedEnvelope(t, owner, d, chainsOf(t, preview))},
+	}); r.status != http.StatusOK {
 		t.Fatalf("revoke: %d %s", r.status, r.body)
 	}
-
-	rows, err := f.st.Pool().Query(ctx, "SELECT id, payload::text FROM bridge_outbox WHERE payload::text LIKE '%connect.admin_key_revoked%' ORDER BY id")
-	if err != nil {
+	var n int
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM bridge_outbox WHERE id LIKE 'connect.admin_key_revoked:%'").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	recipients := map[string]bool{}
-	var events int
-	for rows.Next() {
-		var id, payload string
-		if err := rows.Scan(&id, &payload); err != nil {
-			t.Fatal(err)
-		}
-		var ev struct {
-			Recipient string         `json:"recipient"`
-			Data      map[string]any `json:"data"`
-		}
-		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-			t.Fatal(err)
-		}
-		events++
-		recipients[ev.Recipient] = true
-		if ev.Data["keyId"] == "" || ev.Data["userId"] != owner.id.String() {
-			t.Fatalf("event data %v does not name the revoked key", ev.Data)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if events != 2 || !recipients[owner.id.String()] || !recipients[admin.id.String()] {
-		t.Fatalf("admin-key notifications: %d events to %v, want one each to the owner and the admin", events, recipients)
+	if n != 0 {
+		t.Fatalf("admin-key notifications for an ordinary user's key: %d, want 0", n)
 	}
 }
 
-// bridgeRecorder is a Portal bridge that answers 200 and keeps what it was sent.
 type bridgeRecorder struct {
 	paths  []string
 	bodies [][]byte
@@ -256,18 +201,18 @@ func TestRevocationPushCarriesSignedDocument(t *testing.T) {
 		t.Fatalf("revoke: %d %s", r.status, r.body)
 	}
 	bridge := &bridgeRecorder{}
-	if wait := adminroster.NewSender(f.st, bridge, slog.Default(), nil).Flush(t.Context()); wait != 0 {
+	if wait := portalsync.NewSender(f.st, bridge, slog.Default(), nil).Flush(t.Context()); wait != 0 {
 		t.Fatalf("flush waited %v", wait)
 	}
-	idx := slices.Index(bridge.paths, adminroster.RevocationPath)
+	idx := slices.Index(bridge.paths, portalsync.RevocationPath)
 	if idx < 0 {
 		t.Fatalf("no revocation post: %v", bridge.paths)
 	}
-	var body adminroster.RevocationBody
+	var body portalsync.RevocationBody
 	if err := json.Unmarshal(bridge.bodies[idx], &body); err != nil {
 		t.Fatal(err)
 	}
-	var item *adminroster.RevocationItem
+	var item *portalsync.RevocationItem
 	for i := range body.Revocations {
 		if body.Revocations[i].UserID == owner.id.String() {
 			item = &body.Revocations[i]

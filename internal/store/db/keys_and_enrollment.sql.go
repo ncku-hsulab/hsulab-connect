@@ -922,16 +922,6 @@ func (q *Queries) ListUserIDsByKeyHashes(ctx context.Context, keyHashes []string
 	return items, nil
 }
 
-const lockAdminRoster = `-- name: LockAdminRoster :exec
-SELECT pg_advisory_xact_lock(hashtext('admin_roster'))
-`
-
-// Serializes roster versions with device-key revocations (transaction-scoped advisory lock).
-func (q *Queries) LockAdminRoster(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockAdminRoster)
-	return err
-}
-
 const lockDeviceChain = `-- name: LockDeviceChain :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `

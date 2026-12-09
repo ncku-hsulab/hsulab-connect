@@ -1,0 +1,67 @@
+// Package adminset is the administrator set Connect trusts. Portal's signed directory snapshot marks an administrator
+// (directory_users.admin, stored as admin AND ACTIVE). Automation accounts are never administrators. An administrator
+// counts only when the active chain root of the user is a Passkey that Portal lists: only then may the user sign an
+// administrator-path revocation (protocol v0.14.0, VerifyKeyRevocation) or hold an AccessView admin entry.
+package adminset
+
+import (
+	"context"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+)
+
+// Trusted returns the trusted administrators, keyed by user ID.
+func Trusted(ctx context.Context, q *db.Queries) (map[uuid.UUID]bool, error) {
+	pins, err := Pins(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]bool, len(pins))
+	for _, p := range pins {
+		id, err := uuid.Parse(p.UserID)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, nil
+}
+
+// Pins returns the signer chains of the trusted administrators: each one's active chain root, a Passkey listed in Portal's
+// directory. These are the userPins of the administrator path of VerifyKeyRevocation.
+func Pins(ctx context.Context, q *db.Queries) ([]policy.SignerChain, error) {
+	users, err := q.ListAdminUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pins := make([]policy.SignerChain, 0, len(users))
+	for _, u := range users {
+		rows, err := q.ListDeviceKeysForUser(ctx, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		root, kind, ok := activeChainRoot(rows)
+		if !ok || kind != "PASSKEY" || !slices.Contains(u.PasskeyKeyIds, root) {
+			continue
+		}
+		pins = append(pins, policy.SignerChain{UserID: u.ID.String(), RootKeyID: root})
+	}
+	return pins, nil
+}
+
+// activeChainRoot returns the chain root of a user's rows (its key ID and kind) when it is not revoked.
+func activeChainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
+	for _, k := range rows {
+		if k.ChainSeq == 0 {
+			if k.RevokedAt.Valid {
+				return "", "", false
+			}
+			return policy.KeyIDFor(k.PublicKey), k.Kind, true
+		}
+	}
+	return "", "", false
+}

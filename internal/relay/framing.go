@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// maxFrameBytes bounds one length-prefixed protobuf frame (PROTOCOL.md section 8.3). Policy, revocation and roster frames
+// maxFrameBytes bounds one length-prefixed protobuf frame (PROTOCOL.md section 8.3). Policy and revocation frames
 // carry signed envelopes with up to 8 chain proofs of 1024 links, so the bound matches the API body limit (16 MiB).
 const maxFrameBytes = 16 << 20
 

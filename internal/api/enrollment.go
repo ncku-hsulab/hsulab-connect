@@ -742,13 +742,12 @@ func (s *Server) genesisSigners(ctx context.Context, q *db.Queries, enr db.Machi
 	}
 }
 
-// adminSignerChains lists the administrator chains that may sign for a lab machine: the trusted pins of
-// adminroster.Trust (the same rule as roster pins, and refused while the stored roster does not verify). Each carries
-// the display name of its user.
+// adminSignerChains lists the administrator chains that may sign for a lab machine: the trusted pins of internal/adminset.
+// Each carries the display name of its user.
 func (s *Server) adminSignerChains(ctx context.Context, q *db.Queries) ([]policy.SignerChain, []signerInfo, error) {
-	pins, err := s.trust.TrustedPins(ctx, q)
+	pins, err := s.trustedPins(ctx, q)
 	if err != nil {
-		return nil, nil, s.trustErr(err)
+		return nil, nil, internalErr(err)
 	}
 	return pins, s.signerList(ctx, q, pins), nil
 }

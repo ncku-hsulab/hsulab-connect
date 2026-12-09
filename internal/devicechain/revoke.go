@@ -35,7 +35,7 @@ type RevokeOptions struct {
 	// UnsignedReason is the reason a system revocation has no document (directory, reset). A revocation of a key with no
 	// document and no reason is refused.
 	UnsignedReason string `json:"-"`
-	// Admins is the trusted administrator set (adminroster.Trust.TrustedAdmins) that the AccessView recomputes use. The
+	// Admins is the trusted administrator set (internal/adminset) that the AccessView recomputes use. The
 	// caller sets it; a nil set computes no administrator entries.
 	Admins accessview.AdminSet `json:"-"`
 }
@@ -106,11 +106,6 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	envelope, signed := opts.Documents[keyID]
 	if !signed && opts.UnsignedReason == "" {
 		return nil, 0, fmt.Errorf("revocation of %s has neither a signed document nor a reason", keyID)
-	}
-	// A roster version and a revocation are serialized, so the roster position recorded here is the version the
-	// verifier sees at this revocation (PROTOCOL.md 3.5.6, positional revocation).
-	if err := q.LockAdminRoster(ctx); err != nil {
-		return nil, 0, err
 	}
 	params := db.RevokeDeviceKeyParams{
 		ID: key.ID, UserID: key.UserID, RevokedAtChainSeq: pgtype.Int4{Int32: int32(seq), Valid: true}, //nolint:gosec // chain lengths are small

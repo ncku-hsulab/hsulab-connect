@@ -152,7 +152,7 @@ func (f *fixture) seedDirectory() {
 	if _, err := f.st.Pool().Exec(ctx, "UPDATE directory_users SET admin = true WHERE username = 'admin'"); err != nil {
 		f.t.Fatal(err)
 	}
-	// Lab signers must have a Passkey root that Portal lists (adminroster.Pins, M3/H3). The admin's seeded root is marked
+	// Lab signers must have a Passkey root that Portal lists (adminset.Pins, M3/H3). The admin's seeded root is marked
 	// as a Passkey row, and the directory mirror lists it as the user's passkey.
 	admin := f.users["admin"]
 	if _, err := f.st.Pool().Exec(ctx, "UPDATE user_device_keys SET kind = 'PASSKEY' WHERE id = $1", admin.dkID); err != nil {

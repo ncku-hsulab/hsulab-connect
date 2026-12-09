@@ -14,7 +14,7 @@ func portalKeysFrame(n int) *controlv1.Envelope {
 	return &controlv1.Envelope{Body: &controlv1.Envelope_PortalKeys{PortalKeys: &controlv1.PortalKeys{Jwks: make([]byte, n)}}}
 }
 
-// TestFrameLimitIsSixteenMiB: a policy, revocation or roster frame may carry up to maxFrameBytes (16 MiB). A frame above
+// TestFrameLimitIsSixteenMiB: a policy or revocation frame may carry up to maxFrameBytes (16 MiB). A frame above
 // the bound is refused on write and, before its body is read, on read.
 func TestFrameLimitIsSixteenMiB(t *testing.T) {
 	if maxFrameBytes != 16<<20 {

@@ -135,7 +135,6 @@ produces the same bytes for documents restricted to integers and strings, which 
 | `hsulab.join-token/1` | issuer's CLI device key (Ed25519) | `AcceptJoinToken` | §4.3 |
 | `hsulab.grant-notice/1` | machine key (Ed25519) | `AcceptGrantNotice` | §4.4 |
 | `hsulab.host-keys/1` | machine key (Ed25519) | `AcceptHostKeys` | §4.5 |
-| `hsulab.admin-roster/1` | one administrator of the previous version (Passkey or delegated session key) | `Verifier.AcceptGenesisRoster`, `AcceptRoster` | §3.5.6 |
 
 #### 3.5.1 Machine policy (`hsulab.machine-policy/1`)
 
@@ -178,62 +177,30 @@ forge one.
 `{type, machineId, issuedAt, hostKeys: [{algorithm, publicKey (OpenSSH text)}]}`. Clients pin the
 keys in `known_hosts`, so there is no trust-on-first-use.
 
-#### 3.5.6 Administrator roster (`hsulab.admin-roster/1`)
+#### 3.5.6 Administrator roster: removed (protocol v0.14.0, owner approved 2026-12-09)
 
-`{type, version, prevHash, admins: [{userId, chainRootKeyId}], issuedAt}`. `admins` is sorted by `userId`, unique, and holds
-1 to 64 entries. Version 1 is the genesis and has no `prevHash`. Every later version names the hash of the previous payload
-(`RosterHash`: base64url SHA-256 of the signed payload bytes). The protocol module implements it as `AdminRoster` in
-`pkg/policy/roster.go` (v0.7.0).
+The signed administrator roster (`hsulab.admin-roster/1`, protocol v0.7.0 to v0.13.1) is removed. Administrators are a role
+that Portal keeps again, as in Tailscale and Teleport. Connect trusts the administrator set of Portal's signed directory
+snapshot: `directory_users.admin` stored as admin and ACTIVE, never an automation account (`internal/adminset`). Only an
+administrator whose active chain root is a Passkey that Portal lists counts as trusted, for the administrator revocation path
+and for AccessView admin entries. Changing the administrator set is protected in Portal (fresh Passkey, notice to all
+administrators, audit), not by signatures that machines verify.
 
-Signer rule (protocol v0.8.0). Each envelope is signed by one administrator of the previous version; the genesis is signed by
-one of the administrators it names. Signers are Passkeys only: a browser session key is refused, and so is a plain device key
-(`roster_signer_not_passkey`). Connect also requires every signature to come from the submitting administrator's own keys
-(`roster_signer_not_caller`), so a version is one administrator's act.
+What Connect changed (removed in the commit "Remove the signed administrator roster (protocol v0.14.0)"):
 
-Roots (Connect, M3 and H3). Every named administrator's active chain root must be a Passkey (`admin_root_not_passkey`), and
-that Passkey must be one that Portal's directory lists for the user (`admin_root_not_in_portal`). Both are 409s naming the users.
+- The tables `admin_roster_versions` and `admin_roster_pending`, their guards, the roster feed kind and the co-sign notices are
+  dropped (migration 00038). The routes `/api/v1/admin-roster*` and the bridge request `admin-roster` are removed. The relay no
+  longer sends the control message `AdminRoster`.
+- `hsulab.key-revocation/1` no longer names `rosterVersion`. `VerifyKeyRevocation` and `ResolveRevocations` take the administrator
+  user IDs and the userPins (the revoked user's own chain root, and the Passkey chains of the trusted administrators).
+- A revocation stored with a `rosterVersion` no longer verifies (strict decoding refuses the field). Migration 00038 keeps its
+  position, drops the envelope and marks the row `revocation_unsigned_reason = 'superseded'`. Connect delivers only signed
+  documents, so such a key is not delivered to daemons until a v0.14.0 document is attached. This is an open decision (see
+  12.13).
+- Portal's bridge sender for revocations and chain roots is unchanged in behaviour. It is `internal/portalsync` now, woken on the
+  topic `portal_sync` by the same triggers.
 
-Revocation is positional by roster version (protocol v0.8.0). A device key revoked at roster version `n` may sign only the
-versions up to `n`; a version after that is refused for it. A signer that is revoked in the chain but has no roster position is
-treated as revoked at 0 (fail closed). Connect derives both maps only from its stored revocations, never from the document:
-`rosterRevokedAt` (key ID to roster version current at revocation; 0 before any roster) and `chainRevoked` (key ID to
-`revokedAtChainSeq` and `revokedAtHeadHash`). Revocation writes its roster position in the same transaction, serialised with
-roster versions by an advisory lock (`revoked_at_roster_version`, migration 00030). Carried-over rows are not revocations.
-
-Content rules that Connect checks before it stores a version (409 codes, see `POST /admin-roster`):
-
-- The genesis names exactly the current directory administrators (ACTIVE, `admin`, not an automation account):
-  `roster_genesis_mismatch`.
-- A later version names only ACTIVE, non-automation users; at least one remains; the set differs from the current one:
-  `roster_admin_invalid`, `roster_unchanged`.
-- Every named user has an active chain whose root is that user's `chainRootKeyId` (`admin_has_no_chain`,
-  `roster_root_mismatch`).
-- Chain position: `version == current+1`, `prevHash` is the current hash, and `issuedAt` is not before the current version
-  (`roster_version_conflict` for a repeat, a gap or a wrong `prevHash`).
-
-Use. hsulabd pins the hash of version 1 in its release; a machine trusts a roster only when its chain replays from that hash.
-That pin is the trust anchor. Connect's own genesis check trusts the first genesis it receives and enforces only the content
-rules above. Portal derives its administrator role from the latest verified version. Connect and Portal never sign roster
-versions.
-
-Storage and reads. Connect stores accepted versions append-only in `admin_roster_versions` (triggers refuse UPDATE, DELETE and TRUNCATE;
-migration 00037 adds TRUNCATE) and serves them with `GET /api/v1/admin-roster`. Every signed-in user gets `current` as
-`{version, hash, admins: [userId]}` with `versions: []`, `revokedSigners: []`, `pendingRevokedSigners: []`,
-`unsignedRevocations: []` and `pending: null`. Only verified roster administrators (before the genesis: active directory
-administrators) get the full body: `versions: [Envelope]`, `current.admins` with root key IDs, `revokedSigners`,
-`pendingRevokedSigners`, `unsignedRevocations` with chain proofs, and `pending`. Every accepted
-version writes an `admin_roster.accepted` audit event (version, hash, signer, added and removed userIds).
-
-Delivery to Portal. Connect sends the whole chain after each stored version and every ten minutes (`internal/adminroster`).
-`POST /api/v1/connect-bridge/admin-roster` with the bridge bearer and body:
-
-```
-{ "versions": [Envelope, ...],            ascending from the genesis
-  "rosterRevokedAt": {keyId: version},    object; 0 = before any roster
-  "chainRevoked": [{keyId, revokedAtChainSeq, revokedAtHeadHash}] }
-```
-
-Portal's acceptance is idempotent. Its answer codes are described in `internal/adminroster/sender.go`.
+Migration 00038 drops the roster rows. They remain only in database backups taken before it.
 
 Bridge answers for revocations (`POST /api/v1/connect-bridge/revocations`) and chain roots (`POST /api/v1/connect-bridge/chain-roots`).
 Portal answers 2xx with `{"stored": n, "refused": [{userId?, keyId?, rootKeyId?, code}]}`. A 2xx is delivered, even when
@@ -241,15 +208,6 @@ entries are refused. Each refused entry is logged at WARN once per (path, entry,
 `hsulab_connect_portal_refused_total{path,code}` on the metrics port, on every answer that refuses it. Refused entries are
 not retried on their own: the full set is sent again at the next change or resync. A 409 is not a per-entry answer; it is
 retried like any other failure.
-
-Delivery to hsulabd (second source). Connect appends a feed item `admin_roster` per stored version, carrying `{version,
-envelopes}` where `envelopes` is the full chain, ascending, as canonical envelope JSON. The relay keeps the newest chain
-(an older item never replaces it), sends it to every online daemon when the item arrives, and sends it again on every
-Welcome, before the revocations. The control message is protocol v0.8.1: `Envelope.admin_roster = 37` with
-`AdminRoster { repeated bytes versions = 1 }`, each element one envelope's JSON bytes, ascending from the genesis.
-Device-key revocations carry `Revocation.roster_version = 7` (from the feed field `rosterVersion`; zero for other kinds).
-Connect's snapshot carries the current chain, so a relay that boots from it holds the roster before it admits daemons.
-Portal learns each device-key revocation at once: a revocation wakes the Portal sender (migration 00032).
 
 ## 4. Chain rules
 
@@ -1108,7 +1066,7 @@ fails with `422 chain_too_long` instead of omitting the proof. Protocol v0.12.0 
 
 Size limits (Connect, from v0.12.0): an envelope carries at most 8 chain proofs of 1024 links, about 8 MiB of links at
 roughly 1 KiB per link. API request bodies are capped at 16 MiB (`maxBodyBytes`), and relay control frames
-(policy, revocations, admin roster) at 16 MiB (`maxFrameBytes`). The daemon's frame reader must accept the same bound
+(policy and revocations) at 16 MiB (`maxFrameBytes`). The daemon's frame reader must accept the same bound
 (a cross-repo change in hsulab-cli and the protocol client, not yet made).
 - **Account removal** `POST /machines/{id}/account-removals` (owner or administrator): the body is a signed
   `hsulab.account-removal/1` envelope, verified against the machine's current signers. Single use by the SHA-256 of its
@@ -2759,7 +2717,7 @@ the tunnel of that same requester:
   returns the certificate's principal only when the verified requester of that tunnel is the certificate's user.
 - A direct LAN login with a Portal certificate, one that does not come through a tunnel, is refused.
 - hsulabd closes a live tunnel when its grant, its user or the user's administrator status is revoked. The revocation comes
-  from the same records that Connect already delivers (8.5, revocations), so a roster change or a grant revocation ends
+  from the same records that Connect already delivers (8.5, revocations), so an administrator change or a grant revocation ends
   the session without waiting for the certificate to expire.
 
 Status. The rules belong to hsulabd (`hsulab-cli`) and sshd configuration; this repository has no `%C` hook. What Connect
@@ -2773,3 +2731,15 @@ A document that carries a browser session-key signature is accepted only when it
 at most 30 seconds ahead of Connect's clock (`sessionSignedMaxAge`, enforced in `checkSessionSignatures`). The high-risk
 window of 12.3.3 is measured from `issuedAt`, so a backdated `issuedAt` would otherwise stretch it. Delegations and terminal
 keys keep their five-minute window.
+
+### 12.13 Signed administrator roster removed (protocol v0.14.0, owner approved 2026-12-09)
+
+Decision: the signed administrator roster is removed (see 3.5.6). Administrators are Portal's directory role, protected in
+Portal, and a machine learns them from Portal's signed directory snapshot. Access on a machine still increases only with the
+owner's or user's signature; reductions may come from the server.
+
+Open, needs an owner decision before the next release. A device-key revocation signed with a `rosterVersion` (every one written
+before this change) is no longer verifiable. Migration 00038 keeps those rows revoked in Connect's own state, but Connect does
+not deliver them to daemons and the daemon does not apply an unsigned device-key position. Options: attach a v0.14.0 document
+to each such key (the revoked user's other device, or an administrator's Passkey, signs at the stored position), or add a
+server reduction kind for device keys. Until one is chosen, daemons that never received the revocation do not enforce it.

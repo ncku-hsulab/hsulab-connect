@@ -42,7 +42,7 @@ type Service struct {
 	Enabled bool `json:"enabled"`
 }
 
-// AdminSet is the set of administrators the verified roster trusts (adminroster.Trust.TrustedAdmins). The directory's
+// AdminSet is the set of trusted administrators (internal/adminset). The directory's
 // admin flag is Portal's record and grants nothing here: a lab admin entry is computed only for a trusted administrator.
 type AdminSet = map[uuid.UUID]bool
 

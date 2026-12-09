@@ -15,11 +15,6 @@ import (
 type directory struct {
 	mu sync.RWMutex
 
-	// roster is the latest administrator roster chain from the feed (hsulab.admin-roster/1), ascending from the genesis.
-	// rosterVersion is its version; an older chain never replaces a newer one.
-	roster        [][]byte
-	rosterVersion uint64
-
 	machines     map[string]*machineRec
 	machineByKey map[string]string
 	devices      map[string]deviceRec
@@ -118,27 +113,6 @@ type revocationRec struct {
 	// keyRevocation is the canonical signed hsulab.key-revocation/1 envelope of a device_key revocation (protocol v0.9).
 	// Nil for an unsigned revocation.
 	keyRevocation []byte
-}
-
-// setRoster stores a roster chain from the feed unless it is older than the one held.
-func (d *directory) setRoster(version uint64, versions [][]byte) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if version < d.rosterVersion {
-		return
-	}
-	d.rosterVersion = version
-	d.roster = versions
-}
-
-// rosterChain returns the held roster chain, or false before any roster is known.
-func (d *directory) rosterChain() ([][]byte, bool) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if len(d.roster) == 0 {
-		return nil, false
-	}
-	return d.roster, true
 }
 
 func newDirectory() *directory {

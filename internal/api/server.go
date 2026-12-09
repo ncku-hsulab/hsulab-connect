@@ -25,7 +25,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
@@ -36,7 +35,7 @@ import (
 // APIPrefix is the path prefix of every operation.
 const APIPrefix = "/api/v1"
 
-// maxBodyBytes caps request bodies. The largest signed document is a roster or revocation envelope with up to
+// maxBodyBytes caps request bodies. The largest signed document is a revocation envelope with up to
 // policy.MaxChainProofs (8) chain proofs of policy.MaxChainLinks (1024) links each. A link is at most about 1 KiB of JSON
 // (base64url payload and signatures), so the chains add up to about 8 MiB; 16 MiB leaves room for the envelope itself.
 // Every other body is far smaller, and the limit is applied only after authentication.
@@ -54,10 +53,7 @@ type Config struct {
 	CORSOrigin      string
 	WebAuthnRPID    string
 	WebAuthnOrigins []string
-	// RosterGenesis overrides the pinned hash of the version-1 administrator roster. Test builds only
-	// (-tags hsulab_connect_test); release builds refuse it and use adminroster.AdminRosterGenesis.
-	RosterGenesis  string
-	ActionTokenKey []byte
+	ActionTokenKey  []byte
 	// PublicAPIBase is the externally visible API base, used in push action URLs (D4).
 	PublicAPIBase string
 	// PortalOrigin is the Portal origin, used in enrollment verification links.
@@ -97,8 +93,6 @@ type Server struct {
 	ssh      SSHSigner
 	limits   *limiter
 	now      func() time.Time
-	// trust decides which administrators may sign for lab machines and refuses while the stored roster does not verify.
-	trust *adminroster.Trust
 }
 
 // Deps are the collaborators passed to New.
@@ -124,16 +118,8 @@ func New(cfg Config, d Deps) *Server {
 		st: d.Store, verifier: d.Verifier, cfg: cfg, log: log, metrics: d.Metrics, ssh: d.SSH,
 		limits: newLimiter(now), now: now,
 	}
-	if cfg.RosterGenesis != "" && !rosterGenesisOverrideAllowed {
-		// Refused, not honored: only the compiled-in adminroster.AdminRosterGenesis is accepted in this build.
-		log.Error("roster genesis override refused in this build; the compiled-in genesis applies", "code", "roster_genesis_override_refused")
-	}
-	s.trust = &adminroster.Trust{V: s.policyVerifier(), Pin: s.rosterGenesisPin(), Log: log}
 	return s
 }
-
-// Trust returns the administrator trust gate, for the metrics endpoint's refusal counter.
-func (s *Server) Trust() *adminroster.Trust { return s.trust }
 
 // Handler returns the HTTP handler with CORS applied to every route.
 func (s *Server) Handler() http.Handler {
@@ -172,10 +158,6 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("POST "+APIPrefix+"/machines/{id}/authority-changes/{cid}/cancel", auth(s.cancelAuthorityChange))
 	route("POST "+APIPrefix+"/machines/{id}/authority-changes/{cid}/submit", auth(s.submitAuthorityChange))
 	route("GET "+APIPrefix+"/me/authority-changes", auth(s.listMyAuthorityOffers))
-	route("GET "+APIPrefix+"/admin-roster", auth(s.listAdminRoster))
-	route("POST "+APIPrefix+"/admin-roster", auth(s.submitAdminRoster))
-	route("POST "+APIPrefix+"/admin-roster/drafts", auth(s.draftAdminRoster))
-	route("POST "+APIPrefix+"/admin-roster/unsigned-revocations/{keyId}", auth(s.submitUnsignedRevocation))
 	route("GET "+APIPrefix+"/machines/{id}/policy/draft", auth(s.policyDraft))
 	route("POST "+APIPrefix+"/machines/{id}/grants/{grantId}/revoke", auth(s.revokeGrant))
 	route("POST "+APIPrefix+"/machines/{id}/commands", auth(s.createCommand))
@@ -330,9 +312,8 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 	if du.Status != "ACTIVE" {
 		return principal{}, &problemError{status: http.StatusForbidden, code: "user_disabled", title: "User is disabled"}
 	}
-	// Administrator status is the verified roster's (adminroster.Trust), never Portal's flag or the token's admin claim:
-	// a trust decision needs the signed roster, and a token can still carry an old claim. The roster is empty while it
-	// does not verify, so nobody is an administrator then (fail closed).
+	// Administrator status is the trusted set (internal/adminset), never the token's admin claim: a token can still carry
+	// an old claim.
 	admins, err := s.trustedAdmins(r.Context(), q)
 	if err != nil {
 		return principal{}, err

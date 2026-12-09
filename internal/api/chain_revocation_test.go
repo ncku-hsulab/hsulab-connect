@@ -88,7 +88,7 @@ func TestRevokePreviewAndCascade(t *testing.T) {
 		t.Fatalf("preview should list the phone: %s", pre.body)
 	}
 
-	// The root cannot revoke itself, and nothing else can revoke it without an administrator roster (protocol v0.9). So the
+	// The root cannot revoke itself, and nothing else can revoke it without a trusted administrator (protocol v0.14.0). So the
 	// phone is revoked on the self path by the root: a bare revoke is refused, and the revoke carries one document for the phone.
 	bare := f.call("POST", "/api/v1/device-keys/"+phoneID.String()+"/revoke", "owner", nil)
 	f.expect(bare, http.StatusUnprocessableEntity, "revoke without documents")

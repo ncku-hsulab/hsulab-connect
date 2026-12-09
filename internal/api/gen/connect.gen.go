@@ -158,30 +158,6 @@ func (e AccountRemovalStatusStatus) Valid() bool {
 	}
 }
 
-// Defines values for AdminRosterListUnsignedRevocationsReason.
-const (
-	Carried   AdminRosterListUnsignedRevocationsReason = "carried"
-	Directory AdminRosterListUnsignedRevocationsReason = "directory"
-	Legacy    AdminRosterListUnsignedRevocationsReason = "legacy"
-	Reset     AdminRosterListUnsignedRevocationsReason = "reset"
-)
-
-// Valid indicates whether the value is a known member of the AdminRosterListUnsignedRevocationsReason enum.
-func (e AdminRosterListUnsignedRevocationsReason) Valid() bool {
-	switch e {
-	case Carried:
-		return true
-	case Directory:
-		return true
-	case Legacy:
-		return true
-	case Reset:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ApproveEnrollmentRequestKind.
 const (
 	ApproveEnrollmentRequestKindLAB      ApproveEnrollmentRequestKind = "LAB"
@@ -1211,21 +1187,6 @@ func (e SigningRequestDecisionStatus) Valid() bool {
 	}
 }
 
-// Defines values for SubmitUnsignedRevocation201JSONResponseBodySigned.
-const (
-	SubmitUnsignedRevocation201JSONResponseBodySignedTrue SubmitUnsignedRevocation201JSONResponseBodySigned = true
-)
-
-// Valid indicates whether the value is a known member of the SubmitUnsignedRevocation201JSONResponseBodySigned enum.
-func (e SubmitUnsignedRevocation201JSONResponseBodySigned) Valid() bool {
-	switch e {
-	case SubmitUnsignedRevocation201JSONResponseBodySignedTrue:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for CreatePendingDeviceLinkJSONBodyKind.
 const (
 	CreatePendingDeviceLinkJSONBodyKindCLI     CreatePendingDeviceLinkJSONBodyKind = "CLI"
@@ -1676,109 +1637,6 @@ type ActivitySession struct {
 	Kind        string              `json:"kind"`
 	Person      string              `json:"person"`
 	Service     *string             `json:"service"`
-}
-
-// AdminRosterAccepted defines model for AdminRosterAccepted.
-type AdminRosterAccepted struct {
-	Hash    string `json:"hash"`
-	Version int    `json:"version"`
-}
-
-// AdminRosterCurrent The current roster version. Its admins are the pinned signers of the next version.
-type AdminRosterCurrent struct {
-	Admins []SignerChain `json:"admins"`
-
-	// Hash base64url(SHA-256) of the payload bytes (policy.RosterHash).
-	Hash    string `json:"hash"`
-	Version int    `json:"version"`
-}
-
-// AdminRosterDraft defines model for AdminRosterDraft.
-type AdminRosterDraft struct {
-	// Admins The administrators of this version (sorted by userId, each with its active chain root).
-	Admins []SignerChain `json:"admins"`
-
-	// Chains The caller's chain proof, present when the caller is a pinned signer of the version that must sign it.
-	Chains *[]struct {
-		Links []Envelope `json:"links"`
-	} `json:"chains,omitempty"`
-
-	// Challenge base64url(SHA-256(payload bytes)), the WebAuthn challenge.
-	Challenge string `json:"challenge"`
-
-	// Payload base64url of the JCS bytes the client must check and sign.
-	Payload string `json:"payload"`
-
-	// PrevHash Empty for the genesis (version 1).
-	PrevHash string `json:"prevHash"`
-
-	// Signers Who may sign this version - the administrators of the previous version, or for the genesis its own administrators.
-	Signers []SignerChain `json:"signers"`
-	Version int           `json:"version"`
-}
-
-// AdminRosterDraftRequest defines model for AdminRosterDraftRequest.
-type AdminRosterDraftRequest struct {
-	Admins []openapi_types.UUID `json:"admins"`
-}
-
-// AdminRosterList defines model for AdminRosterList.
-type AdminRosterList struct {
-	// Current Null when no roster has been stored yet.
-	Current *AdminRosterCurrent `json:"current"`
-
-	// Pending The version waiting for co-signatures, or null. For a roster administrator it carries their own chain proof (chains) to co-sign with.
-	Pending *AdminRosterPending `json:"pending"`
-
-	// PendingRevokedSigners Revoked keys of a current or past administrator that the current version does not list yet.
-	PendingRevokedSigners []map[string]any `json:"pendingRevokedSigners"`
-
-	// RevokedSigners The current version's revokedSigners (cumulative, sorted by keyId).
-	RevokedSigners []map[string]any `json:"revokedSigners"`
-
-	// UnsignedRevocations Revocations with no signed document (legacy rows, and system paths before C-2). They are not delivered to daemons or Portal until a signed document exists. Each lists the position and head to sign for.
-	UnsignedRevocations []struct {
-		// Chains Chain proofs for the envelope: the revoked key's generation, and the caller's own chain when the caller is a roster administrator.
-		Chains *[]ChainProof `json:"chains,omitempty"`
-
-		// Document Document template at this row's position (hsulab.key-revocation/1 payload fields, IssuedAt set to now). Sign it, then submit the envelope.
-		Document          *map[string]any                          `json:"document,omitempty"`
-		KeyId             string                                   `json:"keyId"`
-		Reason            AdminRosterListUnsignedRevocationsReason `json:"reason"`
-		RevokedAtChainSeq int                                      `json:"revokedAtChainSeq"`
-		RevokedAtHeadHash string                                   `json:"revokedAtHeadHash"`
-		UserId            openapi_types.UUID                       `json:"userId"`
-	} `json:"unsignedRevocations"`
-
-	// Versions Every accepted version, ascending. The first is the genesis.
-	Versions []Envelope `json:"versions"`
-}
-
-// AdminRosterListUnsignedRevocationsReason defines model for AdminRosterList.UnsignedRevocations.Reason.
-type AdminRosterListUnsignedRevocationsReason string
-
-// AdminRosterPending A roster version waiting for its threshold. Co-sign by signing payload (the identical bytes) with your own Passkey and the chains of this view, then submit the envelope to POST /admin-roster.
-type AdminRosterPending struct {
-	// Chains Present for a roster administrator viewing the pending version: their own chain proof.
-	Chains *[]map[string]any `json:"chains,omitempty"`
-
-	// Document The decoded payload (hsulab.admin-roster/1), for review.
-	Document  map[string]any `json:"document"`
-	ExpiresAt time.Time      `json:"expiresAt"`
-
-	// Payload base64url of the canonical JCS payload every signature covers.
-	Payload  string `json:"payload"`
-	Required int    `json:"required"`
-
-	// Signers The administrators whose signatures are in the pending version.
-	Signers []openapi_types.UUID `json:"signers"`
-	Version int                  `json:"version"`
-}
-
-// AdminRosterSubmit defines model for AdminRosterSubmit.
-type AdminRosterSubmit struct {
-	// Envelope Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
-	Envelope Envelope `json:"envelope"`
 }
 
 // ApproveEnrollmentRequest defines model for ApproveEnrollmentRequest.
@@ -2404,7 +2262,7 @@ type JoinToken struct {
 // JoinTokenKind defines model for JoinToken.Kind.
 type JoinTokenKind string
 
-// KeyRevocationEnvelope Canonical JSON of a signed hsulab.key-revocation/1 envelope. payload is the base64url JCS document {type, userId, keyId, revokedAtChainSeq, revokedAtHeadHash, rosterVersion, issuedAt}. Exactly one signature. chains carries the user's chain proof.
+// KeyRevocationEnvelope Canonical JSON of a signed hsulab.key-revocation/1 envelope. payload is the base64url JCS document {type, userId, keyId, revokedAtChainSeq, revokedAtHeadHash, issuedAt}. Exactly one signature. chains carries the user's chain proof.
 type KeyRevocationEnvelope struct {
 	Chains     *[]map[string]any `json:"chains,omitempty"`
 	Payload    string            `json:"payload"`
@@ -2999,7 +2857,7 @@ type ResetChainRequest struct {
 	Root *Envelope `json:"root,omitempty"`
 }
 
-// RevokeDeviceKeyRequest Every revoked key needs its own signed hsulab.key-revocation/1 document (protocol v0.9). Get the plan and the templates from GET revoke-preview with the same options, sign each template with another live key of this chain (self path) or with a roster administrator's Passkey (admin path), set issuedAt to the signing time (accepted within 2 minutes), and attach the preview's chains. A revocation without documents is refused (422 revocation_documents_required).
+// RevokeDeviceKeyRequest Every revoked key needs its own signed hsulab.key-revocation/1 document (protocol v0.9). Get the plan and the templates from GET revoke-preview with the same options, sign each template with another live key of this chain (self path) or with a trusted administrator's Passkey (admin path), set issuedAt to the signing time (accepted within 2 minutes), and attach the preview's chains. A revocation without documents is refused (422 revocation_documents_required).
 type RevokeDeviceKeyRequest struct {
 	// AlsoRemoveApproved Also revoke the devices this key approved, transitively.
 	AlsoRemoveApproved *bool `json:"alsoRemoveApproved,omitempty"`
@@ -3273,15 +3131,6 @@ type Unauthorized = Problem
 // Unprocessable RFC 9457 problem details with a stable `code`.
 type Unprocessable = Problem
 
-// SubmitUnsignedRevocationJSONBody defines body for SubmitUnsignedRevocation for application/json ContentType.
-type SubmitUnsignedRevocationJSONBody struct {
-	// Document Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
-	Document Envelope `json:"document"`
-}
-
-// SubmitUnsignedRevocation201JSONResponseBodySigned defines model for SubmitUnsignedRevocation201JSONResponseBody.Signed.
-type SubmitUnsignedRevocation201JSONResponseBodySigned bool
-
 // CreateDeviceKeyJSONBody defines body for CreateDeviceKey for application/json ContentType.
 type CreateDeviceKeyJSONBody struct {
 	union json.RawMessage
@@ -3436,15 +3285,6 @@ type ListAccessRequestsParams struct {
 
 // ListAccessRequestsParamsRole defines parameters for ListAccessRequests.
 type ListAccessRequestsParamsRole string
-
-// SubmitAdminRosterJSONRequestBody defines body for SubmitAdminRoster for application/json ContentType.
-type SubmitAdminRosterJSONRequestBody = AdminRosterSubmit
-
-// DraftAdminRosterJSONRequestBody defines body for DraftAdminRoster for application/json ContentType.
-type DraftAdminRosterJSONRequestBody = AdminRosterDraftRequest
-
-// SubmitUnsignedRevocationJSONRequestBody defines body for SubmitUnsignedRevocation for application/json ContentType.
-type SubmitUnsignedRevocationJSONRequestBody SubmitUnsignedRevocationJSONBody
 
 // CreateDeviceKeyJSONRequestBody defines body for CreateDeviceKey for application/json ContentType.
 type CreateDeviceKeyJSONRequestBody CreateDeviceKeyJSONBody

@@ -52,7 +52,7 @@ func revocationRequest(t *testing.T, preview []byte, options map[string]any, sig
 
 // revokeUnsigned records a revocation the way the system records one that no client signs (reason directory or reset). The
 // tests use it for downstream checks on a key that the request path cannot sign: a chain's only signer cannot revoke itself,
-// and a root is revoked on the administrator path, which needs a roster (protocol v0.9).
+// and a root is revoked on the administrator path, which needs a trusted administrator (protocol v0.14.0).
 func revokeUnsigned(t *testing.T, st *store.Store, userID uuid.UUID, keyID, reason string) {
 	t.Helper()
 	ctx := t.Context()

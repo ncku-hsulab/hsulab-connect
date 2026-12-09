@@ -141,12 +141,12 @@ func TestSpecDescribesRevocationContract(t *testing.T) {
 		t.Fatal("KeyRevocationEnvelope schema is missing")
 	}
 	preview := op("/device-keys/{id}/revoke-preview", "get")
-	for _, field := range []string{"revokedAtChainSeq", "revokedAtHeadHash", "rosterVersion", "documents", "chains"} {
+	for _, field := range []string{"revokedAtChainSeq", "revokedAtHeadHash", "documents", "chains"} {
 		if !strings.Contains(string(mustMarshalNode(t, preview.Responses["200"])), field) {
 			t.Errorf("revoke-preview 200 does not describe %s", field)
 		}
 	}
-	for _, key := range []string{"adminRoster", "revocations"} {
+	for _, key := range []string{"revocations", "chainRoots"} {
 		if _, ok := doc.Bridge[key]; !ok {
 			t.Errorf("x-connect-bridge-outbound does not describe %s", key)
 		}

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
+	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -21,7 +21,7 @@ import (
 const infoMetricsTTL = 30 * time.Second
 
 // InfoMetricsHandler serves machine, user and route info on the private scrape listener.
-func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics, trust *adminroster.Trust) http.Handler {
+func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
 	var mu sync.Mutex
 	var cached string
 	var expires time.Time
@@ -67,14 +67,8 @@ func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics, trust *adminroster.T
 			http.Error(w, "metrics_unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if trust != nil {
-			// Administrator decisions refused because the stored roster does not verify (fail closed, H5).
-			body += "# HELP hsulab_connect_admin_roster_refusals_total Administrator trust decisions refused because the stored roster does not verify.\n" +
-				"# TYPE hsulab_connect_admin_roster_refusals_total counter\n" +
-				fmt.Sprintf("hsulab_connect_admin_roster_refusals_total %d\n", trust.Refusals())
-		}
 		// Entries Portal refused inside a 2xx answer (revocations and chain roots).
-		body += adminroster.PortalRefusalMetrics()
+		body += portalsync.PortalRefusalMetrics()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = fmt.Fprint(w, body)
 	})

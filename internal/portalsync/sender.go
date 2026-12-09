@@ -1,18 +1,15 @@
-// Package adminroster delivers the signed administrator roster to Portal (hsulab.admin-roster/1, PROTOCOL.md 3.5.6), and the
-// device-key revocations with it (RevocationPath).
+// Package portalsync delivers Connect's device-key state to Portal over the bridge: the signed device-key revocations
+// (RevocationPath, protocol v0.9) and each user's current chain root (ChainRootsPath).
 //
-// Connect sends the whole chain, from the genesis to the current version, in one request. Portal accepts it
-// idempotently: it verifies the chain it already holds and adds what is new. So a lost delivery costs nothing: the next
-// send, on the periodic resync at the latest, carries everything again. The roster is never trimmed or sent in part.
+// Connect sends the full set on every flush, so a lost delivery costs nothing: the next send, on the periodic resync at
+// the latest, carries everything again. Portal keys each item and ignores what it already holds (idempotent).
 //
-// Connect stores each version in admin_roster_versions. A stored version wakes this sender (store.TopicAdminRoster), so
-// Portal hears about it at once; Resync repeats the send even when nothing changed.
-package adminroster
+// A stored revocation or chain-root change wakes this sender (store.TopicPortalSync), so Portal hears about it at once.
+package portalsync
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,131 +19,33 @@ import (
 	"time"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
 
-// Path is Portal's bridge endpoint for the administrator roster. It is the only place the path is written.
-//
-// Request: POST Path with the bridge credential (Authorization: Bearer, from HSULAB_PORTAL_BRIDGE_TOKEN), body Body:
-//
-//	{"versions": [Envelope...]}
-//
-// Portal answers 200 (or any 2xx) once it has verified and stored the chain. Other answers are retried by this sender.
-const Path = "/api/v1/connect-bridge/admin-roster"
-
-// Body is the request body of Path. Versions is every stored version, ascending from the genesis (version 1), each the
-// canonical envelope JSON that Connect verified and stored. The roster is self-contained (protocol v0.9): its revokedSigners
-// carry every position a verifier needs, so nothing else is sent.
-type Body struct {
-	Versions []json.RawMessage `json:"versions"`
-}
-
-// Timing. Resync repeats the full send even without a change. Pause is the wait after Portal refused the credential
-// or does not have the endpoint yet; a rejected body (400) is retried with the usual backoff, never dropped.
-const (
-	Resync     = 10 * time.Minute
-	Coalesce   = 300 * time.Millisecond
-	pause      = 10 * time.Minute
-	minBackoff = time.Second
-	maxBackoff = time.Minute
-)
-
-// Poster sends one JSON body to a Portal bridge path (notifybridge.Bridge).
-type Poster interface {
-	Post(ctx context.Context, path string, body []byte) (notifybridge.Response, error)
-}
-
-// Sender delivers the roster to Portal.
-type Sender struct {
-	st     *store.Store
-	portal Poster
-	log    *slog.Logger
-	now    func() time.Time
-
-	// trust, when set, verifies the stored chain before the roster is pushed (M-4).
-	trust *Trust
-
-	// gate is the earliest time of the next request (backoff, Retry-After, pause).
-	gate     time.Time
-	failures int
-
-	// warned holds the (path, entry, code) refusals already logged, so each is logged once. It is reset when it grows past
-	// maxWarned, which only repeats the logs.
-	warned map[string]bool
-}
-
-// maxWarned bounds the refusals remembered for logging.
-const maxWarned = 10000
-
-// WithTrust makes Flush verify the stored roster chain before it pushes the roster: a chain that does not verify is never
-// sent (M-4). The revocation set is still sent: each revocation is verified on its own document.
-func (s *Sender) WithTrust(t *Trust) *Sender {
-	s.trust = t
-	return s
-}
-
-// NewSender creates the sender. now may be nil.
-func NewSender(st *store.Store, portal Poster, log *slog.Logger, now func() time.Time) *Sender {
-	if now == nil {
-		now = time.Now
-	}
-	return &Sender{st: st, portal: portal, log: log, now: now}
-}
-
-// Run sends the roster at start, after each stored version (shortly after the wake-up), and every Resync.
-func (s *Sender) Run(ctx context.Context) {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		woken := s.st.Wake(store.TopicAdminRoster)
-		wait := s.Flush(ctx)
-		if wait <= 0 || wait > Resync {
-			wait = Resync
-		}
-		timer.Reset(wait)
-		select {
-		case <-ctx.Done():
-			return
-		case <-woken:
-			// Let a burst of versions land, then send them together.
-			timer.Reset(Coalesce)
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-			}
-		case <-timer.C:
-		}
-	}
-}
-
-// RevocationPath is Portal's bridge endpoint for the device-key revocations (protocol v0.9). Connect sends the full set on
-// every flush (at each change, and each Resync), so a relay that drops a revocation cannot make Portal miss it. Portal
-// keys each item by userId and keyId and ignores what it already holds (idempotent).
+// RevocationPath is Portal's bridge endpoint for the device-key revocations (protocol v0.9).
 //
 // Request: POST RevocationPath with the bridge credential, body RevocationBody:
 //
 //	{"revocations": [RevocationItem...]}
 const RevocationPath = "/api/v1/connect-bridge/revocations"
 
-// ChainRootsPath is Portal's bridge endpoint for each user's current chain root (roster:write). Connect sends the full set
-// on every flush, separately from the revocations; a chain reset or enrollment wakes the sender at once. Portal signs the
-// roots into the directory snapshot, and a daemon accepts a policy signer or chain proof only when its root is the user's
-// current one (a restrictive filter: a root reset denies the old generation).
+// ChainRootsPath is Portal's bridge endpoint for each user's current chain root. Connect sends the full set on every flush,
+// separately from the revocations; a chain reset or enrollment wakes the sender at once. Portal signs the roots into the
+// directory snapshot, and a daemon accepts a policy signer or chain proof only when its root is the user's current one.
 //
 // Request: POST ChainRootsPath with the bridge credential, body ChainRootsBody:
 //
 //	{"chainRoots": [ChainRootItem...]}
 //
 // Portal answers 2xx with {"stored": n, "refused": [{..., "code": "..."}]}: each refused entry is one that Portal did not
-// store (for example a generation lower than the one it holds, or another root with the same generation). The whole
-// batch is delivered; refused entries are logged once and counted (PortalRefusalMetrics), and the next full send
-// carries them again. A 409 answer is not a per-entry refusal: it is retried like any other failure.
+// store. The whole batch is delivered; refused entries are logged once and counted (PortalRefusalMetrics), and the next
+// full send carries them again. A 409 answer is not a per-entry refusal: it is retried like any other failure.
 const ChainRootsPath = "/api/v1/connect-bridge/chain-roots"
 
-// RevocationBody is the request body of RevocationPath: every signed revoked device key, in user and chain order.
+// RevocationBody is the request body of RevocationPath: every revoked device key, in user and chain order.
 type RevocationBody struct {
 	Revocations []RevocationItem `json:"revocations"`
 }
@@ -165,7 +64,8 @@ type ChainRootItem struct {
 
 // RevocationItem is one revoked device key. ChainSeq and HeadHash are its position (the chain length, and the head at that
 // length). Envelope is the canonical signed hsulab.key-revocation/1 document, present when the revocation was signed.
-// Reason is the reason an unsigned revocation has no document (legacy, directory, reset); empty when signed.
+// Reason is the reason an unsigned revocation has no document (legacy, directory, reset, carried, superseded); empty when
+// signed.
 type RevocationItem struct {
 	UserID   string          `json:"userId"`
 	KeyID    string          `json:"keyId"`
@@ -175,43 +75,83 @@ type RevocationItem struct {
 	Reason   string          `json:"reason,omitempty"`
 }
 
-// Flush sends the administrator roster (when there is a version) and then the full revocation set, each when the gate is
-// open. It returns how long to wait before the next try (the gate, or a retry after a failure).
+// Timing. Resync repeats the full send even without a change. Pause is the wait after Portal refused the credential or does
+// not have the endpoint yet; a rejected body (400) is retried with the usual backoff, never dropped.
+const (
+	Resync     = 10 * time.Minute
+	Coalesce   = 300 * time.Millisecond
+	pause      = 10 * time.Minute
+	minBackoff = time.Second
+	maxBackoff = time.Minute
+)
+
+// Poster sends one JSON body to a Portal bridge path (notifybridge.Bridge).
+type Poster interface {
+	Post(ctx context.Context, path string, body []byte) (notifybridge.Response, error)
+}
+
+// Sender delivers the device-key state to Portal.
+type Sender struct {
+	st     *store.Store
+	portal Poster
+	log    *slog.Logger
+	now    func() time.Time
+
+	// gate is the earliest time of the next request (backoff, Retry-After, pause).
+	gate     time.Time
+	failures int
+
+	// warned holds the (path, entry, code) refusals already logged, so each is logged once. It is reset when it grows past
+	// maxWarned, which only repeats the logs.
+	warned map[string]bool
+}
+
+// maxWarned bounds the refusals remembered for logging.
+const maxWarned = 10000
+
+// NewSender creates the sender. now may be nil.
+func NewSender(st *store.Store, portal Poster, log *slog.Logger, now func() time.Time) *Sender {
+	if now == nil {
+		now = time.Now
+	}
+	return &Sender{st: st, portal: portal, log: log, now: now}
+}
+
+// Run sends the state at start, after each stored change (shortly after the wake-up), and every Resync.
+func (s *Sender) Run(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		woken := s.st.Wake(store.TopicPortalSync)
+		wait := s.Flush(ctx)
+		if wait <= 0 || wait > Resync {
+			wait = Resync
+		}
+		timer.Reset(wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-woken:
+			// Let a burst of changes land, then send them together.
+			timer.Reset(Coalesce)
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		case <-timer.C:
+		}
+	}
+}
+
+// Flush sends the full revocation set and then the chain roots, each when the gate is open. It returns how long to wait
+// before the next try (the gate, or a retry after a failure).
 func (s *Sender) Flush(ctx context.Context) time.Duration {
 	now := s.now()
 	if now.Before(s.gate) {
 		return s.gate.Sub(now)
 	}
-	rows, err := s.st.Queries().ListAdminRosterVersions(ctx)
-	if err != nil {
-		s.log.Warn("admin roster read failed", "error", err.Error())
-		return s.retry(now, 0)
-	}
-	if len(rows) > 0 && s.trust != nil {
-		if err := s.trust.Check(ctx, s.st.Queries()); err != nil {
-			if !errors.Is(err, ErrUnverified) {
-				s.log.Warn("admin roster check failed", "error", err.Error())
-				return s.retry(now, 0)
-			}
-			s.log.Error("admin roster not pushed: the stored chain does not verify", "code", "admin_roster_unverified", "error", err.Error())
-			rows = nil
-		}
-	}
-	if len(rows) > 0 {
-		body := Body{Versions: make([]json.RawMessage, 0, len(rows))}
-		for _, row := range rows {
-			body.Versions = append(body.Versions, json.RawMessage(row.Envelope))
-		}
-		raw, err := json.Marshal(body)
-		if err != nil {
-			s.log.Error("admin roster body failed", "error", err.Error())
-			return s.retry(now, 0)
-		}
-		if wait, ok := s.deliver(ctx, now, Path, raw, "admin roster", len(rows)); !ok {
-			return wait
-		}
-	}
-	recs, err := LoadRevokedKeys(ctx, s.st.Queries())
+	recs, err := devicechain.LoadRevokedKeys(ctx, s.st.Queries())
 	if err != nil {
 		s.log.Warn("revocation read failed", "error", err.Error())
 		return s.retry(now, 0)

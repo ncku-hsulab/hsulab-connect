@@ -1,4 +1,4 @@
-package adminroster_test
+package portalsync_test
 
 import (
 	"strings"
@@ -11,8 +11,8 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
 
-// TestRevocationWakesPortalSender: a device-key revocation wakes the roster sender at once (the trigger on
-// user_device_keys), so Portal learns the revocation's roster position without waiting for the resync. A carried-over
+// TestRevocationWakesPortalSender: a device-key revocation wakes the Portal sender at once (the trigger on
+// user_device_keys), so Portal learns the revocation without waiting for the resync. A carried-over
 // row is not a revocation and is excluded by the trigger condition.
 func TestRevocationWakesPortalSender(t *testing.T) {
 	st := storetest.Open(t)
@@ -47,13 +47,13 @@ func TestRevocationWakesPortalSender(t *testing.T) {
 		t.Fatalf("revocation trigger does not exclude carried-over rows: %s", def)
 	}
 
-	wake := st.Wake(store.TopicAdminRoster)
+	wake := st.Wake(store.TopicPortalSync)
 	if _, err := st.Pool().Exec(ctx, "UPDATE user_device_keys SET revoked_at = now(), revoked_at_chain_seq = 1, revocation_unsigned_reason = 'directory' WHERE id = $1", key); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-wake:
 	case <-time.After(3 * time.Second):
-		t.Fatal("a device-key revocation did not wake the roster sender")
+		t.Fatal("a device-key revocation did not wake the Portal sender")
 	}
 }
