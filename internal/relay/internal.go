@@ -189,6 +189,12 @@ func (r *Relay) registerGauges() {
 		promtext.NewGauge("relay_browser_streams_open", "Open browser terminal streams.", func() float64 {
 			return float64(r.hub.browserStreams())
 		}),
+		promtext.NewGauge("relay_tunnel_pending", "WebSocket tunnel connections still in their inner TLS handshake.", func() float64 {
+			if r.tunnelPending == nil {
+				return 0
+			}
+			return float64(r.tunnelPending.count())
+		}),
 		promtext.NewGauge("relay_feed_seq", "Last applied connect-api feed sequence number.", func() float64 {
 			return float64(r.dir.lastFeedSeq())
 		}),

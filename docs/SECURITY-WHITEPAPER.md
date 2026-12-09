@@ -304,6 +304,7 @@ flowchart LR
 - ALPN `hsulab-connect/1`。機器（或 CLI）先以 UDP 443 試 QUIC，300 毫秒後開始 TLS 1.3 over TCP，再 300 毫秒後開始 WebSocket；3 秒內先連上的勝出。勝出的方式依網路記住；改用備援後每 5 分鐘重試 QUIC（`pkg/transport`）。
 - TCP 443 依 SNI 直通，TLS 在 relay 終止。
 - mTLS：用戶端憑證由機器金鑰（或 CLI 裝置金鑰）自簽；relay 從 Connect 取得公開金鑰釘選，只接受有效的金鑰。同一台機器的新連線取代舊連線。
+- **經過會檢查 TLS 的代理時**，用戶端改走 WebSocket 通道（`PROTOCOL.md` §8.1a）：先以一般 HTTPS WebSocket 連到 `connect.hsulab.net/v1/tunnel`，代理可以解開這一層；再於其中與 relay 進行自己的 TLS 1.3，並出示用戶端憑證。內層憑證必須鏈到用戶端內建的通道 CA，絕不採用系統根憑證，因此裝在機器上的代理 CA 無法冒充 relay。代理只看得到目的地、時間與流量大小，看不到內容。內層交握完成前，通道端點不回應任何內容，交握須在 10 秒內完成；升級要求依來源限速並設上限。
 
 ### 5.8 relay 與 API 的限制
 

@@ -304,6 +304,7 @@ A refused document never enters state; the machine keeps its last valid policy. 
 - ALPN `hsulab-connect/1`. The machine (or CLI) starts QUIC on UDP 443, TLS 1.3 over TCP 300 ms later, and WebSocket 300 ms after that; the first to connect wins within 3 seconds. The winner is remembered per network, and after a fallback QUIC is retried every 5 minutes (`pkg/transport`).
 - TCP 443 is passed through by SNI; TLS ends at the relay.
 - mTLS: the client certificate is self-signed by the machine key (or the CLI device key); the relay pins the public key from Connect and admits only active keys. A newer connection from the same machine replaces the older one.
+- **Through TLS-inspecting proxies** the client uses the WebSocket tunnel (`PROTOCOL.md` §8.1a): an ordinary HTTPS WebSocket to `connect.hsulab.net/v1/tunnel`, which the proxy may decrypt, and inside it the relay's own TLS 1.3 with the client certificate. The client trusts the inner certificate only if it chains to the tunnel CA built into the client, never the system roots, so a proxy CA installed on the machine cannot impersonate the relay. The proxy sees the destination, the timing and the volume, never the content. The tunnel endpoint answers nothing before the inner handshake, which must finish within 10 seconds; upgrades are rate-limited and capped per source.
 
 ### 5.8 Relay and API limits
 

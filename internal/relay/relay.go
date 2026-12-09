@@ -77,6 +77,12 @@ type Relay struct {
 	intSrv   *http.Server
 	metLn    net.Listener
 	metSrv   *http.Server
+	// tunnelLn, tunnelSrv and tunnel serve the WebSocket tunnel; nil when TunnelAddr is empty.
+	tunnelLn      net.Listener
+	tunnelSrv     *http.Server
+	tunnel        *transportserver.TunnelListener
+	tunnelCerts   *transportserver.CertReloader
+	tunnelPending *browserPending
 	// browserLn and browserSrv serve the browser endpoint; nil when BrowserAddr is empty.
 	browserLn    net.Listener
 	browserSrv   *http.Server
@@ -186,7 +192,7 @@ func (r *Relay) bindListeners() error {
 		}
 		r.browserSrv = &http.Server{Handler: r.browserHandler(), ReadHeaderTimeout: routeHeadTimeout, MaxHeaderBytes: browserHeadLimit}
 	}
-	return nil
+	return r.bindTunnel(verify)
 }
 
 // listenInternal opens the internal API listener, with mTLS unless InsecureInternal is set.
@@ -304,6 +310,17 @@ func (r *Relay) Serve(ctx context.Context) error {
 		r.wg.Add(1)
 		go func() { defer r.wg.Done(); r.serveHTTPSafely(r.browserSrv, r.browserLn) }()
 	}
+	if r.tunnel != nil {
+		r.wg.Add(3)
+		go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.tunnel.Accept) }()
+		go func() { defer r.wg.Done(); r.serveHTTPSafely(r.tunnelSrv, r.tunnelLn) }()
+		go func() {
+			defer r.wg.Done()
+			r.tunnelCerts.Watch(ctx, transportserver.DefaultCertPollInterval, func(err error) {
+				r.log.Warn("tunnel certificate reload failed", "error", err.Error())
+			})
+		}()
+	}
 	go func() {
 		defer r.wg.Done()
 		r.certs.Watch(ctx, transportserver.DefaultCertPollInterval, func(err error) {
@@ -406,6 +423,10 @@ func (r *Relay) closeStreamListeners() {
 	if r.wsLn != nil {
 		_ = r.wsLn.Close()
 	}
+	if r.tunnel != nil {
+		_ = r.tunnel.Close()
+	}
+	closeIfSet(r.tunnelLn)
 	closeIfSet(r.tcpInner)
 	closeIfSet(r.wsInner)
 	closeIfSet(r.rawLn)
@@ -413,7 +434,7 @@ func (r *Relay) closeStreamListeners() {
 	closeIfSet(r.intLn)
 	closeIfSet(r.metLn)
 	closeIfSet(r.browserLn)
-	for _, srv := range []*http.Server{r.wsSrv, r.intSrv, r.metSrv, r.browserSrv} {
+	for _, srv := range []*http.Server{r.wsSrv, r.intSrv, r.metSrv, r.browserSrv, r.tunnelSrv} {
 		if srv != nil {
 			_ = srv.Close()
 		}
