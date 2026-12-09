@@ -27,4 +27,4 @@ apply as well.
   signed-document verification used by clients) belongs in `hsulab-connect-protocol`. Relay listeners,
   admission, certificate reload and the server mTLS check stay in `internal/transportserver`. Neither
   module imports the other's server-only code.
-- **Before committing run `mise run check`.** Do not commit or push without the maintainers' go-ahead.
+- **Before pushing run `mise run ci`** (the CI entry point: a disposable PostgreSQL on a free port, then `mise run check` with the database tests). Do not commit or push without the maintainers' go-ahead.

@@ -45,6 +45,10 @@ description = "Everything CI checks"
 depends = ["lint", "vet", "test"]
 run = "mise run check-generated"
 
+[tasks.ci]
+description = "The CI entry point: a disposable PostgreSQL on a free port, then check with the database tests"
+run = "bash tools/ci/run.sh"
+
 [tasks.e2e-local]
 description = "DEV ONLY: run the local end-to-end stack (Docker, real binaries) and tear it down"
 run = "bash deploy/local/scripts/e2e.sh"
