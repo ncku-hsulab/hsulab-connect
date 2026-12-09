@@ -1624,6 +1624,65 @@ type ActivitySession struct {
 	Service     *string             `json:"service"`
 }
 
+// AdminRosterAccepted defines model for AdminRosterAccepted.
+type AdminRosterAccepted struct {
+	Hash    string `json:"hash"`
+	Version int    `json:"version"`
+}
+
+// AdminRosterCurrent The current roster version. Its admins are the pinned signers of the next version.
+type AdminRosterCurrent struct {
+	Admins []SignerChain `json:"admins"`
+
+	// Hash base64url(SHA-256) of the payload bytes (policy.RosterHash).
+	Hash    string `json:"hash"`
+	Version int    `json:"version"`
+}
+
+// AdminRosterDraft defines model for AdminRosterDraft.
+type AdminRosterDraft struct {
+	// Admins The administrators of this version (sorted by userId, each with its active chain root).
+	Admins []SignerChain `json:"admins"`
+
+	// Chains The caller's chain proof, present when the caller is a pinned signer of the version that must sign it.
+	Chains *[]struct {
+		Links []Envelope `json:"links"`
+	} `json:"chains,omitempty"`
+
+	// Challenge base64url(SHA-256(payload bytes)), the WebAuthn challenge.
+	Challenge string `json:"challenge"`
+
+	// Payload base64url of the JCS bytes the client must check and sign.
+	Payload string `json:"payload"`
+
+	// PrevHash Empty for the genesis (version 1).
+	PrevHash string `json:"prevHash"`
+
+	// Signers Who may sign this version - the administrators of the previous version, or for the genesis its own administrators.
+	Signers []SignerChain `json:"signers"`
+	Version int           `json:"version"`
+}
+
+// AdminRosterDraftRequest defines model for AdminRosterDraftRequest.
+type AdminRosterDraftRequest struct {
+	Admins []openapi_types.UUID `json:"admins"`
+}
+
+// AdminRosterList defines model for AdminRosterList.
+type AdminRosterList struct {
+	// Current Null when no roster has been stored yet.
+	Current *AdminRosterCurrent `json:"current"`
+
+	// Versions Every accepted version, ascending. The first is the genesis.
+	Versions []Envelope `json:"versions"`
+}
+
+// AdminRosterSubmit defines model for AdminRosterSubmit.
+type AdminRosterSubmit struct {
+	// Envelope Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
+	Envelope Envelope `json:"envelope"`
+}
+
 // ApproveEnrollmentRequest defines model for ApproveEnrollmentRequest.
 type ApproveEnrollmentRequest struct {
 	// Approval The enrollment approval bundle (genesis and MACHINE link), one signature by a key of the approver's chain.
@@ -3252,6 +3311,12 @@ type ListAccessRequestsParams struct {
 
 // ListAccessRequestsParamsRole defines parameters for ListAccessRequests.
 type ListAccessRequestsParamsRole string
+
+// SubmitAdminRosterJSONRequestBody defines body for SubmitAdminRoster for application/json ContentType.
+type SubmitAdminRosterJSONRequestBody = AdminRosterSubmit
+
+// DraftAdminRosterJSONRequestBody defines body for DraftAdminRoster for application/json ContentType.
+type DraftAdminRosterJSONRequestBody = AdminRosterDraftRequest
 
 // CreateDeviceKeyJSONRequestBody defines body for CreateDeviceKey for application/json ContentType.
 type CreateDeviceKeyJSONRequestBody CreateDeviceKeyJSONBody

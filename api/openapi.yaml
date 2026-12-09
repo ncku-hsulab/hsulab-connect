@@ -42,6 +42,8 @@ tags:
     description: Short-lived SSH certificates and the CA public key.
   - name: join-tokens
     description: Bulk lab join tokens.
+  - name: admin-roster
+    description: The signed, hash-chained administrator list (hsulab.admin-roster/1, PROTOCOL.md 3.5.6).
   - name: reports
     description: Live samples, metrics, activity and host keys reported by machines.
   - name: accounts
@@ -2102,6 +2104,90 @@ paths:
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
         default: {$ref: "#/components/responses/Error"}
 
+  /admin-roster:
+    get:
+      tags: [admin-roster]
+      operationId: listAdminRoster
+      summary: "Every accepted roster version (ascending) and the current administrators."
+      description: |
+        Any signed-in user may read the roster. `versions` is the whole chain from the genesis (version 1), so a
+        verifier can replay it from the hash pinned in hsulabd's release. `current` is null before the genesis is stored.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The roster chain and its current version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AdminRosterList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      tags: [admin-roster]
+      operationId: submitAdminRoster
+      summary: "Submit the next signed roster version (administrators only)."
+      description: |
+        The envelope is verified with hsulab-connect-protocol (`AcceptGenesisRoster` for version 1, otherwise `AcceptRoster`
+        against the stored current version). Every signature must come from a Passkey or a delegated browser session key of
+        the caller, and from an administrator of the previous version (the genesis: one of the administrators it names).
+        The version is stored in one transaction, and the full chain is then sent to Portal. Each stored version is also
+        audited.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AdminRosterSubmit"}
+      responses:
+        "201":
+          description: Version stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AdminRosterAccepted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: "A version conflict (`roster_version_conflict`, with `currentVersion` and `currentHeadHash`), or the directory and the document disagree (`roster_genesis_mismatch`, `roster_admin_invalid`, `roster_unchanged`, `admin_has_no_chain`)."
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/VersionConflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /admin-roster/drafts:
+    post:
+      tags: [admin-roster]
+      operationId: draftAdminRoster
+      summary: "Server-computed next roster version for the caller to check and sign (administrators only)."
+      description: |
+        The draft names the administrators of the next version. Connect resolves each user's current chain root from its
+        stored chains. The client re-checks every field before signing. The draft changes nothing by itself.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AdminRosterDraftRequest"}
+      responses:
+        "200":
+          description: Signable draft for the next version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AdminRosterDraft"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: "The draft cannot be built now (`admin_has_no_chain`, `roster_genesis_mismatch`, `roster_admin_invalid`, `roster_unchanged`). `userIds` names the users concerned when relevant."
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        default: {$ref: "#/components/responses/Error"}
+
   /join-tokens:
     get:
       tags: [join-tokens]
@@ -2887,6 +2973,82 @@ components:
           description: "local_reset: the version is signed by the machine's own key (chain reset-lock, I4 follow-ups)."
         summary: {type: string, description: "Short description, for example `services 2, grants 3, ssh on`."}
         headHash: {type: string}
+
+    AdminRosterCurrent:
+      type: object
+      description: The current roster version. Its admins are the pinned signers of the next version.
+      required: [version, hash, admins]
+      properties:
+        version: {type: integer, minimum: 1}
+        hash: {type: string, description: "base64url(SHA-256) of the payload bytes (policy.RosterHash)."}
+        admins:
+          type: array
+          items: {$ref: "#/components/schemas/SignerChain"}
+
+    AdminRosterList:
+      type: object
+      required: [versions, current]
+      properties:
+        versions:
+          type: array
+          description: Every accepted version, ascending. The first is the genesis.
+          items: {$ref: "#/components/schemas/Envelope"}
+        current:
+          description: Null when no roster has been stored yet.
+          oneOf:
+            - {$ref: "#/components/schemas/AdminRosterCurrent"}
+            - {type: "null"}
+
+    AdminRosterDraftRequest:
+      type: object
+      required: [admins]
+      properties:
+        admins:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items: {type: string, format: uuid}
+
+    AdminRosterDraft:
+      type: object
+      required: [version, prevHash, payload, challenge, admins, signers]
+      properties:
+        version: {type: integer, minimum: 1}
+        prevHash: {type: string, description: "Empty for the genesis (version 1)."}
+        payload: {type: string, description: "base64url of the JCS bytes the client must check and sign."}
+        challenge: {type: string, description: "base64url(SHA-256(payload bytes)), the WebAuthn challenge."}
+        admins:
+          type: array
+          description: The administrators of this version (sorted by userId, each with its active chain root).
+          items: {$ref: "#/components/schemas/SignerChain"}
+        signers:
+          type: array
+          description: Who may sign this version - the administrators of the previous version, or for the genesis its own administrators.
+          items: {$ref: "#/components/schemas/SignerChain"}
+        chains:
+          type: array
+          description: The caller's chain proof, present when the caller is a pinned signer of the version that must sign it.
+          items:
+            type: object
+            required: [links]
+            properties:
+              links:
+                type: array
+                items: {$ref: "#/components/schemas/Envelope"}
+
+    AdminRosterSubmit:
+      type: object
+      required: [envelope]
+      properties:
+        envelope: {$ref: "#/components/schemas/Envelope"}
+
+    AdminRosterAccepted:
+      type: object
+      required: [version, hash]
+      properties:
+        version: {type: integer, minimum: 1}
+        hash: {type: string}
 
     SignerChain:
       type: object
