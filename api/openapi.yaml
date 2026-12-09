@@ -1,4 +1,21 @@
 openapi: 3.1.0
+x-connect-bridge-outbound:
+  description: "Requests Connect sends to Portal's bridge (not served by this API). Authorization is the bridge credential. Both are full sets, sent at each change (the 00032 wake) and on every 10-minute resync; Portal treats each item idempotently."
+  adminRoster:
+    method: POST
+    path: /api/v1/connect-bridge/admin-roster
+    body: {versions: "Envelope[] (hsulab.admin-roster/1, ascending from the genesis; each the canonical envelope)"}
+  revocations:
+    method: POST
+    path: /api/v1/connect-bridge/revocations
+    body:
+      revocations:
+        - userId: "uuid"
+          keyId: "string (the revoked key's ID)"
+          chainSeq: "integer (chain length at revocation)"
+          headHash: "string (chain head at chainSeq)"
+          envelope: "optional, canonical hsulab.key-revocation/1 envelope (present when signed)"
+          reason: "optional, unsigned reason: legacy | directory | reset | carried (present when unsigned)"
 info:
   title: HsuLab Connect API
   version: 1.0.0
@@ -1578,13 +1595,13 @@ paths:
     post:
       tags: [device-keys]
       operationId: revokeDeviceKey
-      summary: "Revoke a chain entry. Reduces access; grants bound to it are revoked too. The key stops signing and adding links from its revokedAtChainSeq; earlier links and policies stay valid."
+      summary: "Revoke a chain entry with its signed documents. Reduces access; grants bound to it are revoked too. The key stops signing and adding links from its revokedAtChainSeq; earlier links and policies stay valid. Refusals (422): revocation_documents_required (no documents), revocation_document_invalid (fails VerifyKeyRevocation), revocation_document_unexpected (a key this revocation does not revoke), revocation_document_duplicate, revocation_documents_incomplete (a revoked key has no document), revocation_position_mismatch (not the chain's current position), issued_at_not_recent (issuedAt outside 2 minutes). 409 device_key_revoked when the key is already revoked."
       security:
         - bearerAuth: []
       parameters:
         - {$ref: "#/components/parameters/Id"}
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema: {$ref: "#/components/schemas/RevokeDeviceKeyRequest"}
@@ -1603,17 +1620,19 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
         default: {$ref: "#/components/responses/Error"}
 
   /device-keys/{id}/revoke-preview:
     get:
       tags: [device-keys]
       operationId: revocationPreview
-      summary: "What revoking this key would also affect: devices it approved (transitively) and the still-valid grants it and they introduced."
-      security:
-        - bearerAuth: []
+      summary: "What revoking this key would also affect (devices it approved transitively, the still-valid grants it and they introduced), and the documents to sign: the position, the templates (documents), and the chain proof (chains) to attach. Pass alsoRemoveApproved=true to match the revoke options."
       parameters:
         - {$ref: "#/components/parameters/Id"}
+        - {name: alsoRemoveApproved, in: query, required: false, schema: {type: boolean}}
+      security:
+        - bearerAuth: []
       responses:
         "200":
           description: Preview.
@@ -1621,9 +1640,37 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [keyId, approvedDevices, grants]
+                required: [keyId, approvedDevices, grants, revokedAtChainSeq, revokedAtHeadHash, rosterVersion, documents, chains]
                 properties:
                   keyId: {type: string}
+                  revokedAtChainSeq: {type: integer, minimum: 0, description: "The chain length the documents must name."}
+                  revokedAtHeadHash: {type: string, description: "The chain head at revokedAtChainSeq."}
+                  rosterVersion: {type: integer, minimum: 0, description: "The current administrator roster version (admin-path documents must name it; 0 is treated as 1)."}
+                  documents:
+                    type: array
+                    description: "One template per revoked key. Set issuedAt to the signing time and sign the canonical JCS payload."
+                    items:
+                      type: object
+                      required: [keyId, document]
+                      properties:
+                        keyId: {type: string}
+                        document:
+                          type: object
+                          description: "hsulab.key-revocation/1 payload (unsigned)."
+                          required: [type, userId, keyId, revokedAtChainSeq, revokedAtHeadHash, rosterVersion, issuedAt]
+                          properties:
+                            type: {type: string, enum: ["hsulab.key-revocation/1"]}
+                            userId: {type: string, format: uuid}
+                            keyId: {type: string}
+                            revokedAtChainSeq: {type: integer, minimum: 0}
+                            revokedAtHeadHash: {type: string}
+                            rosterVersion: {type: integer, minimum: 0}
+                            issuedAt: {type: string, format: date-time}
+                  chains:
+                    type: array
+                    description: "The chain proof every document's envelope carries (one ChainProof: the user's links)."
+                    items: {type: object}
+
                   approvedDevices:
                     type: array
                     items: {$ref: "#/components/schemas/DeviceKey"}
@@ -3540,10 +3587,32 @@ components:
 
     RevokeDeviceKeyRequest:
       type: object
+      description: "Every revoked key needs its own signed hsulab.key-revocation/1 document (protocol v0.9). Get the plan and the templates from GET revoke-preview with the same options, sign each template with another live key of this chain (self path) or with a roster administrator's Passkey (admin path), set issuedAt to the signing time (accepted within 2 minutes), and attach the preview's chains. A revocation without documents is refused (422 revocation_documents_required)."
+      required: [documents]
       properties:
         lost: {type: boolean, description: "Recorded on the audit and feed items. Changes no access by itself."}
         alsoRemoveApproved: {type: boolean, description: "Also revoke the devices this key approved, transitively."}
         alsoRevokeGrants: {type: boolean, description: "Also revoke the still-valid grants these keys introduced."}
+        documents:
+          type: array
+          minItems: 1
+          description: "One signed document per key the revocation revokes (the preview's documents, as signed). All share the preview's position."
+          items: {$ref: "#/components/schemas/KeyRevocationEnvelope"}
+
+    KeyRevocationEnvelope:
+      type: object
+      description: "Canonical JSON of a signed hsulab.key-revocation/1 envelope. payload is the base64url JCS document {type, userId, keyId, revokedAtChainSeq, revokedAtHeadHash, rosterVersion, issuedAt}. Exactly one signature. chains carries the user's chain proof."
+      required: [payload, signatures]
+      properties:
+        payload: {type: string}
+        signatures:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {type: object}
+        chains:
+          type: array
+          items: {type: object}
 
     CreateDeviceKeyRequest:
       type: object

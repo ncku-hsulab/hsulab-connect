@@ -42,10 +42,14 @@ type Service struct {
 	Enabled bool `json:"enabled"`
 }
 
+// AdminSet is the set of administrators the verified roster trusts (adminroster.Trust.TrustedAdmins). The directory's
+// admin flag is Portal's record and grants nothing here: a lab admin entry is computed only for a trusted administrator.
+type AdminSet = map[uuid.UUID]bool
+
 // OwnersOfMachine returns the owner and every user that holds or held a grant on the machine, and for a
-// lab machine every active administrator (their "admin" entry). Those are the views that change when the
+// lab machine every trusted administrator (their "admin" entry). Those are the views that change when the
 // machine changes.
-func OwnersOfMachine(ctx context.Context, q *db.Queries, machineID uuid.UUID) ([]uuid.UUID, error) {
+func OwnersOfMachine(ctx context.Context, q *db.Queries, admins AdminSet, machineID uuid.UUID) ([]uuid.UUID, error) {
 	m, err := q.GetMachine(ctx, machineID)
 	if err != nil {
 		if store.IsNoRows(err) {
@@ -55,12 +59,8 @@ func OwnersOfMachine(ctx context.Context, q *db.Queries, machineID uuid.UUID) ([
 	}
 	set := map[uuid.UUID]bool{m.OwnerUserID: true}
 	if m.Kind == kindLab {
-		admins, err := q.ListActiveAdminUsers(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range admins {
-			set[a.ID] = true
+		for id := range admins {
+			set[id] = true
 		}
 	}
 	grants, err := q.ListGrantsForMachine(ctx, machineID)
@@ -77,9 +77,9 @@ func OwnersOfMachine(ctx context.Context, q *db.Queries, machineID uuid.UUID) ([
 
 // Recompute appends a new view for each owner whose entries changed. It is called in the same
 // transaction as the change that caused it.
-func Recompute(ctx context.Context, q *db.Queries, owners []uuid.UUID) error {
+func Recompute(ctx context.Context, q *db.Queries, admins AdminSet, owners []uuid.UUID) error {
 	for _, owner := range owners {
-		entries, err := compute(ctx, q, owner)
+		entries, err := compute(ctx, q, admins, owner)
 		if err != nil {
 			return err
 		}
@@ -115,7 +115,7 @@ func Recompute(ctx context.Context, q *db.Queries, owners []uuid.UUID) error {
 // compute builds the view of one owner from the current state. Membership comes from the directory
 // mirror: the owner's grants are the grants to the owner's user ID and to every role in the owner's
 // role_ids (PROTOCOL.md 12.1a, role grants). Active reductions of each machine are folded in last.
-func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, error) {
+func compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUID) ([]Entry, error) {
 	out := []Entry{}
 	owned, err := q.ListMachinesOwnedBy(ctx, owner)
 	if err != nil {
@@ -187,7 +187,7 @@ func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 		FoldReductions(&e, granteeID, reds)
 		out = append(out, e)
 	}
-	adminEntries, err := labAdminEntries(ctx, q, owner)
+	adminEntries, err := labAdminEntries(ctx, q, admins, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -219,15 +219,8 @@ func compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 // labAdminEntries returns the "admin" entries of a current administrator: one per lab machine whose
 // signed policy lets administrators in (adminsAllowed). SSH accounts are the policy's adminsAllowed.sshAccounts;
 // services are listed only when adminsAllowed.tunnel is on. Anyone else gets none.
-func labAdminEntries(ctx context.Context, q *db.Queries, user uuid.UUID) ([]Entry, error) {
-	du, err := q.GetDirectoryUser(ctx, user)
-	if err != nil {
-		if store.IsNoRows(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if !du.Admin || du.Status != "ACTIVE" {
+func labAdminEntries(ctx context.Context, q *db.Queries, admins AdminSet, user uuid.UUID) ([]Entry, error) {
+	if !admins[user] {
 		return nil, nil
 	}
 	machines, err := q.ListAllMachines(ctx)

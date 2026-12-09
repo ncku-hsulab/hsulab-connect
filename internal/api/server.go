@@ -321,10 +321,15 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 	if du.Status != "ACTIVE" {
 		return principal{}, &problemError{status: http.StatusForbidden, code: "user_disabled", title: "User is disabled"}
 	}
-	// Administrator status is the directory mirror's flag (ACTIVE and Portal's admin), never the token's admin
-	// claim: a demotion reaches Connect with the next snapshot, while a token can still carry the old claim.
+	// Administrator status is the verified roster's (adminroster.Trust), never Portal's flag or the token's admin claim:
+	// a trust decision needs the signed roster, and a token can still carry an old claim. The roster is empty while it
+	// does not verify, so nobody is an administrator then (fail closed).
+	admins, err := s.trustedAdmins(r.Context(), q)
+	if err != nil {
+		return principal{}, err
+	}
 	return principal{
-		UserID: sub, Username: du.Username, Admin: du.Admin, RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime,
+		UserID: sub, Username: du.Username, Admin: admins[sub], RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime,
 		HasPasskey: du.HasPasskey, PasskeyKeyIDs: du.PasskeyKeyIds,
 	}, nil
 }

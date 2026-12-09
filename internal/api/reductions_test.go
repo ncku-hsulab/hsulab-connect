@@ -70,7 +70,7 @@ func TestAccessViewRoleGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	member := f.users["grantee"].id
-	if err := accessview.Recompute(t.Context(), f.st.Queries(), []uuid.UUID{member}); err != nil {
+	if err := accessview.Recompute(t.Context(), f.st.Queries(), accessview.AdminSet{}, []uuid.UUID{member}); err != nil {
 		t.Fatal(err)
 	}
 	state, err := f.st.Queries().GetAccessViewState(t.Context(), member)
@@ -82,7 +82,7 @@ func TestAccessViewRoleGrants(t *testing.T) {
 	}
 	// Someone outside the role gets nothing from it.
 	outsider := f.users["member"].id
-	if err := accessview.Recompute(t.Context(), f.st.Queries(), []uuid.UUID{outsider}); err != nil {
+	if err := accessview.Recompute(t.Context(), f.st.Queries(), accessview.AdminSet{}, []uuid.UUID{outsider}); err != nil {
 		t.Fatal(err)
 	}
 	state, err = f.st.Queries().GetAccessViewState(t.Context(), outsider)

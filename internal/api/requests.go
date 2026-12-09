@@ -665,7 +665,12 @@ func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID
 				return unauthorized("token_invalid", "recipient is not active")
 			}
 			actor = recipient
-			signerAdmin = du.Admin
+			// The token's recipient signs as an administrator only if the verified roster names them.
+			admins, err := s.trustedAdmins(ctx, q)
+			if err != nil {
+				return err
+			}
+			signerAdmin = admins[recipient]
 		}
 		req, m, err := s.loadRequestForDecision(q, r, id)
 		if err != nil {

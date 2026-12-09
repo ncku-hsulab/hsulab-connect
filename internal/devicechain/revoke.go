@@ -35,6 +35,9 @@ type RevokeOptions struct {
 	// UnsignedReason is the reason a system revocation has no document (directory, reset). A revocation of a key with no
 	// document and no reason is refused.
 	UnsignedReason string `json:"-"`
+	// Admins is the trusted administrator set (adminroster.Trust.TrustedAdmins) that the AccessView recomputes use. The
+	// caller sets it; a nil set computes no administrator entries.
+	Admins accessview.AdminSet `json:"-"`
 }
 
 // Plan returns the keys that revoking key with opts revokes (the key, and with AlsoRemoveApproved the devices it
@@ -158,7 +161,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	}
 	grantCount += len(bound)
 	for _, g := range bound {
-		if err := feedGrantRevocation(ctx, q, g.MachineID, g.ID); err != nil {
+		if err := feedGrantRevocation(ctx, q, opts.Admins, g.MachineID, g.ID); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -175,7 +178,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 				return nil, 0, err
 			}
 			grantCount++
-			if err := feedGrantRevocation(ctx, q, g.MachineID, g.ID); err != nil {
+			if err := feedGrantRevocation(ctx, q, opts.Admins, g.MachineID, g.ID); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -239,14 +242,14 @@ func revokeSessionKeysOfPasskey(ctx context.Context, q *db.Queries, userID uuid.
 
 // feedGrantRevocation announces one revoked grant to its machine and recomputes the AccessView of every user who owns
 // or holds a grant on it, in the same transaction.
-func feedGrantRevocation(ctx context.Context, q *db.Queries, machineID, grantID uuid.UUID) error {
+func feedGrantRevocation(ctx context.Context, q *db.Queries, admins accessview.AdminSet, machineID, grantID uuid.UUID) error {
 	mid := machineID
 	if _, err := store.AppendFeed(ctx, q, "revocation", &mid, map[string]any{"revocationKind": "grant", "grantId": grantID.String()}); err != nil {
 		return err
 	}
-	owners, err := accessview.OwnersOfMachine(ctx, q, machineID)
+	owners, err := accessview.OwnersOfMachine(ctx, q, admins, machineID)
 	if err != nil {
 		return err
 	}
-	return accessview.Recompute(ctx, q, owners)
+	return accessview.Recompute(ctx, q, admins, owners)
 }

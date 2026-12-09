@@ -13,12 +13,26 @@ import (
 // machine. It runs in the same transaction as the change, so the feed never shows a stale view
 // for a committed change.
 func (s *Server) refreshAccessViews(ctx context.Context, q *db.Queries, machineID uuid.UUID) error {
-	owners, err := accessview.OwnersOfMachine(ctx, q, machineID)
+	admins, err := s.trustedAdmins(ctx, q)
+	if err != nil {
+		return err
+	}
+	owners, err := accessview.OwnersOfMachine(ctx, q, admins, machineID)
 	if err != nil {
 		return internalErr(err)
 	}
-	if err := accessview.Recompute(ctx, q, owners); err != nil {
+	if err := accessview.Recompute(ctx, q, admins, owners); err != nil {
 		return internalErr(err)
 	}
 	return nil
+}
+
+// trustedAdmins is the administrator set that trust decisions and AccessView admin entries use: the verified roster's
+// administrators (adminroster.Trust). It is empty while the roster does not verify, so no administrator entry is granted.
+func (s *Server) trustedAdmins(ctx context.Context, q *db.Queries) (accessview.AdminSet, error) {
+	admins, err := s.trust.TrustedAdmins(ctx, q)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	return admins, nil
 }

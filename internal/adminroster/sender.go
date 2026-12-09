@@ -1,4 +1,5 @@
-// Package adminroster delivers the signed administrator roster to Portal (hsulab.admin-roster/1, PROTOCOL.md 3.5.6).
+// Package adminroster delivers the signed administrator roster to Portal (hsulab.admin-roster/1, PROTOCOL.md 3.5.6), and the
+// device-key revocations with it (RevocationPath).
 //
 // Connect sends the whole chain, from the genesis to the current version, in one request. Portal accepts it
 // idempotently: it verifies the chain it already holds and adds what is new. So a lost delivery costs nothing: the next
@@ -97,8 +98,34 @@ func (s *Sender) Run(ctx context.Context) {
 	}
 }
 
-// Flush sends the whole chain when there is a version to send and the gate is open. It returns how long to wait before
-// the next try (the gate, or a retry after a failure).
+// RevocationPath is Portal's bridge endpoint for the device-key revocations (protocol v0.9). Connect sends the full set on
+// every flush (at each change, and each Resync), so a relay that drops a revocation cannot make Portal miss it. Portal
+// keys each item by userId and keyId and ignores what it already holds (idempotent).
+//
+// Request: POST RevocationPath with the bridge credential, body RevocationBody:
+//
+//	{"revocations": [RevocationItem...]}
+const RevocationPath = "/api/v1/connect-bridge/revocations"
+
+// RevocationBody is the request body of RevocationPath: every revoked device key, in user and chain order.
+type RevocationBody struct {
+	Revocations []RevocationItem `json:"revocations"`
+}
+
+// RevocationItem is one revoked device key. ChainSeq and HeadHash are its position (the chain length, and the head at that
+// length). Envelope is the canonical signed hsulab.key-revocation/1 document, present when the revocation was signed.
+// Reason is the reason an unsigned revocation has no document (legacy, directory, reset); empty when signed.
+type RevocationItem struct {
+	UserID   string          `json:"userId"`
+	KeyID    string          `json:"keyId"`
+	ChainSeq uint64          `json:"chainSeq"`
+	HeadHash string          `json:"headHash"`
+	Envelope json.RawMessage `json:"envelope,omitempty"`
+	Reason   string          `json:"reason,omitempty"`
+}
+
+// Flush sends the administrator roster (when there is a version) and then the full revocation set, each when the gate is
+// open. It returns how long to wait before the next try (the gate, or a retry after a failure).
 func (s *Sender) Flush(ctx context.Context) time.Duration {
 	now := s.now()
 	if now.Before(s.gate) {
@@ -109,46 +136,74 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 		s.log.Warn("admin roster read failed", "error", err.Error())
 		return s.retry(now, 0)
 	}
-	if len(rows) == 0 {
-		return 0
+	if len(rows) > 0 {
+		body := Body{Versions: make([]json.RawMessage, 0, len(rows))}
+		for _, row := range rows {
+			body.Versions = append(body.Versions, json.RawMessage(row.Envelope))
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			s.log.Error("admin roster body failed", "error", err.Error())
+			return s.retry(now, 0)
+		}
+		if wait, ok := s.deliver(ctx, now, Path, raw, "admin roster", len(rows)); !ok {
+			return wait
+		}
 	}
-	body := Body{Versions: make([]json.RawMessage, 0, len(rows))}
-	for _, row := range rows {
-		body.Versions = append(body.Versions, json.RawMessage(row.Envelope))
-	}
-	raw, err := json.Marshal(body)
+	recs, err := LoadRevokedKeys(ctx, s.st.Queries())
 	if err != nil {
-		s.log.Error("admin roster body failed", "error", err.Error())
+		s.log.Warn("revocation read failed", "error", err.Error())
 		return s.retry(now, 0)
 	}
-	resp, err := s.portal.Post(ctx, Path, raw)
+	rev := RevocationBody{Revocations: make([]RevocationItem, 0, len(recs))}
+	for _, r := range recs {
+		rev.Revocations = append(rev.Revocations, RevocationItem{
+			UserID: r.UserID.String(), KeyID: r.KeyID, ChainSeq: r.ChainSeq, HeadHash: r.HeadHash,
+			Envelope: r.Envelope, Reason: r.Unsigned,
+		})
+	}
+	raw, err := json.Marshal(rev)
 	if err != nil {
-		s.log.Warn("admin roster delivery failed", "error", err.Error())
+		s.log.Error("revocation body failed", "error", err.Error())
 		return s.retry(now, 0)
+	}
+	if wait, ok := s.deliver(ctx, now, RevocationPath, raw, "revocations", len(recs)); !ok {
+		return wait
+	}
+	return 0
+}
+
+// deliver posts one body and applies Portal's answer to the gate. It reports ok only for a 2xx answer; otherwise it returns
+// the wait before the next try.
+func (s *Sender) deliver(ctx context.Context, now time.Time, path string, raw []byte, what string, count int) (time.Duration, bool) {
+	resp, err := s.portal.Post(ctx, path, raw)
+	if err != nil {
+		s.log.Warn(what+" delivery failed", "error", err.Error())
+		return s.retry(now, 0), false
 	}
 	switch {
 	case resp.Status >= 200 && resp.Status < 300:
 		s.failures = 0
 		s.gate = now
-		s.log.Info("admin roster delivered", "versions", len(rows))
-		return 0
+		s.log.Info(what+" delivered", "count", count)
+		return 0, true
 	case resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden:
-		s.log.Error("admin roster credential rejected by portal", "code", "credential_rejected", "status", resp.Status)
+		s.log.Error(what+" credential rejected by portal", "code", "credential_rejected", "status", resp.Status)
 		s.gate = now.Add(pause)
-		return pause
+		return pause, false
 	case resp.Status == http.StatusNotFound || resp.Status == http.StatusNotImplemented:
-		// Portal does not have the endpoint yet. The roster is kept and sent again later.
-		s.log.Warn("portal does not accept the admin roster yet", "status", resp.Status)
+		// Portal does not have the endpoint yet. The data is kept and sent again later.
+		s.log.Warn("portal does not accept "+what+" yet", "status", resp.Status)
 		s.gate = now.Add(pause)
-		return pause
+		return pause, false
 	case resp.Status == http.StatusTooManyRequests:
-		return s.retry(now, resp.RetryAfter)
+		return s.retry(now, resp.RetryAfter), false
 	case resp.Status == http.StatusBadRequest:
-		s.log.Error("admin roster refused by portal (bug or version mismatch), retrying", "code", "invalid_request", "versions", len(rows))
-		return s.retry(now, 0)
+		s.log.Error(what+" refused by portal (bug or version mismatch), retrying", "code", "invalid_request", "count", count)
+		return s.retry(now, 0), false
 	default:
-		s.log.Warn("admin roster delivery answered unexpectedly", "status", resp.Status)
-		return s.retry(now, 0)
+		s.log.Warn(what+" delivery answered unexpectedly", "status", resp.Status)
+		return s.retry(now, 0), false
 	}
 }
 

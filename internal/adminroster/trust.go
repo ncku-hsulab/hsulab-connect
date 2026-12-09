@@ -196,3 +196,25 @@ func (t *Trust) TrustedPins(ctx context.Context, q *db.Queries) ([]policy.Signer
 	pins, _, err := Pins(ctx, q, ids)
 	return pins, err
 }
+
+// TrustedAdmins returns the users the verified roster trusts as administrators: the candidates whose pins pass Pins. It
+// fails closed: while the stored roster does not verify the set is empty, so no administrator grant is computed. A
+// database error is returned.
+func (t *Trust) TrustedAdmins(ctx context.Context, q *db.Queries) (map[uuid.UUID]bool, error) {
+	pins, err := t.TrustedPins(ctx, q)
+	if errors.Is(err, ErrUnverified) {
+		return map[uuid.UUID]bool{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]bool, len(pins))
+	for _, p := range pins {
+		id, err := uuid.Parse(p.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("trusted administrator id: %w", err)
+		}
+		out[id] = true
+	}
+	return out, nil
+}

@@ -54,8 +54,12 @@ func TestFlushSendsWholeChainAscending(t *testing.T) {
 	if wait := s.Flush(ctx); wait != 0 {
 		t.Fatalf("wait %v after a delivered chain", wait)
 	}
-	if len(portal.paths) != 1 || portal.paths[0] != "/api/v1/connect-bridge/admin-roster" {
+	if len(portal.paths) != 2 || portal.paths[0] != "/api/v1/connect-bridge/admin-roster" || portal.paths[1] != adminroster.RevocationPath {
 		t.Fatalf("posts %v", portal.paths)
+	}
+	var rev adminroster.RevocationBody
+	if err := json.Unmarshal(portal.bodies[1], &rev); err != nil || rev.Revocations == nil || len(rev.Revocations) != 0 {
+		t.Fatalf("no revocations stored: the body is the full (empty) set: %s", portal.bodies[1])
 	}
 	var body struct {
 		Versions []json.RawMessage `json:"versions"`
@@ -78,8 +82,9 @@ func TestNothingStoredSendsNothing(t *testing.T) {
 	if wait := adminroster.NewSender(st, portal, quiet, nil).Flush(t.Context()); wait != 0 {
 		t.Fatalf("wait %v with no roster", wait)
 	}
-	if len(portal.paths) != 0 {
-		t.Fatal("a post was sent with no roster stored")
+	// With nothing stored the revocation body is still the full set: an empty one. Portal treats the set as authoritative.
+	if len(portal.paths) != 1 || portal.paths[0] != adminroster.RevocationPath {
+		t.Fatalf("posts %v with no roster stored, want one revocation post", portal.paths)
 	}
 }
 
@@ -114,7 +119,7 @@ func TestRefusedCredentialPausesAndRetries(t *testing.T) {
 	}
 	clock = clock.Add(2 * time.Minute)
 	portal.status = http.StatusOK
-	if wait := s.Flush(ctx); wait != 0 || len(portal.paths) != 3 {
+	if wait := s.Flush(ctx); wait != 0 || len(portal.paths) != 4 {
 		t.Fatalf("delivery after a 400 was not retried: wait %v posts %d", wait, len(portal.paths))
 	}
 }

@@ -122,7 +122,7 @@ func newFixture(t *testing.T) *fixture {
 		grantAB, f.machineA, ownerB); err != nil {
 		t.Fatalf("seed grant: %v", err)
 	}
-	if err := accessview.Recompute(ctx, st.Queries(), []uuid.UUID{ownerA, ownerB}); err != nil {
+	if err := accessview.Recompute(ctx, st.Queries(), accessview.AdminSet{}, []uuid.UUID{ownerA, ownerB}); err != nil {
 		t.Fatalf("access views: %v", err)
 	}
 
@@ -967,7 +967,7 @@ func TestRelayEndToEnd(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("upsert mount: %v", err)
 		}
-		if err := accessview.Recompute(ctx, q, []uuid.UUID{ownerA}); err != nil {
+		if err := accessview.Recompute(ctx, q, accessview.AdminSet{}, []uuid.UUID{ownerA}); err != nil {
 			t.Fatalf("recompute: %v", err)
 		}
 		f.daemonA.waitFor(t, "access view with box unmounted", func(e *controlv1.Envelope) bool {

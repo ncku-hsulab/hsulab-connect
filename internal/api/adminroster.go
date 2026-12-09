@@ -254,9 +254,6 @@ func rosterAdminIDs(raw []string) ([]uuid.UUID, error) {
 // requireRosterAdmin allows the roster to be read or changed by a directory administrator only (automation accounts
 // never sign administrator changes).
 func (s *Server) requireRosterAdmin(ctx context.Context, q *db.Queries, p principal) error {
-	if !p.Admin {
-		return forbidden("admin_required")
-	}
 	du, err := q.GetDirectoryUser(ctx, p.UserID)
 	if err != nil {
 		return internalErr(err)
@@ -264,7 +261,24 @@ func (s *Server) requireRosterAdmin(ctx context.Context, q *db.Queries, p princi
 	if du.Automation {
 		return forbidden("automation_account")
 	}
-	return nil
+	if _, err := q.GetLatestAdminRosterVersion(ctx); store.IsNoRows(err) {
+		// Bootstrap: no roster exists, so no roster administrator exists yet. Portal's flag names the genesis signers
+		// and the pinned genesis hash decides which genesis is accepted.
+		if !du.Admin || du.Status != statusActive {
+			return forbidden("admin_required")
+		}
+		return nil
+	} else if err != nil {
+		return internalErr(err)
+	}
+	if p.Admin {
+		return nil
+	}
+	// A roster that does not verify is reported as such (503), not as a missing role.
+	if err := s.trust.Check(ctx, q); err != nil {
+		return s.trustErr(err)
+	}
+	return forbidden("admin_required")
 }
 
 // listAdminRoster handles GET /admin-roster: the whole chain, ascending, the current version, and the device-key

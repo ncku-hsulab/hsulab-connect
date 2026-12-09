@@ -759,7 +759,11 @@ func (s *Server) putMount(w http.ResponseWriter, r *http.Request, p principal) {
 		}); err != nil {
 			return internalErr(err)
 		}
-		return accessview.Recompute(ctx, q, []uuid.UUID{p.UserID})
+		admins, err := s.trustedAdmins(ctx, q)
+		if err != nil {
+			return err
+		}
+		return accessview.Recompute(ctx, q, admins, []uuid.UUID{p.UserID})
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -916,8 +920,12 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "root_key_revoked"); err != nil {
 			return err
 		}
+		admins, err := s.trustedAdmins(ctx, q)
+		if err != nil {
+			return err
+		}
 		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{
-			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), UnsignedReason: "reset",
+			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), UnsignedReason: "reset", Admins: admins,
 		})
 		if err != nil {
 			return internalErr(err)

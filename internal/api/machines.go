@@ -600,7 +600,11 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 		if err := s.audit(r.Context(), q, p.UserID, &id, "machine.deleted", a.machine.Name, map[string]any{"revokedGrants": len(grants), "removedRoutes": len(routes)}); err != nil {
 			return err
 		}
-		owners, err := accessview.OwnersOfMachine(r.Context(), q, id)
+		admins, err := s.trustedAdmins(r.Context(), q)
+		if err != nil {
+			return err
+		}
+		owners, err := accessview.OwnersOfMachine(r.Context(), q, admins, id)
 		if err != nil {
 			return internalErr(err)
 		}
@@ -608,7 +612,7 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 		if err != nil || n == 0 {
 			return internalErr(fmt.Errorf("delete machine: %w", err))
 		}
-		if err := accessview.Recompute(r.Context(), q, owners); err != nil {
+		if err := accessview.Recompute(r.Context(), q, admins, owners); err != nil {
 			return internalErr(err)
 		}
 		result = map[string]any{

@@ -1205,6 +1205,21 @@ func (e CreatePendingDeviceLinkJSONBodyKind) Valid() bool {
 	}
 }
 
+// Defines values for RevocationPreview200JSONResponseBodyDocumentsDocumentType.
+const (
+	HsulabKeyRevocation1 RevocationPreview200JSONResponseBodyDocumentsDocumentType = "hsulab.key-revocation/1"
+)
+
+// Valid indicates whether the value is a known member of the RevocationPreview200JSONResponseBodyDocumentsDocumentType enum.
+func (e RevocationPreview200JSONResponseBodyDocumentsDocumentType) Valid() bool {
+	switch e {
+	case HsulabKeyRevocation1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListPendingDeviceLinks200JSONResponseBodyItemsKind.
 const (
 	ListPendingDeviceLinks200JSONResponseBodyItemsKindCLI     ListPendingDeviceLinks200JSONResponseBodyItemsKind = "CLI"
@@ -2306,6 +2321,13 @@ type JoinToken struct {
 // JoinTokenKind defines model for JoinToken.Kind.
 type JoinTokenKind string
 
+// KeyRevocationEnvelope Canonical JSON of a signed hsulab.key-revocation/1 envelope. payload is the base64url JCS document {type, userId, keyId, revokedAtChainSeq, revokedAtHeadHash, rosterVersion, issuedAt}. Exactly one signature. chains carries the user's chain proof.
+type KeyRevocationEnvelope struct {
+	Chains     *[]map[string]any `json:"chains,omitempty"`
+	Payload    string            `json:"payload"`
+	Signatures []map[string]any  `json:"signatures"`
+}
+
 // Machine defines model for Machine.
 type Machine struct {
 	Arch *string `json:"arch"`
@@ -2894,13 +2916,16 @@ type ResetChainRequest struct {
 	Root *Envelope `json:"root,omitempty"`
 }
 
-// RevokeDeviceKeyRequest defines model for RevokeDeviceKeyRequest.
+// RevokeDeviceKeyRequest Every revoked key needs its own signed hsulab.key-revocation/1 document (protocol v0.9). Get the plan and the templates from GET revoke-preview with the same options, sign each template with another live key of this chain (self path) or with a roster administrator's Passkey (admin path), set issuedAt to the signing time (accepted within 2 minutes), and attach the preview's chains. A revocation without documents is refused (422 revocation_documents_required).
 type RevokeDeviceKeyRequest struct {
 	// AlsoRemoveApproved Also revoke the devices this key approved, transitively.
 	AlsoRemoveApproved *bool `json:"alsoRemoveApproved,omitempty"`
 
 	// AlsoRevokeGrants Also revoke the still-valid grants these keys introduced.
 	AlsoRevokeGrants *bool `json:"alsoRevokeGrants,omitempty"`
+
+	// Documents One signed document per key the revocation revokes (the preview's documents, as signed). All share the preview's position.
+	Documents []KeyRevocationEnvelope `json:"documents"`
 
 	// Lost Recorded on the audit and feed items. Changes no access by itself.
 	Lost *bool `json:"lost,omitempty"`
@@ -3198,6 +3223,14 @@ type LinkPendingDeviceKeyJSONBody struct {
 		PublicKey string `json:"publicKey"`
 	} `json:"passkeyRoot,omitempty"`
 }
+
+// RevocationPreviewParams defines parameters for RevocationPreview.
+type RevocationPreviewParams struct {
+	AlsoRemoveApproved *bool `form:"alsoRemoveApproved,omitempty" json:"alsoRemoveApproved,omitempty"`
+}
+
+// RevocationPreview200JSONResponseBodyDocumentsDocumentType defines model for RevocationPreview200JSONResponseBody.Documents.Document.Type.
+type RevocationPreview200JSONResponseBodyDocumentsDocumentType string
 
 // ListPendingDeviceLinks200JSONResponseBodyItemsKind defines model for ListPendingDeviceLinks200JSONResponseBody.Items.Kind.
 type ListPendingDeviceLinks200JSONResponseBodyItemsKind string

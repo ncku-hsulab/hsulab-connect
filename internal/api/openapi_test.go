@@ -84,3 +84,81 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 		t.Errorf("api/openapi.yaml documents %s, but the server does not register it", op)
 	}
 }
+
+// TestSpecDescribesRevocationContract: the revoke request, the preview and the error codes of the signed revocation
+// contract (protocol v0.9), and the outbound bridge payloads, stay in api/openapi.yaml. A handler change that adds or
+// renames one of them fails here until the spec says so.
+func TestSpecDescribesRevocationContract(t *testing.T) {
+	raw, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths      map[string]map[string]yaml.Node `yaml:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]yaml.Node `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+		Bridge map[string]yaml.Node `yaml:"x-connect-bridge-outbound"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse openapi.yaml: %v", err)
+	}
+	type operation struct {
+		Summary   string               `yaml:"summary"`
+		Responses map[string]yaml.Node `yaml:"responses"`
+	}
+	op := func(path, method string) operation {
+		var o operation
+		node, ok := doc.Paths[path][method]
+		if !ok {
+			t.Fatalf("%s %s is not in the spec", method, path)
+		}
+		if err := node.Decode(&o); err != nil {
+			t.Fatalf("decode %s %s: %v", method, path, err)
+		}
+		return o
+	}
+	revoke := op("/device-keys/{id}/revoke", "post")
+	if _, ok := revoke.Responses["422"]; !ok {
+		t.Fatal("revokeDeviceKey does not document 422")
+	}
+	for _, code := range []string{
+		"revocation_documents_required", "revocation_document_invalid", "revocation_document_unexpected",
+		"revocation_document_duplicate", "revocation_documents_incomplete", "revocation_position_mismatch",
+		"issued_at_not_recent", "device_key_revoked",
+	} {
+		if !strings.Contains(revoke.Summary, code) {
+			t.Errorf("revokeDeviceKey does not name refusal %s", code)
+		}
+	}
+	req := doc.Components.Schemas["RevokeDeviceKeyRequest"]
+	if _, ok := req.Properties["documents"]; !ok {
+		t.Fatal("RevokeDeviceKeyRequest has no documents property")
+	}
+	if _, ok := doc.Components.Schemas["KeyRevocationEnvelope"]; !ok {
+		t.Fatal("KeyRevocationEnvelope schema is missing")
+	}
+	preview := op("/device-keys/{id}/revoke-preview", "get")
+	for _, field := range []string{"revokedAtChainSeq", "revokedAtHeadHash", "rosterVersion", "documents", "chains"} {
+		if !strings.Contains(string(mustMarshalNode(t, preview.Responses["200"])), field) {
+			t.Errorf("revoke-preview 200 does not describe %s", field)
+		}
+	}
+	for _, key := range []string{"adminRoster", "revocations"} {
+		if _, ok := doc.Bridge[key]; !ok {
+			t.Errorf("x-connect-bridge-outbound does not describe %s", key)
+		}
+	}
+}
+
+// mustMarshalNode renders a YAML node as text for containment checks.
+func mustMarshalNode(t *testing.T, n yaml.Node) []byte {
+	t.Helper()
+	out, err := yaml.Marshal(&n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
