@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -94,61 +94,47 @@ func latestRoster(ctx context.Context, q *db.Queries) (*db.AdminRosterVersion, e
 	return &row, nil
 }
 
-// activeChainRoot returns the chain root of a user's rows (its key ID and kind) when it is not revoked. A user without an
-// active chain cannot be named by a roster (admin_has_no_chain).
-func activeChainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
-	for _, k := range rows {
-		if k.ChainSeq == 0 {
-			if k.RevokedAt.Valid {
-				return "", "", false
-			}
-			return policy.KeyIDFor(k.PublicKey), k.Kind, true
-		}
-	}
-	return "", "", false
-}
-
-// rosterPins resolves the pinned chain of every user from Connect's stored chains, sorted by userId. Three 409s, each
-// listing every user concerned, in this order: no active chain (admin_has_no_chain); a root that is not a Passkey
-// (admin_root_not_passkey, M3: the roster is signed by Passkeys only); a root that Portal's directory does not list
-// among the user's passkeys (admin_root_not_in_portal, H3).
+// rosterPins resolves the pinned chain of every user (sorted by userId) with adminroster.Pins, the one rule for administrator
+// roots. Three 409s, each listing every user concerned, in this order: admin_has_no_chain, admin_root_not_passkey (M3),
+// admin_root_not_in_portal (H3). Drafts and submits refuse on any of them; trust decisions leave those users out.
 func rosterPins(ctx context.Context, q *db.Queries, ids []uuid.UUID) ([]policy.SignerChain, error) {
-	pins := make([]policy.SignerChain, 0, len(ids))
-	var missing, notPasskey, notPortal []string
-	for _, id := range ids {
-		rows, err := q.ListDeviceKeysForUser(ctx, id)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		root, kind, ok := activeChainRoot(rows)
-		if !ok {
-			missing = append(missing, id.String())
-			continue
-		}
-		if kind != "PASSKEY" {
-			notPasskey = append(notPasskey, id.String())
-			continue
-		}
-		du, err := q.GetDirectoryUser(ctx, id)
-		if err != nil && !noRows(err) {
-			return nil, internalErr(err)
-		}
-		if noRows(err) || !slices.Contains(du.PasskeyKeyIds, root) {
-			notPortal = append(notPortal, id.String())
-			continue
-		}
-		pins = append(pins, policy.SignerChain{UserID: id.String(), RootKeyID: root})
+	pins, rej, err := adminroster.Pins(ctx, q, ids)
+	if err != nil {
+		return nil, internalErr(err)
 	}
 	switch {
-	case len(missing) > 0:
-		return nil, rosterConflict("admin_has_no_chain", "an administrator has no active chain to sign with", rosterUserIDs(missing))
-	case len(notPasskey) > 0:
-		return nil, rosterConflict("admin_root_not_passkey", "an administrator's chain root must be a Passkey", rosterUserIDs(notPasskey))
-	case len(notPortal) > 0:
-		return nil, rosterConflict("admin_root_not_in_portal", "an administrator's chain root is not one of the Passkeys Portal lists for the user", rosterUserIDs(notPortal))
+	case len(rej.NoChain) > 0:
+		return nil, rosterConflict("admin_has_no_chain", "an administrator has no active chain to sign with", rosterUserIDs(rej.NoChain))
+	case len(rej.NotPasskey) > 0:
+		return nil, rosterConflict("admin_root_not_passkey", "an administrator's chain root must be a Passkey", rosterUserIDs(rej.NotPasskey))
+	case len(rej.NotPortal) > 0:
+		return nil, rosterConflict("admin_root_not_in_portal", "an administrator's chain root is not one of the Passkeys Portal lists for the user", rosterUserIDs(rej.NotPortal))
 	}
-	slices.SortFunc(pins, func(a, b policy.SignerChain) int { return strings.Compare(a.UserID, b.UserID) })
 	return pins, nil
+}
+
+// trustErr maps a refused trust decision to 503 admin_roster_unverified (fail closed). Other errors pass through.
+func (s *Server) trustErr(err error) error {
+	if errors.Is(err, adminroster.ErrUnverified) {
+		return &problemError{
+			status: http.StatusServiceUnavailable, code: "admin_roster_unverified",
+			title: "The administrator roster does not verify; administrator decisions are refused",
+		}
+	}
+	return err
+}
+
+// rosterIssuedMaxAge and issuedAtFutureSkew bound a roster version's issuedAt at acceptance. The protocol no longer
+// checks the clock when a stored chain is replayed, so acceptance is the only place a stale version is refused.
+const rosterIssuedMaxAge = 2 * time.Minute
+
+// checkRosterIssuedAt requires issuedAt to be at most rosterIssuedMaxAge before, and issuedAtFutureSkew after, Connect's clock.
+func (s *Server) checkRosterIssuedAt(issued time.Time) error {
+	d := s.now().Sub(issued)
+	if d > rosterIssuedMaxAge || d < -issuedAtFutureSkew {
+		return unprocessable("issued_at_not_recent", "the roster's issuedAt must be at most 2 minutes old and at most 30 seconds ahead of Connect's clock")
+	}
+	return nil
 }
 
 // checkRosterMembers applies the directory rules to the administrators of one version. Every pinned root must still be the
@@ -324,6 +310,10 @@ func (s *Server) draftAdminRoster(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, err)
 		return
 	}
+	if err := s.trust.Check(ctx, q); err != nil {
+		s.fail(w, s.trustErr(err))
+		return
+	}
 	raw, err := readRaw(r)
 	if err != nil {
 		s.fail(w, err)
@@ -414,6 +404,10 @@ func (s *Server) submitAdminRoster(w http.ResponseWriter, r *http.Request, p pri
 	q := s.st.Queries()
 	if err := s.requireRosterAdmin(ctx, q, p); err != nil {
 		s.fail(w, err)
+		return
+	}
+	if err := s.trust.Check(ctx, q); err != nil {
+		s.fail(w, s.trustErr(err))
 		return
 	}
 	raw, err := readRaw(r)
@@ -511,6 +505,9 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 			return 0, "", rejectRoster(cur, err)
 		}
 	}
+	if err := s.checkRosterIssuedAt(next.IssuedAt.Time); err != nil {
+		return 0, "", err
+	}
 	if err := s.checkRosterSignatureIsCallers(ctx, q, p, env, sessions); err != nil {
 		return 0, "", err
 	}
@@ -531,6 +528,10 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 			return 0, "", rosterVersionConflict(latest, errors.New("concurrent update"))
 		}
 		return 0, "", internalErr(err)
+	}
+	// The stored chain, with this version, must still verify. Otherwise the transaction rolls back (fail closed).
+	if err := s.trust.Check(ctx, q); err != nil {
+		return 0, "", s.trustErr(err)
 	}
 	if err := s.audit(ctx, q, p.UserID, nil, "admin_roster.accepted", fmt.Sprintf("version %d", stored), map[string]any{
 		"version": stored, "hash": next.Hash, "signer": p.UserID.String(),

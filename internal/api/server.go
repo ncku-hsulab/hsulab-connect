@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
@@ -92,6 +93,8 @@ type Server struct {
 	ssh      SSHSigner
 	limits   *limiter
 	now      func() time.Time
+	// trust decides which administrators may sign for lab machines and refuses while the stored roster does not verify.
+	trust *adminroster.Trust
 }
 
 // Deps are the collaborators passed to New.
@@ -113,11 +116,16 @@ func New(cfg Config, d Deps) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{
+	s := &Server{
 		st: d.Store, verifier: d.Verifier, cfg: cfg, log: log, metrics: d.Metrics, ssh: d.SSH,
 		limits: newLimiter(now), now: now,
 	}
+	s.trust = &adminroster.Trust{V: s.policyVerifier(), Pin: s.rosterGenesisPin(), Log: log}
+	return s
 }
+
+// Trust returns the administrator trust gate, for the metrics endpoint's refusal counter.
+func (s *Server) Trust() *adminroster.Trust { return s.trust }
 
 // Handler returns the HTTP handler with CORS applied to every route.
 func (s *Server) Handler() http.Handler {

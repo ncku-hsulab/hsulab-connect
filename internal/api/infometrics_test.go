@@ -72,7 +72,7 @@ func TestInfoMetricsActivityAndCache(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]uuid.UUID{active})
 	}))
 	defer relay.Close()
-	h := InfoMetricsHandler(st.Queries(), NewRelayMetrics(relay.URL, relay.Client()))
+	h := InfoMetricsHandler(st.Queries(), NewRelayMetrics(relay.URL, relay.Client()), nil)
 	scrape := func() string {
 		t.Helper()
 		resp := httptest.NewRecorder()

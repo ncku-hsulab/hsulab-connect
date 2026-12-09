@@ -742,29 +742,15 @@ func (s *Server) genesisSigners(ctx context.Context, q *db.Queries, enr db.Machi
 	}
 }
 
-// adminSignerChains lists the current administrator chains (admin and ACTIVE in the directory
-// mirror) with the display name of each. An administrator without a chain root cannot sign and is
-// left out.
+// adminSignerChains lists the administrator chains that may sign for a lab machine: the trusted pins of
+// adminroster.Trust (the same rule as roster pins, and refused while the stored roster does not verify). Each carries
+// the display name of its user.
 func (s *Server) adminSignerChains(ctx context.Context, q *db.Queries) ([]policy.SignerChain, []signerInfo, error) {
-	admins, err := q.ListActiveAdminUsers(ctx)
+	pins, err := s.trust.TrustedPins(ctx, q)
 	if err != nil {
-		return nil, nil, internalErr(err)
+		return nil, nil, s.trustErr(err)
 	}
-	var pins []policy.SignerChain
-	var infos []signerInfo
-	for _, u := range admins {
-		rows, err := q.ListDeviceKeysForUser(ctx, u.ID)
-		if err != nil {
-			return nil, nil, internalErr(err)
-		}
-		root, ok := chainRootKeyID(rows)
-		if !ok {
-			continue
-		}
-		pins = append(pins, policy.SignerChain{UserID: u.ID.String(), RootKeyID: root})
-		infos = append(infos, signerInfo{UserID: u.ID.String(), Name: displayName(u), RootKeyID: root})
-	}
-	return pins, infos, nil
+	return pins, s.signerList(ctx, q, pins), nil
 }
 
 // signerInfo is one signer shown to the approver: who, and which chain root.

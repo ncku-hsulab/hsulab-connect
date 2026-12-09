@@ -882,15 +882,15 @@ func (s *Server) notifyMachineBecameLab(ctx context.Context, q *db.Queries, mach
 	if !s.cfg.AuthorityNotify {
 		return nil
 	}
-	admins, err := q.ListActiveAdminUsers(ctx)
+	pins, err := s.trust.TrustedPins(ctx, q)
 	if err != nil {
-		return internalErr(err)
+		return s.trustErr(err)
 	}
-	for _, u := range admins {
+	for _, sg := range pins {
 		if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
-			ID:        fmt.Sprintf("%s:%s:%d:%s", notifybridge.TopicMachineBecameLab, machineID, version, u.ID),
+			ID:        fmt.Sprintf("%s:%s:%d:%s", notifybridge.TopicMachineBecameLab, machineID, version, sg.UserID),
 			Topic:     notifybridge.TopicMachineBecameLab,
-			Recipient: u.ID.String(),
+			Recipient: sg.UserID,
 			Data:      map[string]any{"machineId": machineID.String(), "machineName": name},
 		}); err != nil {
 			return internalErr(err)

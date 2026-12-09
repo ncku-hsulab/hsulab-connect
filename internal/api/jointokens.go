@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -90,7 +91,7 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 		if tok.IssuedBy != p.UserID.String() {
 			return forbidden("issuer_mismatch")
 		}
-		if err := validateAdminSigners(ctx, q, tok.Signers); err != nil {
+		if err := s.validateAdminSigners(ctx, q, tok.Signers); err != nil {
 			return err
 		}
 		sig, err := policy.DecodeBase64URL(env.Signatures[0].Signature)
@@ -133,32 +134,22 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 
 // validateAdminSigners checks that every signer of a join token is a current administrator whose
 // pinned chain root is that user's chain root and is not revoked (PROTOCOL.md 12.1, "Lab genesis").
-func validateAdminSigners(ctx context.Context, q *db.Queries, signers []policy.SignerChain) error {
+func (s *Server) validateAdminSigners(ctx context.Context, q *db.Queries, signers []policy.SignerChain) error {
+	trusted, err := s.trust.TrustedPins(ctx, q)
+	if err != nil {
+		return s.trustErr(err)
+	}
 	for _, sg := range signers {
-		uid, err := uuid.Parse(sg.UserID)
-		if err != nil {
+		if _, err := uuid.Parse(sg.UserID); err != nil {
 			return unprocessable("signer_invalid", "signer userId")
 		}
-		du, err := q.GetDirectoryUser(ctx, uid)
-		if err != nil {
-			if noRows(err) {
-				return unprocessable("signer_not_admin", "a signer is not a known directory user")
-			}
-			return internalErr(err)
+		// The administrator rule is the trusted pin set (adminroster.Trust), the same one the roster uses.
+		pinned := slices.IndexFunc(trusted, func(t policy.SignerChain) bool { return t.UserID == sg.UserID })
+		if pinned < 0 {
+			return unprocessable("signer_not_admin", "every join token signer must be an active administrator with a Passkey root")
 		}
-		if !du.Admin || du.Status != "ACTIVE" {
-			return unprocessable("signer_not_admin", "every join token signer must be an active administrator")
-		}
-		rows, err := q.ListDeviceKeysForUser(ctx, uid)
-		if err != nil {
-			return internalErr(err)
-		}
-		root, ok := chainRootKeyID(rows)
-		if !ok || root != sg.RootKeyID {
+		if trusted[pinned].RootKeyID != sg.RootKeyID {
 			return unprocessable("signer_root_mismatch", "a signer's chainRootKeyId is not its chain root")
-		}
-		if rows[0].RevokedAt.Valid {
-			return unprocessable("signer_root_revoked", "a signer's chain root is revoked")
 		}
 	}
 	return nil
@@ -178,7 +169,7 @@ func (s *Server) redeemJoinToken(ctx context.Context, q *db.Queries, secret stri
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if err := validateAdminSigners(ctx, q, signers); err != nil {
+	if err := s.validateAdminSigners(ctx, q, signers); err != nil {
 		return uuid.Nil, err
 	}
 	n, err := q.IncrementJoinTokenUses(ctx, tok.ID)
@@ -205,7 +196,7 @@ func (s *Server) joinTokenSigners(ctx context.Context, q *db.Queries, tokenID uu
 	if err != nil {
 		return nil, err
 	}
-	if err := validateAdminSigners(ctx, q, signers); err != nil {
+	if err := s.validateAdminSigners(ctx, q, signers); err != nil {
 		return nil, err
 	}
 	return signers, nil

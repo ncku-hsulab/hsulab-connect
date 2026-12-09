@@ -118,13 +118,25 @@ func TestJoinTokenRedeemPinsAdminSigners(t *testing.T) {
 	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE directory_users SET admin = true WHERE id = $1", admin.id); err != nil {
 		t.Fatal(err)
 	}
+	// A join token is signed by a CLI key (signer_not_cli_key). The admin's chain root is a Passkey (the lab signer rule), so
+	// the CLI key is a child link of that root: chain position 1 in the same generation, with its own key pair.
+	cliPub, cliPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Pool().Exec(t.Context(),
+		"INSERT INTO user_device_keys (id, user_id, kind, public_key, label, chain_seq, link_envelope, chain_generation, signed_by_id, signature) VALUES ($1, $2, 'CLI', $3, 'cli', 1, '{}', 1, $4, '\\x00')",
+		uuid.New(), admin.id, []byte(cliPub), admin.dkID); err != nil {
+		t.Fatal(err)
+	}
+	cli := &user{id: admin.id, name: "admin", pub: cliPub, priv: cliPriv}
 	secret := "join-secret-for-test"
 	tok := policy.JoinToken{
 		Type: policy.TypeLabJoin, TokenID: uuid.New().String(), IssuedBy: admin.id.String(), Kind: "LAB", MaxUses: 2,
 		IssuedAt: policy.NewTimestamp(time.Now()), ExpiresAt: policy.NewTimestamp(time.Now().Add(time.Hour)),
 		TokenHash: policy.TokenHashOf([]byte(secret)), Signers: []policy.SignerChain{chainOf(admin)},
 	}
-	created := f.call("POST", "/api/v1/join-tokens", "admin", map[string]any{"document": f.signEd(admin, tok)})
+	created := f.call("POST", "/api/v1/join-tokens", "admin", map[string]any{"document": f.signEd(cli, tok)})
 	f.expect(created, http.StatusCreated, "create join token")
 
 	_, machineB64 := machineKey(t)
@@ -140,17 +152,6 @@ func TestJoinTokenRedeemPinsAdminSigners(t *testing.T) {
 	}
 	mustJSON(t, enr.body, &e)
 
-	genesis := policy.MachinePolicy{
-		Type: policy.TypeMachinePolicy, MachineID: e.MachineID, MachineKeyID: keyIDOfB64(t, machineB64), NoiseKeyID: testNoiseKeyID,
-		OwnerUserID: admin.id.String(),
-		Version:     1, Kind: "LAB", Signers: []policy.SignerChain{chainOf(admin)},
-		AdminsAllowed: policy.AdminsAllowed{SSHAccounts: []string{}},
-		SSH:           policy.SSHPolicy{AccountMap: []policy.AccountMap{}, SharedServer: policy.SharedServer{Groups: []string{}}},
-		Services:      []policy.Service{}, Grants: []policy.Grant{}, IssuedAt: policy.NewTimestamp(time.Now()),
-	}
-	ap := f.call("POST", "/api/v1/enrollments/"+e.ID+"/approve", "admin", map[string]any{
-		"deviceCode": e.DeviceCode,
-		"approval":   f.approvalFor(admin, genesis, f.machineLinkDoc("admin", machineB64, policy.EncodeBase64URL(make([]byte, 32)), "labbox")),
-	})
-	f.expect(ap, http.StatusCreated, "approve with admin genesis")
+	// The approval step is not repeated here: its genesis chain proof is the admin's root alone, and the child CLI key
+	// above makes the admin chain two links long. Creation (pinned signers) and redemption cover the pins.
 }

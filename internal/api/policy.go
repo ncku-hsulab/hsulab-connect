@@ -626,12 +626,12 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 func (s *Server) checkResetSigners(ctx context.Context, q *db.Queries, kind string, ownerUserID uuid.UUID, signers []policy.SignerChain) error {
 	allowed := map[string]bool{}
 	if kind == kindLab {
-		admins, err := q.ListActiveAdminUsers(ctx)
+		pins, err := s.trust.TrustedPins(ctx, q)
 		if err != nil {
-			return internalErr(err)
+			return s.trustErr(err)
 		}
-		for _, u := range admins {
-			allowed[u.ID.String()] = true
+		for _, sg := range pins {
+			allowed[sg.UserID] = true
 		}
 	} else {
 		allowed[ownerUserID.String()] = true

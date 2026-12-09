@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -427,4 +428,46 @@ func TestSnapshotKeepsDeviceRevocationAfterFeedRetention(t *testing.T) {
 		return
 	}
 	t.Fatalf("snapshot has no device_key revocation for %s after the feed items were deleted", keyID)
+}
+
+// TestAdminRosterFailsClosedWhenStoredChainDoesNotVerify: a stored version that does not verify refuses roster drafts with
+// 503 admin_roster_unverified, instead of only being logged at startup (H5).
+func TestAdminRosterFailsClosedWhenStoredChainDoesNotVerify(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	rosterRoot(t, f, alice)
+	setAdmins(t, f, alice)
+	draft := rosterDraft(t, f, alice, alice)
+	if status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)}); status != http.StatusCreated {
+		t.Fatalf("genesis: %d %s", status, body)
+	}
+	// A version that does not decode is stored behind the good one (the append-only trigger allows inserts).
+	if _, err := f.st.Pool().Exec(t.Context(),
+		"INSERT INTO admin_roster_versions (version, hash, envelope, issued_at, signer_user_id) VALUES (2, 'corrupt', '\\x7b7d', now(), $1)", alice.id); err != nil {
+		t.Fatal(err)
+	}
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster/drafts", alice, map[string]any{"admins": []string{alice.id.String()}})
+	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "admin_roster_unverified") {
+		t.Fatalf("draft over an unverified chain: %d %s, want 503 admin_roster_unverified", status, body)
+	}
+	status, body = f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
+	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "admin_roster_unverified") {
+		t.Fatalf("submit over an unverified chain: %d %s, want 503 admin_roster_unverified", status, body)
+	}
+}
+
+// TestAdminRosterRefusesStaleIssuedAt: a version whose issuedAt is more than 2 minutes old at acceptance is refused, because
+// the protocol no longer checks the clock when a stored chain is replayed (H5, roster freshness).
+func TestAdminRosterRefusesStaleIssuedAt(t *testing.T) {
+	clock := time.Now()
+	f := newPKFixtureOpts(t, func(c *api.Config) { c.Now = func() time.Time { return clock } })
+	alice := f.addUser("alice", true)
+	rosterRoot(t, f, alice)
+	setAdmins(t, f, alice)
+	draft := rosterDraft(t, f, alice, alice)
+	clock = clock.Add(3 * time.Minute)
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
+	if status != http.StatusUnprocessableEntity || !strings.Contains(string(body), "issued_at_not_recent") {
+		t.Fatalf("stale roster: %d %s, want 422 issued_at_not_recent", status, body)
+	}
 }
