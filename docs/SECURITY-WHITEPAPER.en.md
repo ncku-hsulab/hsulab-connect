@@ -138,7 +138,7 @@ The final check is always the target machine's `hsulabd`. Connect and the relay 
 | Approval on another device | A signed-in device approves the new sign-in (§3.3). |
 | Email code | Fallback. 8 digits, 10 minutes, 5 attempts; stored as an HMAC digest and compared in constant time; 60-second cooldown and a daily cap per purpose. Cloudflare Turnstile runs on the email step. |
 | GitHub, Discord | Linked accounts. Provider IDs are unique; an email match never merges accounts. |
-| Authenticator app (TOTP), recovery codes | Additional factors. A recovery-code sign-in may only set up a replacement factor. |
+| Authenticator app (TOTP), recovery codes | Additional factors. A recovery-code sign-in is a member session without administrator rights or other high-risk actions; it may set up a replacement factor. After an administrator resets MFA, the session may only set up a new factor (5 minutes, no roles). |
 
 The sign-in page answers the same way for unknown accounts. Portal is also an OIDC and SAML identity provider for lab applications; OIDC grants are bound to the central session and re-checked on refresh, token exchange and UserInfo.
 
