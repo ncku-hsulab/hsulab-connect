@@ -135,6 +135,7 @@ produces the same bytes for documents restricted to integers and strings, which 
 | `hsulab.join-token/1` | issuer's CLI device key (Ed25519) | `AcceptJoinToken` | §4.3 |
 | `hsulab.grant-notice/1` | machine key (Ed25519) | `AcceptGrantNotice` | §4.4 |
 | `hsulab.host-keys/1` | machine key (Ed25519) | `AcceptHostKeys` | §4.5 |
+| `hsulab.admin-roster/1` | one administrator of the previous version (Passkey or delegated session key) | `Verifier.AcceptGenesisRoster`, `AcceptRoster` | §3.5.6 |
 
 #### 3.5.1 Machine policy (`hsulab.machine-policy/1`)
 
@@ -176,6 +177,41 @@ forge one.
 
 `{type, machineId, issuedAt, hostKeys: [{algorithm, publicKey (OpenSSH text)}]}`. Clients pin the
 keys in `known_hosts`, so there is no trust-on-first-use.
+
+#### 3.5.6 Administrator roster (`hsulab.admin-roster/1`)
+
+`{type, version, prevHash, admins: [{userId, chainRootKeyId}], issuedAt}`. `admins` is sorted by `userId`, unique, and holds
+1 to 64 entries. Version 1 is the genesis and has no `prevHash`. Every later version names the hash of the previous payload
+(`RosterHash`: base64url SHA-256 of the signed payload bytes). The protocol module implements it as `AdminRoster` in
+`pkg/policy/roster.go` (v0.7.0).
+
+Signer rule. Each envelope is signed by one administrator of the previous version. The genesis is signed by one of the
+administrators it names. The signature is a Passkey, or a browser session key that a Passkey delegated, inside the high-risk
+window of 12.3 (dated by the roster's `issuedAt`). A plain device key is refused (`roster_signer_not_passkey`). Connect also
+requires every signature to come from the submitting administrator's own keys (`roster_signer_not_caller`), so a version is
+one administrator's act.
+
+Content rules that Connect checks before it stores a version (409 codes, see `POST /admin-roster`):
+
+- The genesis names exactly the current directory administrators (ACTIVE, `admin`, not an automation account):
+  `roster_genesis_mismatch`.
+- A later version names only ACTIVE, non-automation users; at least one remains; the set differs from the current one:
+  `roster_admin_invalid`, `roster_unchanged`.
+- Every named user has an active chain whose root is that user's `chainRootKeyId` (`admin_has_no_chain`,
+  `roster_root_mismatch`).
+- Chain position: `version == current+1`, `prevHash` is the current hash, and `issuedAt` is not before the current version
+  (`roster_version_conflict` for a repeat, a gap or a wrong `prevHash`).
+
+Use. hsulabd pins the hash of version 1 in its release; a machine trusts a roster only when its chain replays from that hash.
+That pin is the trust anchor. Connect's own genesis check trusts the first genesis it receives and enforces only the content
+rules above. Portal derives its administrator role from the latest verified version. Connect and Portal never sign roster
+versions.
+
+Storage and delivery. Connect stores accepted versions append-only in `admin_roster_versions` (a trigger refuses UPDATE and
+DELETE) and serves them with `GET /api/v1/admin-roster`. It sends the whole chain to Portal after each stored version and
+every ten minutes (`internal/adminroster`). The request is described in that package: `POST /api/v1/connect-bridge/admin-roster`
+with the bridge bearer and body `{"versions": [Envelope]}`, ascending from the genesis. Portal's acceptance is idempotent.
+Every accepted version writes an `admin_roster.accepted` audit event (version, hash, signer, added and removed userIds).
 
 ## 4. Chain rules
 
@@ -2669,3 +2705,20 @@ public Services and ingress routes. In Grafana, join machine labels on `machine_
 on `user_id` and route labels on `route_id`. For owner usernames, match `owner_user_id` from
 `hsulab_connect_machine_info` to `user_id` from `hsulab_connect_user_info`. Deduplicate the info
 series across API replicas before joining.
+
+### 12.10 Portal certificate bound to its own tunnel (2026-12-09, owner decision, hsulabd side)
+
+Decided by the owner on 2026-12-09. The SSH certificate that Portal issues for an administrator's login is accepted only on
+the tunnel of that same requester:
+
+- hsulabd's sshd resolves principals through `AuthorizedPrincipalsCommand`, which receives `%C` (the connection). The command
+  returns the certificate's principal only when the verified requester of that tunnel is the certificate's user.
+- A direct LAN login with a Portal certificate, one that does not come through a tunnel, is refused.
+- hsulabd closes a live tunnel when its grant, its user or the user's administrator status is revoked. The revocation comes
+  from the same records that Connect already delivers (8.5, revocations), so a roster change or a grant revocation ends
+  the session without waiting for the certificate to expire.
+
+Status. The rules belong to hsulabd (`hsulab-cli`) and sshd configuration; this repository has no `%C` hook. What Connect
+already provides for them: the certificate's key ID is `userId:grantId:deviceKey` (`internal/api/ssh.go`), so the user is
+recoverable from the certificate, and the principals are the login accounts that the grant maps. The relay verifies the
+tunnel's requester.
