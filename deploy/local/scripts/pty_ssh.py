@@ -1,5 +1,5 @@
 # DEV ONLY. Runs a command on a pseudo-terminal and answers the account creation prompt with y, so the
-# TTY y/N path of `hsulab ssh` (which reads /dev/tty) runs as it does for a person at a keyboard.
+# TTY y/N path of `hsulab connect ssh` (which reads /dev/tty) runs as it does for a person at a keyboard.
 import os
 import pty
 import select

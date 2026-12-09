@@ -202,7 +202,7 @@ Administrator is a Portal role. The former signed administrator roster (`hsulab.
 
 On a lab machine, current administrators can log in as `root` with a Connect certificate. The set follows the directory live: removing an administrator ends their open streams. The administrator who enrolled a lab machine is recorded as the enroller only.
 
-A machine can be handed to another member or to the lab. A handover is one signed policy version; when the target is a person, they accept with their own signature first (`PROTOCOL.md` §12.1b, `pkg/policy/handover.go`). If the owner has lost every signing device, root on the machine is the last trust anchor: `hsulab machine reset-lock` re-pins the machine to a new chain with the machine's own key.
+A machine can be handed to another member or to the lab. A handover is one signed policy version; when the target is a person, they accept with their own signature first (`PROTOCOL.md` §12.1b, `pkg/policy/handover.go`). If the owner has lost every signing device, root on the machine is the last trust anchor: `hsulab connect machine reset-lock` re-pins the machine to a new chain with the machine's own key.
 
 ### 4.4 Personal machines: increases signed, reductions instant
 
@@ -223,7 +223,7 @@ Owner reductions are folded into the next signed policy. A policy version clears
 
 ### 4.5 Machine keys
 
-Each enrolled machine is linked into its owner's chain as a MACHINE key. That key may forward only to **services the target's policy declares**, on the owner's other personal machines and through grants with forwarding. It never gets SSH, administrator access, arbitrary ports or owner access to lab machines (`PROTOCOL.md` §12.22, §12.24). Root on one machine therefore cannot pivot to the owner's other machines beyond their declared services. `hsulab ssh` and `hsulab connect port` use the person's own device key through their own tunnel.
+Each enrolled machine is linked into its owner's chain as a MACHINE key. That key may forward only to **services the target's policy declares**, on the owner's other personal machines and through grants with forwarding. It never gets SSH, administrator access, arbitrary ports or owner access to lab machines (`PROTOCOL.md` §12.22, §12.24). Root on one machine therefore cannot pivot to the owner's other machines beyond their declared services. `hsulab connect ssh` and `hsulab connect port` use the person's own device key through their own tunnel.
 
 ---
 

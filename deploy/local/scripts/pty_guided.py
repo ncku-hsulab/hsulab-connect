@@ -1,4 +1,4 @@
-# DEV ONLY. Drives `hsulab machine add` (no flags) on a pseudo-terminal, the way a person at a keyboard would:
+# DEV ONLY. Drives `hsulab connect machine add` (no flags) on a pseudo-terminal, the way a person at a keyboard would:
 # it answers the TTY prompts, records everything the program prints, and can send SIGINT to the process group
 # at a chosen prompt. Usage: pty_guided.py SCENARIO   (the transcript goes to stdout)
 #   happy     this computer, default name, enrolls
@@ -13,7 +13,7 @@ import sys
 import time
 
 scenario = sys.argv[1]
-argv = ["hsulab", "machine", "add"]
+argv = ["hsulab", "connect", "machine", "add"]
 # Each step: (text to wait for, what to send). A send of None means "send SIGINT to the process group".
 steps = {
     "happy": [("要加入哪台", "1\n"), ("機器名稱 (", "\n"), ("已加入", None)],
@@ -54,7 +54,7 @@ while time.time() < deadline:
 _, status = os.waitpid(pid, 0)
 code = os.waitstatus_to_exitcode(status)
 text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode(errors="replace"))
-sys.stdout.write(f"$ hsulab machine add   (scenario {scenario}, driven on a pseudo-terminal)\n")
+sys.stdout.write(f"$ hsulab connect machine add   (scenario {scenario}, driven on a pseudo-terminal)\n")
 sys.stdout.write(text)
 for line in sent_at:
     sys.stdout.write(f"\n[driver] {line}\n")

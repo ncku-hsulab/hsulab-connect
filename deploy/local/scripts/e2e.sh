@@ -172,7 +172,7 @@ wait "$pk_pid" 2>/dev/null
 check "Connect API accepts the P6 token (machine list)" X -u alice \
   -e HSULAB_PORTAL=https://portal.hsulab.net -e HSULAB_CONNECT=http://connect-api:8080/api/v1 \
   -e HSULAB_CREDENTIAL_STORE=file -e HSULAB_CONFIG_DIR=/home/alice/.config/hsulab -e HSULAB_NO_TTY=1 \
-  laptop hsulab machine list -o json
+  laptop hsulab connect machine list -o json
 
 # --- 6. Enrollment: method B for machine-a, method A for machine-b and the laptop --------------
 # The CLI runs as alice on the laptop. machine-a and machine-b are enrolled as root, as on real machines.
@@ -186,7 +186,7 @@ alice() { # alice [-e VAR=VALUE]... COMMAND...: run as alice on the laptop
 ADD_PID=""
 enroll_a() { # enroll_a CONTAINER NAME: method A. owner-b approves with the CLI device key (approval helper).
   local ct=$1 name=$2 code="" ident
-  C exec -T -e HSULAB_CONNECT=http://connect-api:8080/api/v1 "$ct" hsulab machine add --code --name "$name" --yes \
+  C exec -T -e HSULAB_CONNECT=http://connect-api:8080/api/v1 "$ct" hsulab connect machine add --code --name "$name" --yes \
     >"$logs/enroll-$name-add.log" 2>&1 &
   ADD_PID=$!
   for _ in $(seq 1 30); do
@@ -198,8 +198,8 @@ enroll_a() { # enroll_a CONTAINER NAME: method A. owner-b approves with the CLI 
     >"$logs/approve-$name.log" 2>&1 || true
   grep -q -- '--- PASS: TestE2EApproveMethodA' "$logs/approve-$name.log"
 }
-online() { [ "$(alice sh -c "hsulab machine list -o json | jq '[.[] | select(.online)] | length'")" -ge 3 ]; }
-machine_id() { alice sh -c "hsulab machine list -o json | jq -r '.[] | select(.name==\"$1\") | .id'"; }
+online() { [ "$(alice sh -c "hsulab connect machine list -o json | jq '[.[] | select(.online)] | length'")" -ge 3 ]; }
+machine_id() { alice sh -c "hsulab connect machine list -o json | jq -r '.[] | select(.name==\"$1\") | .id'"; }
 upload_policy() { # upload_policy NAME PATCH_JSON
   local id; id=$(machine_id "$1")
   alice -e E2E_POLICY_MACHINE="$id" -e E2E_POLICY_PATCH="$2" sh -c 'cd /tmp && ./e2e.test -test.run TestE2EUploadPolicy -test.v' \
@@ -209,7 +209,7 @@ upload_policy() { # upload_policy NAME PATCH_JSON
 
 enroll_a_ok=0
 if check "enroll machine-a with method B (machine add --ssh from laptop)" \
-  alice hsulab machine add --name machine-a --ssh root@machine-a; then
+  alice hsulab connect machine add --name machine-a --ssh root@machine-a; then
   enroll_a_ok=1
 fi
 
@@ -230,7 +230,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   check "owner-b publishes web:8888 on machine-b (signed policy v2)" upload_policy machine-b \
     '{"services":[{"name":"web","protocol":"TCP","port":8888,"publicRoute":false}]}'
   inventory_ok() {
-    for m in machine-a machine-b; do alice sh -c "hsulab machine show $m -o json | jq -e '.inventory.cpuCores > 0'" >/dev/null || return 1; done
+    for m in machine-a machine-b; do alice sh -c "hsulab connect machine show $m -o json | jq -e '.inventory.cpuCores > 0'" >/dev/null || return 1; done
   }
   # Auto-mount: the laptop daemon mounts both services on loopback aliases (127.77.x.y) with hosts names.
   mounts_ready() {
@@ -265,7 +265,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   ssh_on_patch='{"ssh":{"enabled":true,"portalCert":false,"accountMap":[],"sharedServer":{"enabled":false,"groups":[]}}}'
   ssh_policy_on() { upload_policy machine-a "$ssh_on_patch" && upload_policy machine-b "$ssh_on_patch"; }
   check "owner turns SSH on for machine-a and machine-b (signed policy v3)" ssh_policy_on
-  check "hsulab ssh setup writes the managed block on the laptop (alice)" alice hsulab ssh setup
+  check "hsulab connect ssh setup writes the managed block on the laptop (alice)" alice hsulab connect ssh setup
   ssh_as_alice() { alice ssh -o BatchMode=yes -o ConnectTimeout=20 -i /e2e/ssh/id_ed25519 "$@"; }
   ssh_hostname_ok() { ssh_as_alice root@machine-a.ssh.hsulab.internal hostname 2>/dev/null | grep -qx machine-a; }
   check "ssh machine-a.ssh.hsulab.internal runs a command (ProxyCommand, no certificate)" wait_for ssh 120 ssh_hostname_ok
@@ -341,7 +341,7 @@ if [ "$enroll_a_ok" = 1 ]; then
 
   # Wildcard listeners (PROTOCOL.md 12.1a, known limitation): a local 0.0.0.0:8888 on the laptop makes
   # the loopback alias for web.machine-a:8888 fail on Linux. The mount reports it, and
-  # `hsulab connect on web.machine-a --port 18888` moves the mount to another local port.
+  # `hsulab connect service mount web.machine-a --port 18888` moves the mount to another local port.
   wild_start() { C exec -d laptop sh -c 'exec python3 -m http.server 8888 --bind 0.0.0.0 --directory /srv/www >/var/log/wild-8888.log 2>&1'; }
   wild_up() { X laptop curl -fsS -m 3 http://127.0.0.1:8888/ >/dev/null; }
   wild_problem_ok() {
@@ -349,10 +349,10 @@ if [ "$enroll_a_ok" = 1 ]; then
   }
   # Both web mounts sit on 127.77.x.y:8888 here, and Linux refuses a wildcard bind while a specific
   # address holds the port (and the reverse), so both mounts are switched off before the listener starts.
-  wild_mount_on() { alice hsulab connect off web.machine-a && alice hsulab connect off web.machine-b && wild_start && wait_for wild 20 wild_up && alice hsulab connect on web.machine-a && wait_for wildp 15 wild_problem_ok; }
+  wild_mount_on() { alice hsulab connect service unmount web.machine-a && alice hsulab connect service unmount web.machine-b && wild_start && wait_for wild 20 wild_up && alice hsulab connect service mount web.machine-a && wait_for wildp 15 wild_problem_ok; }
   check "wildcard: local 0.0.0.0:8888 listener; the web mount reports port_in_use_by_local_wildcard" wild_mount_on
-  check "wildcard: hsulab connect on web.machine-a --port 18888 listens on the alternate port" \
-    alice hsulab connect on web.machine-a --port 18888
+  check "wildcard: hsulab connect service mount web.machine-a --port 18888 listens on the alternate port" \
+    alice hsulab connect service mount web.machine-a --port 18888
   wild_alt_ok() {
     local a; a=$(mount_addr machine-a)
     alice sh -c "hsulab connect status -o json | jq -e '[.mounts[] | select(.machine==\"machine-a\" and .localPort==18888 and .listening and ((.problem // \"\")==\"\"))] | length == 1'" >/dev/null 2>&1 \
@@ -360,7 +360,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   }
   check "wildcard: the alternate port answers with machine-a's web service" wait_for wildalt 60 wild_alt_ok
   check "wildcard: stop the local listener" C exec -T laptop sh -c 'pkill -f "^python3 -m http.server 8888" || true'
-  check "wildcard: machine-b web mount is switched back on" alice hsulab connect on web.machine-b
+  check "wildcard: machine-b web mount is switched back on" alice hsulab connect service mount web.machine-b
 
   # hsulab device approve: owner-b signs a second CLI device (device 2 on the laptop, its own config dir)
   # into the existing chain. Device 2 signs in with the device code, asks for a link, and the primary
@@ -383,7 +383,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   check "device approve: the primary device approves device 2's pending link" \
     alice hsulab device approve "$dev2_link_code" --yes
   check "device approve: device 2 is linked (the sign-in completes after the link)" wait "$dev2_login_pid"
-  check "device approve: device 2 now reaches Connect with its own signed chain" dev2 hsulab machine list -o json
+  check "device approve: device 2 now reaches Connect with its own signed chain" dev2 hsulab connect machine list -o json
 
   # --- owner-c: a third person without a passkey (first-use root on laptop-c, which has no daemon, so its
   # tunnels take the direct path with owner-c's own device key). Share, request/approve, shared-server
@@ -416,7 +416,7 @@ if [ "$enroll_a_ok" = 1 ]; then
   OWNER_C_PUB=$(X -u alice laptop-c cat /home/alice/.ssh/id_c.pub)
   ownerc_keys() { C exec -T -e PUB="$OWNER_C_PUB" machine-a sh -c 'printf "%s\n" "$PUB" >> /root/.ssh/authorized_keys' && C exec -T -e PUB="$OWNER_C_PUB" machine-b sh -c 'printf "%s\n" "$PUB" >> /root/.ssh/authorized_keys'; }
   check "owner-c's SSH key is authorized for root on machine-a and machine-b" ownerc_keys
-  check "hsulab ssh setup writes the managed block for owner-c" connc hsulab ssh setup
+  check "hsulab connect ssh setup writes the managed block for owner-c" connc hsulab connect ssh setup
   connc_ssh() { connc ssh -o BatchMode=yes -o ConnectTimeout=20 -i /home/alice/.ssh/id_c "$@"; }
 
   # Share (owner-b to owner-c): a signed policy with one grant on machine-a (root), portal certificates on and
@@ -444,8 +444,8 @@ if [ "$enroll_a_ok" = 1 ]; then
   ownerc_login() { connc python3 /usr/local/bin/e2e-pty-ssh ssh -o BatchMode=yes -o ConnectTimeout=20 ownerc@machine-a.ssh.hsulab.internal id -un 2>&1 | tr -d '\r' | tee "$logs/ownerc-login.out" | grep -qx ownerc; }
   check "owner-c's login as ownerc creates the account after the TTY y/N answer, and runs" ownerc_login
   check "the account ownerc exists on machine-a" wait_for ownerc_exists 60 C exec -T machine-a id ownerc
-  check "owner-b removes the account: hsulab machine accounts remove machine-a ownerc" \
-    alice hsulab machine accounts remove machine-a ownerc --yes
+  check "owner-b removes the account: hsulab connect machine accounts remove machine-a ownerc" \
+    alice hsulab connect machine accounts remove machine-a ownerc --yes
   check "the account ownerc is gone on machine-a" wait_for ownerc_gone 90 C exec -T machine-a sh -c '! id ownerc >/dev/null 2>&1'
 
   # Request and approval (owner-c asks for root on machine-b; owner-b approves with the CLI device key).
@@ -462,10 +462,10 @@ if [ "$enroll_a_ok" = 1 ]; then
   check "owner-b sees owner-c's request with owner-c's device label and words (API read)" \
     alice sh -c "t=\$(hsulab api -X POST -f resource=https://connect.hsulab.net /api/v1/me/connect-token | jq -r .access_token) && curl -fsS -H \"Authorization: Bearer \$t\" 'http://connect-api:8080/api/v1/requests?role=incoming' | jq -e --arg r '$REQ_ID' --arg k '$OWNER_C_KEYID' '.items[] | select(.id==\$r and .status==\"PENDING\" and .requesterDevice.keyId==\$k and (.requesterDevice.label|length>0) and (.requesterDevice.words|split(\" \")|length==6))'"
   check "owner-b approves owner-c's request: machine requests approve (signed policy adds the grant)" \
-    alice hsulab machine requests approve "$REQ_ID" --yes
+    alice hsulab connect machine requests approve "$REQ_ID" --yes
   ownerc_root_b_ok() { connc_ssh root@machine-b.ssh.hsulab.internal hostname 2>/dev/null | grep -qx machine-b; }
   # Diagnostics for a failing check: what owner-c sees and why its ssh to machine-b is refused.
-  connc hsulab machine list -o json >"$logs/ownerc-machines-after-approval.out" 2>&1 || true
+  connc hsulab connect machine list -o json >"$logs/ownerc-machines-after-approval.out" 2>&1 || true
   connc_ssh -v root@machine-b.ssh.hsulab.internal hostname >"$logs/ownerc-ssh-machine-b.out" 2>&1 || true
   check "owner-c reaches machine-b as root after the approval" wait_for ownerc_b 120 ownerc_root_b_ok
 
@@ -511,29 +511,29 @@ if [ "$enroll_a_ok" = 1 ]; then
   check "an unflagged service is refused (403 route_not_public)" wait_for route_refused 60 route_refused
 
   # --- LAB: machine-c is enrolled as LAB by an administrator (owner-b, devportal admin). Join tokens are created by
-  # `hsulab machine join-token`, but the CLI cannot redeem them yet (enroll*.go, T-B5), so this check enrolls by
+  # `hsulab connect machine join-token`, but the CLI cannot redeem them yet (enroll*.go, T-B5), so this check enrolls by
   # method B as an administrator. owner-c sees the machine as request-only; an administrator signer approves
   # owner-c's request with the CLI, and owner-c then has the permission.
-  lab_online() { alice sh -c "hsulab machine list -o json | jq -e '.[] | select(.name==\"machine-c\" and .online)'" >/dev/null 2>&1; }
+  lab_online() { alice sh -c "hsulab connect machine list -o json | jq -e '.[] | select(.name==\"machine-c\" and .online)'" >/dev/null 2>&1; }
   check "owner-b (administrator) enrolls machine-c as LAB (machine add --ssh --kind LAB)" \
-    alice hsulab machine add --name machine-c --ssh root@machine-c --kind LAB --yes
+    alice hsulab connect machine add --name machine-c --ssh root@machine-c --kind LAB --yes
   check "machine-c is online in Connect" wait_for lab_c_online 120 lab_online
-  connc_lab_request_only() { connc hsulab machine list -o json | jq -e '.[] | select(.name=="machine-c") | (.kind=="LAB" and .mine==false and .permissions==[])' >/dev/null; }
+  connc_lab_request_only() { connc hsulab connect machine list -o json | jq -e '.[] | select(.name=="machine-c") | (.kind=="LAB" and .mine==false and .permissions==[])' >/dev/null; }
   check "owner-c sees machine-c (LAB) with no permissions: 請求存取 only" wait_for lab_request_only 60 connc_lab_request_only
   lab_body=$(printf '{"machineId":"%s","permissions":["VIEW"],"durationSec":3600,"reason":"e2e LAB request","deviceKeyId":"%s"}' "$(machine_id machine-c)" "$OWNER_C_DEVICE")
   LAB_REQ=$(connc_post /requests "$lab_body" | jq -r '.id')
   check "owner-c requests VIEW on machine-c" bash -c "[ -n '$LAB_REQ' ] && [ '$LAB_REQ' != null ]"
   check "administrator approves owner-c's LAB request with machine requests approve" \
-    alice hsulab machine requests approve "$LAB_REQ" --yes
-  connc_lab_view() { connc hsulab machine list -o json | jq -e '.[] | select(.name=="machine-c") | (.permissions | index("VIEW") != null)' >/dev/null; }
+    alice hsulab connect machine requests approve "$LAB_REQ" --yes
+  connc_lab_view() { connc hsulab connect machine list -o json | jq -e '.[] | select(.name=="machine-c") | (.permissions | index("VIEW") != null)' >/dev/null; }
   check "owner-c sees machine-c with VIEW after the approval" wait_for lab_view 60 connc_lab_view
-  check "owner-c's outgoing request is APPROVED" connc sh -c "hsulab machine requests list --outgoing -o json | jq -e --arg r '$LAB_REQ' '.[] | select(.id==\$r and .status==\"APPROVED\")'"
+  check "owner-c's outgoing request is APPROVED" connc sh -c "hsulab connect machine requests list --outgoing -o json | jq -e --arg r '$LAB_REQ' '.[] | select(.id==\$r and .status==\"APPROVED\")'"
 
   # machine remove: the laptop drops the removed machine's names, loopback alias and mount state.
   mb_addr=""
   mb_before() { mb_addr=$(mount_addr machine-b); [ -n "$mb_addr" ]; }
   check "machine remove: machine-b is mounted before the removal" mb_before
-  check "machine remove machine-b (owner)" alice hsulab machine remove machine-b --yes
+  check "machine remove machine-b (owner)" alice hsulab connect machine remove machine-b --yes
   mb_gone() {
     ! X laptop grep -q 'web.machine-b.hsulab.internal' /etc/hosts \
       && ! X laptop sh -c "ip -4 addr show lo | grep -q '$mb_addr/'" \
@@ -592,7 +592,7 @@ check "guided: no flags, this computer, default name, 已加入 (real sudo re-ex
 check "guided: the menu offers this computer, the rights line prints, and the name is the default" \
   grep -q '機器名稱 (guided-op)' "$logs/guided-happy.transcript"
 check "guided: hsulabd runs after the enrollment" C exec -T guided-op sh -c 'pgrep -f "[h]sulab daemon run" >/dev/null'
-check "guided: owner-b lists guided-op" alice sh -c "hsulab machine list -o json | jq -e '.[] | select(.name==\"guided-op\")'"
+check "guided: owner-b lists guided-op" alice sh -c "hsulab connect machine list -o json | jq -e '.[] | select(.name==\"guided-op\")'"
 
 check "guided-collide signs in as owner-b (device code; the pending link approved from the laptop)" guided_signin guided-collide labop
 check "guided: the default name machine-a is taken, so -2 is suggested and accepted (已加入 machine-a-2)" \
