@@ -27,21 +27,33 @@ type KeyRecord struct {
 }
 
 // LoadRevokedKeys returns every revoked key of every chain (carried-over rows are not revocations), in user and chain order.
+// A revocation's position is a position of its own chain generation: after a chain reset the old generation's rows stay
+// in the table, so the head is read from the rows of the revoked key's generation, never from the newest one (C-1).
 func LoadRevokedKeys(ctx context.Context, q *db.Queries) ([]KeyRecord, error) {
 	rows, err := q.ListRevokedDeviceKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
-	chains := map[uuid.UUID][]db.UserDeviceKey{}
+	type chainKey struct {
+		user       uuid.UUID
+		generation int32
+	}
+	chains := map[chainKey][]db.UserDeviceKey{}
 	out := make([]KeyRecord, 0, len(rows))
 	for _, k := range rows {
-		chain, ok := chains[k.UserID]
+		ck := chainKey{user: k.UserID, generation: k.ChainGeneration}
+		chain, ok := chains[ck]
 		if !ok {
-			chain, err = q.ListDeviceKeysForUser(ctx, k.UserID)
+			all, err := q.ListDeviceKeysForUserAllGenerations(ctx, k.UserID)
 			if err != nil {
 				return nil, err
 			}
-			chains[k.UserID] = chain
+			for _, r := range all {
+				if r.ChainGeneration == k.ChainGeneration {
+					chain = append(chain, r)
+				}
+			}
+			chains[ck] = chain
 		}
 		seq := k.RevokedAtChainSeq.Int32
 		head, err := devicechain.HeadAtChainSeq(chain, seq)

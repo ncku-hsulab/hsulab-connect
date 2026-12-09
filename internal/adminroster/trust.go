@@ -131,6 +131,11 @@ func (t *Trust) Check(ctx context.Context, q *db.Queries) error {
 	latest, err := q.GetLatestAdminRosterVersion(ctx)
 	if err != nil {
 		if store.IsNoRows(err) {
+			// H-7: once a genesis is pinned, an empty roster table is not a trusted state. There is no fallback to the
+			// directory's flags: the pinned genesis must be stored (and verify) before any administrator decision.
+			if t.Pin != "" {
+				return fmt.Errorf("%w: the pinned genesis is not stored", ErrUnverified)
+			}
 			return nil
 		}
 		return err
@@ -194,7 +199,33 @@ func (t *Trust) TrustedPins(ctx context.Context, q *db.Queries) ([]policy.Signer
 		return nil, err
 	}
 	pins, _, err := Pins(ctx, q, ids)
-	return pins, err
+	if err != nil {
+		return nil, err
+	}
+	// H-7: a pin is trusted only when the active chain root is the root the verified roster names for that user. A
+	// Passkey later added or a root reset does not inherit the roster entry.
+	latest, err := q.GetLatestAdminRosterVersion(ctx)
+	if store.IsNoRows(err) {
+		return pins, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	doc, err := decodeRoster(latest.Envelope)
+	if err != nil {
+		return nil, err
+	}
+	named := map[string]string{}
+	for _, a := range doc.Admins {
+		named[a.UserID] = a.RootKeyID
+	}
+	out := pins[:0]
+	for _, p := range pins {
+		if named[p.UserID] == p.RootKeyID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // TrustedAdmins returns the users the verified roster trusts as administrators: the candidates whose pins pass Pins. It

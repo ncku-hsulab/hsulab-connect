@@ -12,6 +12,7 @@ package adminroster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -58,9 +59,19 @@ type Sender struct {
 	log    *slog.Logger
 	now    func() time.Time
 
+	// trust, when set, verifies the stored chain before the roster is pushed (M-4).
+	trust *Trust
+
 	// gate is the earliest time of the next request (backoff, Retry-After, pause).
 	gate     time.Time
 	failures int
+}
+
+// WithTrust makes Flush verify the stored roster chain before it pushes the roster: a chain that does not verify is never
+// sent (M-4). The revocation set is still sent: each revocation is verified on its own document.
+func (s *Sender) WithTrust(t *Trust) *Sender {
+	s.trust = t
+	return s
 }
 
 // NewSender creates the sender. now may be nil.
@@ -136,6 +147,16 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 		s.log.Warn("admin roster read failed", "error", err.Error())
 		return s.retry(now, 0)
 	}
+	if len(rows) > 0 && s.trust != nil {
+		if err := s.trust.Check(ctx, s.st.Queries()); err != nil {
+			if !errors.Is(err, ErrUnverified) {
+				s.log.Warn("admin roster check failed", "error", err.Error())
+				return s.retry(now, 0)
+			}
+			s.log.Error("admin roster not pushed: the stored chain does not verify", "code", "admin_roster_unverified", "error", err.Error())
+			rows = nil
+		}
+	}
 	if len(rows) > 0 {
 		body := Body{Versions: make([]json.RawMessage, 0, len(rows))}
 		for _, row := range rows {
@@ -157,6 +178,10 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 	}
 	rev := RevocationBody{Revocations: make([]RevocationItem, 0, len(recs))}
 	for _, r := range recs {
+		// Only signed documents are pushed (C-2): an unsigned revocation has no document Portal can check.
+		if r.Envelope == nil {
+			continue
+		}
 		rev.Revocations = append(rev.Revocations, RevocationItem{
 			UserID: r.UserID.String(), KeyID: r.KeyID, ChainSeq: r.ChainSeq, HeadHash: r.HeadHash,
 			Envelope: r.Envelope, Reason: r.Unsigned,
@@ -167,7 +192,7 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 		s.log.Error("revocation body failed", "error", err.Error())
 		return s.retry(now, 0)
 	}
-	if wait, ok := s.deliver(ctx, now, RevocationPath, raw, "revocations", len(recs)); !ok {
+	if wait, ok := s.deliver(ctx, now, RevocationPath, raw, "revocations", len(rev.Revocations)); !ok {
 		return wait
 	}
 	return 0

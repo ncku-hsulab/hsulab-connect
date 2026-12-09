@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
@@ -121,5 +122,28 @@ func TestRefusedCredentialPausesAndRetries(t *testing.T) {
 	portal.status = http.StatusOK
 	if wait := s.Flush(ctx); wait != 0 || len(portal.paths) != 4 {
 		t.Fatalf("delivery after a 400 was not retried: wait %v posts %d", wait, len(portal.paths))
+	}
+}
+
+// TestSenderNeverPushesAnUnverifiableChain (M-4): with a trust gate, a stored chain that does not verify is not pushed. The
+// revocation set still goes out (each of its documents is verified on its own).
+func TestSenderNeverPushesAnUnverifiableChain(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx,
+		"INSERT INTO admin_roster_versions (version, hash, envelope, issued_at, signer_user_id) VALUES (1, 'h1', '{\"payload\":\"e30\",\"signatures\":[]}', now(), $1)",
+		uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	portal := &fakePortal{status: http.StatusOK}
+	trust := &adminroster.Trust{V: policy.Verifier{RPID: "lab.example", Origins: []string{"https://lab.example"}, Now: time.Now}, Pin: "pinned", Log: quiet}
+	adminroster.NewSender(st, portal, quiet, nil).WithTrust(trust).Flush(ctx)
+	for _, p := range portal.paths {
+		if p == adminroster.Path {
+			t.Fatalf("an unverifiable roster chain was pushed: %v", portal.paths)
+		}
+	}
+	if len(portal.paths) != 1 || portal.paths[0] != adminroster.RevocationPath {
+		t.Fatalf("posts %v, want the revocation set only", portal.paths)
 	}
 }

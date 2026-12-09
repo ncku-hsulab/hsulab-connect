@@ -130,6 +130,10 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, rk := range revokedKeys {
+		// Only signed revocations are delivered (C-2): an unsigned one has no document a daemon can check.
+		if rk.Envelope == nil {
+			continue
+		}
 		item := map[string]any{
 			"kind": "revocation", "revocationKind": "device_key", "keyId": rk.KeyID,
 			"revokedAtChainSeq": rk.ChainSeq, "revokedAtHeadHash": rk.HeadHash,

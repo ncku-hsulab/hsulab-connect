@@ -12,6 +12,33 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteAdminRosterPending = `-- name: DeleteAdminRosterPending :exec
+DELETE FROM admin_roster_pending WHERE id = 1
+`
+
+func (q *Queries) DeleteAdminRosterPending(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAdminRosterPending)
+	return err
+}
+
+const getAdminRosterPending = `-- name: GetAdminRosterPending :one
+SELECT id, version, envelope, created_by, created_at, expires_at FROM admin_roster_pending WHERE id = 1
+`
+
+func (q *Queries) GetAdminRosterPending(ctx context.Context) (AdminRosterPending, error) {
+	row := q.db.QueryRow(ctx, getAdminRosterPending)
+	var i AdminRosterPending
+	err := row.Scan(
+		&i.ID,
+		&i.Version,
+		&i.Envelope,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getLatestAdminRosterVersion = `-- name: GetLatestAdminRosterVersion :one
 SELECT version, hash, envelope, issued_at, signer_user_id, created_at FROM admin_roster_versions ORDER BY version DESC LIMIT 1
 `
@@ -126,4 +153,37 @@ func (q *Queries) ListRosterAdminUsers(ctx context.Context) ([]DirectoryUser, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateAdminRosterPendingEnvelope = `-- name: UpdateAdminRosterPendingEnvelope :exec
+UPDATE admin_roster_pending SET envelope = $1 WHERE id = 1
+`
+
+func (q *Queries) UpdateAdminRosterPendingEnvelope(ctx context.Context, envelope []byte) error {
+	_, err := q.db.Exec(ctx, updateAdminRosterPendingEnvelope, envelope)
+	return err
+}
+
+const upsertAdminRosterPending = `-- name: UpsertAdminRosterPending :exec
+INSERT INTO admin_roster_pending (id, version, envelope, created_by, created_at, expires_at)
+VALUES (1, $1, $2, $3, now(), $4)
+ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, envelope = EXCLUDED.envelope,
+    created_by = EXCLUDED.created_by, created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
+`
+
+type UpsertAdminRosterPendingParams struct {
+	Version   int64
+	Envelope  []byte
+	CreatedBy uuid.UUID
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) UpsertAdminRosterPending(ctx context.Context, arg UpsertAdminRosterPendingParams) error {
+	_, err := q.db.Exec(ctx, upsertAdminRosterPending,
+		arg.Version,
+		arg.Envelope,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+	)
+	return err
 }

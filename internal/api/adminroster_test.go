@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -393,21 +394,10 @@ func TestSnapshotKeepsDeviceRevocationAfterFeedRetention(t *testing.T) {
 	}
 	keyID := policy.KeyIDFor(pub)
 	for _, it := range doc.Items {
-		if it["kind"] != "revocation" || it["revocationKind"] != "device_key" || it["keyId"] != keyID {
-			continue
+		if it["kind"] == "revocation" && it["revocationKind"] == "device_key" && it["keyId"] == keyID {
+			t.Fatalf("snapshot carries an unsigned (directory) revocation: %v; only signed documents are delivered (C-2)", it)
 		}
-		if it["revokedAtChainSeq"] != float64(chainSeq) {
-			t.Fatalf("snapshot revocation position = %v, want chainSeq %d", it, chainSeq)
-		}
-		if head, _ := it["revokedAtHeadHash"].(string); head == "" {
-			t.Fatalf("snapshot revocation has no head hash: %v", it)
-		}
-		if _, signed := it["keyRevocation"]; signed {
-			t.Fatalf("a directory revocation carries no signed document: %v", it)
-		}
-		return
 	}
-	t.Fatalf("snapshot has no device_key revocation for %s after the feed items were deleted", keyID)
 }
 
 // TestAdminRosterFailsClosedWhenStoredChainDoesNotVerify: a stored version that does not verify refuses roster drafts with
@@ -449,5 +439,120 @@ func TestAdminRosterRefusesStaleIssuedAt(t *testing.T) {
 	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
 	if status != http.StatusUnprocessableEntity || !strings.Contains(string(body), "issued_at_not_recent") {
 		t.Fatalf("stale roster: %d %s, want 422 issued_at_not_recent", status, body)
+	}
+}
+
+// TestPinnedGenesisWithoutRosterTrustsNobody (H-7): once a genesis is pinned, an empty roster table grants no administrator
+// rights. The directory flag does not stand in for the roster, so a Portal administrator is refused on an admin route.
+func TestPinnedGenesisWithoutRosterTrustsNobody(t *testing.T) {
+	f := newPKFixtureOpts(t, func(c *api.Config) { c.RosterGenesis = "sha256-pinned-genesis" })
+	admin := f.addUser("admin", true)
+	status, body := f.do(http.MethodGet, "/api/v1/machines?scope=all", admin, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("scope=all with a pinned genesis and no roster: %d %s, want 403 (no fallback to the directory flag)", status, body)
+	}
+}
+
+// TestRosterThresholdCosign: with three administrators, the next version needs two distinct signatures. The first
+// submission is kept pending (202) and the other administrators are notified; the second administrator's signature over the
+// identical payload merges in and the version is accepted (201). The pending version is then gone.
+func TestRosterThresholdCosign(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	bob := f.addUser("bob", true)
+	carol := f.addUser("carol", true)
+	for _, u := range []*pkUser{alice, bob, carol} {
+		rosterRoot(t, f, u)
+	}
+	setAdmins(t, f, alice, bob, carol)
+	// Genesis: one signature (alice), three administrators.
+	if status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, rosterDraft(t, f, alice, alice, bob, carol))}); status != http.StatusCreated {
+		t.Fatalf("genesis: %d %s", status, body)
+	}
+	// Version 2 drops carol. Alice alone is not enough (three administrators need two).
+	draft := rosterDraft(t, f, alice, alice, bob)
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
+	if status != http.StatusAccepted {
+		t.Fatalf("first signature: %d %s, want 202 pending", status, body)
+	}
+	var first struct {
+		Pending struct {
+			Signers  []string `json:"signers"`
+			Required int      `json:"required"`
+		} `json:"pending"`
+	}
+	mustJSON(t, body, &first)
+	if first.Pending.Required != 2 || len(first.Pending.Signers) != 1 || first.Pending.Signers[0] != alice.id.String() {
+		t.Fatalf("pending view %s: want required 2, signed by alice", body)
+	}
+	// The other administrators (not the submitter) are told once each.
+	var notes int
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM bridge_outbox WHERE payload::text LIKE '%connect.admin_roster_cosign%'").Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	if notes != 2 {
+		t.Fatalf("co-sign notifications %d, want 2 (bob and carol)", notes)
+	}
+	// GET shows the pending version; for bob (a roster administrator) it carries bob's own chain proof to co-sign with.
+	status, body = f.do(http.MethodGet, "/api/v1/admin-roster", bob, nil)
+	var listed struct {
+		Pending map[string]json.RawMessage `json:"pending"`
+	}
+	mustJSON(t, body, &listed)
+	if status != http.StatusOK || listed.Pending == nil || len(listed.Pending["chains"]) == 0 {
+		t.Fatalf("GET with a pending version for an administrator: %d %s", status, body)
+	}
+	// Bob signs the identical payload with his own proof: merged, and accepted.
+	sigBob := signRoster(t, bob, listed.Pending)
+	status, body = f.do(http.MethodPost, "/api/v1/admin-roster", bob, map[string]any{"envelope": sigBob})
+	if status != http.StatusCreated {
+		t.Fatalf("co-signature: %d %s, want 201 accepted", status, body)
+	}
+	var pendingLeft int
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM admin_roster_pending").Scan(&pendingLeft); err != nil {
+		t.Fatal(err)
+	}
+	if pendingLeft != 0 {
+		t.Fatal("the accepted version is still pending")
+	}
+}
+
+// TestRosterPendingExpires: a pending version expires after seven days; an expired one is not co-signed and is dropped.
+func TestRosterPendingExpires(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	bob := f.addUser("bob", true)
+	carol := f.addUser("carol", true)
+	for _, u := range []*pkUser{alice, bob, carol} {
+		rosterRoot(t, f, u)
+	}
+	setAdmins(t, f, alice, bob, carol)
+	if status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, rosterDraft(t, f, alice, alice, bob, carol))}); status != http.StatusCreated {
+		t.Fatalf("genesis: %d %s", status, body)
+	}
+	draft := rosterDraft(t, f, alice, alice, bob)
+	if status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)}); status != http.StatusAccepted {
+		t.Fatalf("pending: %d %s", status, body)
+	}
+	// Bob reads the pending version (with his proof) before it expires.
+	status, body := f.do(http.MethodGet, "/api/v1/admin-roster", bob, nil)
+	var listed struct {
+		Pending map[string]json.RawMessage `json:"pending"`
+	}
+	mustJSON(t, body, &listed)
+	if status != http.StatusOK || listed.Pending == nil {
+		t.Fatalf("pending before expiry: %d %s", status, body)
+	}
+	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE admin_roster_pending SET expires_at = now() - interval '1 minute'"); err != nil {
+		t.Fatal(err)
+	}
+	status, body = f.do(http.MethodGet, "/api/v1/admin-roster", bob, nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"pending":null`)) {
+		t.Fatalf("expired pending must not be shown: %d %s", status, body)
+	}
+	// Bob's signature over the expired payload does not complete it: it becomes a new pending version (202), not 201.
+	status, body = f.do(http.MethodPost, "/api/v1/admin-roster", bob, map[string]any{"envelope": signRoster(t, bob, listed.Pending)})
+	if status != http.StatusAccepted {
+		t.Fatalf("co-signing an expired version: %d %s, want 202 (a new pending version)", status, body)
 	}
 }

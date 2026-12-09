@@ -45,6 +45,8 @@ const (
 	// TopicAdminKeyRevoked tells the roster administrators that a key of an administrator (now or before) was revoked and
 	// the current roster does not list it yet. One event per key and recipient (the ID carries the key).
 	TopicAdminKeyRevoked = "connect.admin_key_revoked"
+	// TopicAdminRosterCosign tells the other roster administrators that a roster change waits for their signature.
+	TopicAdminRosterCosign = "connect.admin_roster_cosign"
 )
 
 // Action is an action button attached to a push notification (D4).

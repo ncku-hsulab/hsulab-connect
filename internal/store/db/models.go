@@ -27,6 +27,15 @@ type ActionToken struct {
 	CreatedAt       pgtype.Timestamptz
 }
 
+type AdminRosterPending struct {
+	ID        int16
+	Version   int64
+	Envelope  []byte
+	CreatedBy uuid.UUID
+	CreatedAt pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
+}
+
 type AdminRosterVersion struct {
 	Version      int64
 	Hash         string

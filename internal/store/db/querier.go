@@ -33,6 +33,7 @@ type Querier interface {
 	DecideAccessRequest(ctx context.Context, arg DecideAccessRequestParams) (MachineAccessRequest, error)
 	DeleteAccountRemovalDocumentsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteActionTokensExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
+	DeleteAdminRosterPending(ctx context.Context) error
 	DeleteAllDirectoryRoles(ctx context.Context) error
 	DeleteAllDirectoryUsers(ctx context.Context) error
 	DeleteAllMachineRoutes(ctx context.Context) error
@@ -86,6 +87,7 @@ type Querier interface {
 	GetAccountConfirmation(ctx context.Context, arg GetAccountConfirmationParams) (MachineAccountConfirmation, error)
 	GetAccountRemoval(ctx context.Context, arg GetAccountRemovalParams) (MachineAccountRemoval, error)
 	GetActiveSSHCA(ctx context.Context) (SshCaKey, error)
+	GetAdminRosterPending(ctx context.Context) (AdminRosterPending, error)
 	// The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
 	// The newest one wins; a machine has one enrollment.
 	GetApprovalBundleOfMachine(ctx context.Context, machineID uuid.NullUUID) ([]byte, error)
@@ -353,12 +355,14 @@ type Querier interface {
 	// Coalescing: a newer event of the same type replaces pending ones for that machine.
 	SupersedePendingMachineEvents(ctx context.Context, arg SupersedePendingMachineEventsParams) (int64, error)
 	TouchSessionKey(ctx context.Context, arg TouchSessionKeyParams) error
+	UpdateAdminRosterPendingEnvelope(ctx context.Context, envelope []byte) error
 	// Written only when the inventory actually changed.
 	UpdateMachineInventory(ctx context.Context, arg UpdateMachineInventoryParams) (int64, error)
 	UpdateMachineName(ctx context.Context, arg UpdateMachineNameParams) (int64, error)
 	// Compare-and-set on the current version: zero rows means a 409 conflict.
 	UpdateMachinePolicy(ctx context.Context, arg UpdateMachinePolicyParams) (Machine, error)
 	UpsertAccessViewState(ctx context.Context, arg UpsertAccessViewStateParams) error
+	UpsertAdminRosterPending(ctx context.Context, arg UpsertAdminRosterPendingParams) error
 	UpsertDirectoryProof(ctx context.Context, arg UpsertDirectoryProofParams) error
 	UpsertDirectoryRole(ctx context.Context, arg UpsertDirectoryRoleParams) error
 	UpsertDirectoryState(ctx context.Context, arg UpsertDirectoryStateParams) error

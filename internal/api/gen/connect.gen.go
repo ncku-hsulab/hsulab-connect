@@ -158,6 +158,30 @@ func (e AccountRemovalStatusStatus) Valid() bool {
 	}
 }
 
+// Defines values for AdminRosterListUnsignedRevocationsReason.
+const (
+	Carried   AdminRosterListUnsignedRevocationsReason = "carried"
+	Directory AdminRosterListUnsignedRevocationsReason = "directory"
+	Legacy    AdminRosterListUnsignedRevocationsReason = "legacy"
+	Reset     AdminRosterListUnsignedRevocationsReason = "reset"
+)
+
+// Valid indicates whether the value is a known member of the AdminRosterListUnsignedRevocationsReason enum.
+func (e AdminRosterListUnsignedRevocationsReason) Valid() bool {
+	switch e {
+	case Carried:
+		return true
+	case Directory:
+		return true
+	case Legacy:
+		return true
+	case Reset:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ApproveEnrollmentRequestKind.
 const (
 	ApproveEnrollmentRequestKindLAB      ApproveEnrollmentRequestKind = "LAB"
@@ -1688,8 +1712,47 @@ type AdminRosterList struct {
 	// Current Null when no roster has been stored yet.
 	Current *AdminRosterCurrent `json:"current"`
 
+	// Pending The version waiting for co-signatures, or null. For a roster administrator it carries their own chain proof (chains) to co-sign with.
+	Pending *AdminRosterPending `json:"pending"`
+
+	// PendingRevokedSigners Revoked keys of a current or past administrator that the current version does not list yet.
+	PendingRevokedSigners []map[string]any `json:"pendingRevokedSigners"`
+
+	// RevokedSigners The current version's revokedSigners (cumulative, sorted by keyId).
+	RevokedSigners []map[string]any `json:"revokedSigners"`
+
+	// UnsignedRevocations Revocations with no signed document (legacy rows, and system paths before C-2). They are not delivered to daemons or Portal until a signed document exists. Each lists the position and head to sign for.
+	UnsignedRevocations []struct {
+		KeyId             string                                   `json:"keyId"`
+		Reason            AdminRosterListUnsignedRevocationsReason `json:"reason"`
+		RevokedAtChainSeq int                                      `json:"revokedAtChainSeq"`
+		RevokedAtHeadHash string                                   `json:"revokedAtHeadHash"`
+		UserId            openapi_types.UUID                       `json:"userId"`
+	} `json:"unsignedRevocations"`
+
 	// Versions Every accepted version, ascending. The first is the genesis.
 	Versions []Envelope `json:"versions"`
+}
+
+// AdminRosterListUnsignedRevocationsReason defines model for AdminRosterList.UnsignedRevocations.Reason.
+type AdminRosterListUnsignedRevocationsReason string
+
+// AdminRosterPending A roster version waiting for its threshold. Co-sign by signing payload (the identical bytes) with your own Passkey and the chains of this view, then submit the envelope to POST /admin-roster.
+type AdminRosterPending struct {
+	// Chains Present for a roster administrator viewing the pending version: their own chain proof.
+	Chains *[]map[string]any `json:"chains,omitempty"`
+
+	// Document The decoded payload (hsulab.admin-roster/1), for review.
+	Document  map[string]any `json:"document"`
+	ExpiresAt time.Time      `json:"expiresAt"`
+
+	// Payload base64url of the canonical JCS payload every signature covers.
+	Payload  string `json:"payload"`
+	Required int    `json:"required"`
+
+	// Signers The administrators whose signatures are in the pending version.
+	Signers []openapi_types.UUID `json:"signers"`
+	Version int                  `json:"version"`
 }
 
 // AdminRosterSubmit defines model for AdminRosterSubmit.

@@ -230,7 +230,7 @@ func startWorkers(ctx context.Context, cfg apiConfig, st *store.Store, log *slog
 	// Open dashboards hear about machine changes through Portal's realtime channel (P8).
 	go machinechanges.NewSender(st, bridge, log, nil).Run(ctx)
 	// The signed administrator roster goes to Portal after each stored version and every ten minutes (hsulab.admin-roster/1).
-	go adminroster.NewSender(st, bridge, log, nil).Run(ctx)
+	go adminroster.NewSender(st, bridge, log, nil).WithTrust(trust).Run(ctx)
 	go leases.NewRenewer(st, bridge, nil, log, nil).Run(ctx)
 }
 

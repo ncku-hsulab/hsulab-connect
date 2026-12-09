@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
+	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -112,6 +115,18 @@ func rosterPins(ctx context.Context, q *db.Queries, ids []uuid.UUID) ([]policy.S
 		return nil, rosterConflict("admin_root_not_in_portal", "an administrator's chain root is not one of the Passkeys Portal lists for the user", rosterUserIDs(rej.NotPortal))
 	}
 	return pins, nil
+}
+
+// checkRosterTrust is the gate of a roster draft or submit. With no roster stored it passes: the genesis is the only roster
+// that can be created then, and its acceptance verifies the stored chain (and the pin) in the same transaction. With a roster
+// stored, the stored chain must verify (H-7 applies).
+func (s *Server) checkRosterTrust(ctx context.Context, q *db.Queries) error {
+	if _, err := q.GetLatestAdminRosterVersion(ctx); store.IsNoRows(err) {
+		return nil
+	} else if err != nil {
+		return internalErr(err)
+	}
+	return s.trust.Check(ctx, q)
 }
 
 // trustErr maps a refused trust decision to 503 admin_roster_unverified (fail closed). Other errors pass through.
@@ -283,7 +298,7 @@ func (s *Server) requireRosterAdmin(ctx context.Context, q *db.Queries, p princi
 
 // listAdminRoster handles GET /admin-roster: the whole chain, ascending, the current version, and the device-key
 // revocations with their roster version (revoked) and chain position (chainRevoked).
-func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, _ principal) {
+func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, viewer principal) {
 	ctx := r.Context()
 	rows, err := s.st.Queries().ListAdminRosterVersions(ctx)
 	if err != nil {
@@ -319,9 +334,27 @@ func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, _ princ
 		return
 	}
 	pending := adminroster.PendingRevokedSigners(listed, history, records)
+	// Unsigned revocations (legacy rows, and any system path before C-2): listed with the preview data an administrator
+	// needs to sign a document for them. They are not delivered to daemons or Portal until signed.
+	unsigned := []map[string]any{}
+	for _, rec := range records {
+		if rec.Envelope != nil {
+			continue
+		}
+		unsigned = append(unsigned, map[string]any{
+			"userId": rec.UserID.String(), "keyId": rec.KeyID, "revokedAtChainSeq": rec.ChainSeq,
+			"revokedAtHeadHash": rec.HeadHash, "reason": rec.Unsigned,
+		})
+	}
+	waiting, err := s.pendingRosterView(ctx, s.st.Queries(), &viewer)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"versions": versions, "current": current,
-		"revokedSigners": listed, "pendingRevokedSigners": pending,
+		"revokedSigners": listed, "pendingRevokedSigners": pending, "unsignedRevocations": unsigned,
+		"pending": waiting,
 	})
 }
 
@@ -335,7 +368,7 @@ func (s *Server) draftAdminRoster(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, err)
 		return
 	}
-	if err := s.trust.Check(ctx, q); err != nil {
+	if err := s.checkRosterTrust(ctx, q); err != nil {
 		s.fail(w, s.trustErr(err))
 		return
 	}
@@ -440,7 +473,7 @@ func (s *Server) submitAdminRoster(w http.ResponseWriter, r *http.Request, p pri
 		s.fail(w, err)
 		return
 	}
-	if err := s.trust.Check(ctx, q); err != nil {
+	if err := s.checkRosterTrust(ctx, q); err != nil {
 		s.fail(w, s.trustErr(err))
 		return
 	}
@@ -468,13 +501,22 @@ func (s *Server) submitAdminRoster(w http.ResponseWriter, r *http.Request, p pri
 	}
 	var version uint64
 	var hash string
+	var pending *rosterPendingError
 	err = s.st.InTx(ctx, func(tx *db.Queries) error {
 		v, h, err := s.acceptRoster(ctx, tx, p, env, canonical)
 		version, hash = v, h
+		// A version that waits for more signatures is stored as pending: the transaction commits (not rolled back).
+		if errors.As(err, &pending) {
+			return nil
+		}
 		return err
 	})
 	if err != nil {
 		s.fail(w, err)
+		return
+	}
+	if pending != nil {
+		writeJSON(w, http.StatusAccepted, map[string]any{"pending": pending.view})
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"version": version, "hash": hash})
@@ -508,6 +550,7 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 	}
 	v := s.policyVerifier()
 	var next policy.RosterState
+	cosigned := false
 	if cur == nil {
 		// The genesis is pinned to AdminRosterGenesis (M4). Until that is fixed, Connect takes the genesis it is given
 		// (trust on first use); machines pin the hash in their release, and that pin is the trust anchor.
@@ -528,13 +571,31 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 		if err != nil {
 			return 0, "", err
 		}
-		next, err = v.AcceptRoster(st, env)
+		toAccept, cosign, err := s.rosterCosign(ctx, q, env)
 		if err != nil {
+			return 0, "", err
+		}
+		next, err = v.AcceptRoster(st, toAccept)
+		if err != nil {
+			if policy.CodeOf(err) == policy.CodeRosterThreshold {
+				return 0, "", s.storePendingRoster(ctx, q, p, env, sessions, st, toAccept, cosign)
+			}
 			return 0, "", rejectRoster(cur, err)
 		}
+		cosigned = cosign
+		if cosign {
+			// The stored version is the merged envelope: every administrator's signature, not only the submitter's.
+			canonical, err = toAccept.Canonical()
+			if err != nil {
+				return 0, "", internalErr(err)
+			}
+		}
 	}
-	if err := s.checkIssuedAtRecent(next.IssuedAt.Time); err != nil {
-		return 0, "", err
+	// The 2-minute rule applies to the first signature of a version only; a co-signature names the same payload.
+	if !cosigned {
+		if err := s.checkIssuedAtRecent(next.IssuedAt.Time); err != nil {
+			return 0, "", err
+		}
 	}
 	if err := s.checkRosterSignatureIsCallers(ctx, q, p, env, sessions); err != nil {
 		return 0, "", err
@@ -560,6 +621,10 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 	// The stored chain, with this version, must still verify. Otherwise the transaction rolls back (fail closed).
 	if err := s.trust.Check(ctx, q); err != nil {
 		return 0, "", s.trustErr(err)
+	}
+	// The pending version (if any) is decided: accepted, or replaced by this one.
+	if err := q.DeleteAdminRosterPending(ctx); err != nil {
+		return 0, "", internalErr(err)
 	}
 	if err := s.audit(ctx, q, p.UserID, nil, "admin_roster.accepted", fmt.Sprintf("version %d", stored), map[string]any{
 		"version": stored, "hash": next.Hash, "signer": p.UserID.String(),
@@ -645,4 +710,186 @@ func revokedSignersOfDraft(ctx context.Context, q *db.Queries, prev []policy.Rev
 		return nil, conflict("roster_revoked_signers_full", "the roster would list more revoked keys than the protocol allows")
 	}
 	return out, nil
+}
+
+// pendingRosterTTL is how long a version waits for its co-signatures.
+const pendingRosterTTL = 7 * 24 * time.Hour
+
+// rosterPendingError is a version that needs more signatures (RequiredRosterSigners). It is not a failure: the submit
+// answers 202 with the pending view, and the stored pending version is committed.
+type rosterPendingError struct {
+	view map[string]any
+}
+
+func (e *rosterPendingError) Error() string { return "roster version waits for more signatures" }
+
+// rosterCosign merges env into the pending version when it signs the same payload (a co-signature). It returns the envelope
+// to verify and whether it is a co-signature. An expired pending version is dropped first; a different payload is a new
+// draft that replaces it (on storage).
+func (s *Server) rosterCosign(ctx context.Context, q *db.Queries, env policy.Envelope) (policy.Envelope, bool, error) {
+	pend, err := q.GetAdminRosterPending(ctx)
+	if noRows(err) {
+		return env, false, nil
+	}
+	if err != nil {
+		return policy.Envelope{}, false, internalErr(err)
+	}
+	if !pend.ExpiresAt.Time.After(s.now()) {
+		if err := q.DeleteAdminRosterPending(ctx); err != nil {
+			return policy.Envelope{}, false, internalErr(err)
+		}
+		return env, false, nil
+	}
+	pendEnv, err := policy.DecodeEnvelope(pend.Envelope)
+	if err != nil {
+		return policy.Envelope{}, false, internalErr(err)
+	}
+	if pendEnv.Payload != env.Payload {
+		return env, false, nil
+	}
+	merged, err := pendEnv.Merge(env)
+	if err != nil {
+		return policy.Envelope{}, false, unprocessable("document_invalid", err.Error())
+	}
+	return merged, true, nil
+}
+
+// storePendingRoster stores a version that waits for its threshold, or stores a co-signature merged into it, and notifies the
+// other administrators. A first signature must be fresh (the 2-minute rule); the caller must own every signature of env.
+// The returned error is a *rosterPendingError; the caller commits the transaction.
+func (s *Server) storePendingRoster(ctx context.Context, q *db.Queries, p principal, env policy.Envelope, sessions sessionSigners, st policy.RosterState, merged policy.Envelope, cosign bool) error {
+	if err := s.checkRosterSignatureIsCallers(ctx, q, p, env, sessions); err != nil {
+		return err
+	}
+	version := st.Version + 1
+	if cosign {
+		raw, err := merged.Canonical()
+		if err != nil {
+			return internalErr(err)
+		}
+		if err := q.UpdateAdminRosterPendingEnvelope(ctx, raw); err != nil {
+			return internalErr(err)
+		}
+	} else {
+		var doc policy.AdminRoster
+		payload, err := policy.DecodeBase64URL(env.Payload)
+		if err != nil {
+			return unprocessable("document_invalid", err.Error())
+		}
+		if err := json.Unmarshal(payload, &doc); err != nil {
+			return unprocessable("document_invalid", err.Error())
+		}
+		if err := s.checkIssuedAtRecent(doc.IssuedAt.Time); err != nil {
+			return err
+		}
+		raw, err := env.Canonical()
+		if err != nil {
+			return internalErr(err)
+		}
+		// A new draft replaces the pending version (if any). Its administrators are told the change is pending.
+		if err := q.UpsertAdminRosterPending(ctx, db.UpsertAdminRosterPendingParams{
+			Version: int64(version), Envelope: raw, CreatedBy: p.UserID, ExpiresAt: pgtype.Timestamptz{Time: s.now().Add(pendingRosterTTL), Valid: true}, //nolint:gosec // versions are small counters
+		}); err != nil {
+			return internalErr(err)
+		}
+		if err := s.notifyRosterCosign(ctx, q, st.Admins, p.UserID, version, env.Payload); err != nil {
+			return err
+		}
+	}
+	view, err := s.pendingRosterView(ctx, q, nil)
+	if err != nil {
+		return err
+	}
+	if err := s.audit(ctx, q, p.UserID, nil, "admin_roster.pending", fmt.Sprintf("version %d", version), map[string]any{
+		"version": version, "cosign": cosign, "signers": len(view["signers"].([]string)),
+	}); err != nil {
+		return err
+	}
+	return &rosterPendingError{view: view}
+}
+
+// pendingRosterView is the pending version a co-signer signs: its payload, the document it states, the administrators who
+// have signed so far, and how many are required. Nil when no version waits (or it expired).
+func (s *Server) pendingRosterView(ctx context.Context, q *db.Queries, viewer *principal) (map[string]any, error) {
+	pend, err := q.GetAdminRosterPending(ctx)
+	if noRows(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	if !pend.ExpiresAt.Time.After(s.now()) {
+		return nil, nil
+	}
+	env, err := policy.DecodeEnvelope(pend.Envelope)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	st, err := s.currentRosterOrZero(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	byRoot := map[string]string{}
+	for _, a := range st.Admins {
+		byRoot[a.RootKeyID] = a.UserID
+	}
+	signers := []string{}
+	for _, sig := range env.Signatures {
+		if user, ok := byRoot[sig.KeyID]; ok && !slices.Contains(signers, user) {
+			signers = append(signers, user)
+		}
+	}
+	slices.Sort(signers)
+	view := map[string]any{
+		"version": pend.Version, "payload": env.Payload, "document": json.RawMessage(payload),
+		"signers": signers, "required": policy.RequiredRosterSigners(st), "expiresAt": pend.ExpiresAt.Time,
+	}
+	// A roster administrator who views the pending version gets their own chain proof, to co-sign with it.
+	if viewer != nil {
+		for _, a := range st.Admins {
+			if a.UserID == viewer.UserID.String() {
+				if proof, ok := s.signerChainProof(ctx, *viewer, st.Admins); ok {
+					view["chains"] = []policy.ChainProof{proof}
+				}
+			}
+		}
+	}
+	return view, nil
+}
+
+// currentRosterOrZero is the verified-current state (the stored latest version), or the zero state before the genesis.
+func (s *Server) currentRosterOrZero(ctx context.Context, q *db.Queries) (policy.RosterState, error) {
+	cur, err := latestRoster(ctx, q)
+	if err != nil {
+		return policy.RosterState{}, err
+	}
+	if cur == nil {
+		return policy.RosterState{}, nil
+	}
+	return rosterStateOf(*cur)
+}
+
+// notifyRosterCosign tells each other administrator of the current roster that a change waits for their signature. One line,
+// one event per administrator per payload.
+func (s *Server) notifyRosterCosign(ctx context.Context, q *db.Queries, admins []policy.SignerChain, submitter uuid.UUID, version uint64, payload string) error {
+	sum := sha256.Sum256([]byte(payload))
+	short := hex.EncodeToString(sum[:8])
+	for _, a := range admins {
+		if a.UserID == submitter.String() {
+			continue
+		}
+		if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
+			ID:        fmt.Sprintf("%s:%d:%s:%s", notifybridge.TopicAdminRosterCosign, version, short, a.UserID),
+			Topic:     notifybridge.TopicAdminRosterCosign,
+			Recipient: a.UserID,
+			Data:      map[string]any{"version": version, "message": "名單變更待你確認"},
+		}); err != nil {
+			return internalErr(err)
+		}
+	}
+	return nil
 }

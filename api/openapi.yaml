@@ -2180,6 +2180,14 @@ paths:
         the caller, and from an administrator of the previous version (the genesis: one of the administrators it names).
         The version is stored in one transaction, and the full chain is then sent to Portal. Each stored version is also
         audited.
+
+        When the previous version has more than two administrators, a version needs two distinct administrators
+        (RequiredRosterSigners). A first submission that does not meet the threshold is kept as the pending version and answers
+        202 with `pending` (other administrators are notified, topic connect.admin_roster_cosign). A second administrator who
+        signs the identical payload (taken from GET `pending`, with their own chain proof) is merged into it; when the threshold
+        is met the version is accepted (201) and the pending version is cleared. A submission with a different payload replaces
+        the pending version. The 2-minute issuedAt rule applies to the first signature only. A pending version expires seven
+        days after it was created.
       security:
         - bearerAuth: []
       requestBody:
@@ -2188,6 +2196,15 @@ paths:
           application/json:
             schema: {$ref: "#/components/schemas/AdminRosterSubmit"}
       responses:
+        "202":
+          description: "The version waits for more signatures (the threshold is not met yet). `pending.signers` lists who has signed; `pending.required` is the threshold."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pending]
+                properties:
+                  pending: {$ref: "#/components/schemas/AdminRosterPending"}
         "201":
           description: Version stored.
           content:
@@ -3034,7 +3051,7 @@ components:
 
     AdminRosterList:
       type: object
-      required: [versions, current]
+      required: [versions, current, revokedSigners, pendingRevokedSigners, unsignedRevocations]
       properties:
         versions:
           type: array
@@ -3045,6 +3062,50 @@ components:
           oneOf:
             - {$ref: "#/components/schemas/AdminRosterCurrent"}
             - {type: "null"}
+        revokedSigners:
+          type: array
+          description: The current version's revokedSigners (cumulative, sorted by keyId).
+          items: {type: object}
+        pendingRevokedSigners:
+          type: array
+          description: Revoked keys of a current or past administrator that the current version does not list yet.
+          items: {type: object}
+        pending:
+          description: "The version waiting for co-signatures, or null. For a roster administrator it carries their own chain proof (chains) to co-sign with."
+          oneOf:
+            - {$ref: "#/components/schemas/AdminRosterPending"}
+            - {type: "null"}
+        unsignedRevocations:
+          type: array
+          description: "Revocations with no signed document (legacy rows, and system paths before C-2). They are not delivered to daemons or Portal until a signed document exists. Each lists the position and head to sign for."
+          items:
+            type: object
+            required: [userId, keyId, revokedAtChainSeq, revokedAtHeadHash, reason]
+            properties:
+              userId: {type: string, format: uuid}
+              keyId: {type: string}
+              revokedAtChainSeq: {type: integer, minimum: 0}
+              revokedAtHeadHash: {type: string}
+              reason: {type: string, enum: [legacy, directory, reset, carried]}
+
+    AdminRosterPending:
+      type: object
+      description: "A roster version waiting for its threshold. Co-sign by signing payload (the identical bytes) with your own Passkey and the chains of this view, then submit the envelope to POST /admin-roster."
+      required: [version, payload, document, signers, required, expiresAt]
+      properties:
+        version: {type: integer, minimum: 1}
+        payload: {type: string, description: "base64url of the canonical JCS payload every signature covers."}
+        document: {type: object, description: "The decoded payload (hsulab.admin-roster/1), for review."}
+        signers:
+          type: array
+          items: {type: string, format: uuid}
+          description: "The administrators whose signatures are in the pending version."
+        required: {type: integer, minimum: 1}
+        expiresAt: {type: string, format: date-time}
+        chains:
+          type: array
+          description: "Present for a roster administrator viewing the pending version: their own chain proof."
+          items: {type: object}
 
     AdminRosterDraftRequest:
       type: object
