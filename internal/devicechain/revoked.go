@@ -20,7 +20,7 @@ type RevokedKey struct {
 	HeadHash string
 	// Envelope is the canonical hsulab.key-revocation/1 envelope. Nil when the revocation is unsigned.
 	Envelope []byte
-	// Unsigned is the reason an unsigned revocation has no envelope (legacy, directory, reset, carried, superseded). Empty
+	// Unsigned is the reason an unsigned revocation has no envelope (legacy, directory, reset, carried). Empty
 	// when signed.
 	Unsigned string
 }

@@ -64,7 +64,7 @@ type ChainRootItem struct {
 
 // RevocationItem is one revoked device key. ChainSeq and HeadHash are its position (the chain length, and the head at that
 // length). Envelope is the canonical signed hsulab.key-revocation/1 document, present when the revocation was signed.
-// Reason is the reason an unsigned revocation has no document (legacy, directory, reset, carried, superseded); empty when
+// Reason is the reason an unsigned revocation has no document (legacy, directory, reset, carried); empty when
 // signed.
 type RevocationItem struct {
 	UserID   string          `json:"userId"`

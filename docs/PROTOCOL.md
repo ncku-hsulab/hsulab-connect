@@ -193,10 +193,8 @@ What Connect changed (removed in the commit "Remove the signed administrator ros
   longer sends the control message `AdminRoster`.
 - `hsulab.key-revocation/1` no longer names `rosterVersion`. `VerifyKeyRevocation` and `ResolveRevocations` take the administrator
   user IDs and the userPins (the revoked user's own chain root, and the Passkey chains of the trusted administrators).
-- A revocation stored with a `rosterVersion` no longer verifies (strict decoding refuses the field). Migration 00038 keeps its
-  position, drops the envelope and marks the row `revocation_unsigned_reason = 'superseded'`. Connect delivers only signed
-  documents, so such a key is not delivered to daemons until a v0.14.0 document is attached. This is an open decision (see
-  12.13).
+- A revocation signed with a `rosterVersion` is dropped by migration 00038 (the key is active again). No production database
+  stores one.
 - Portal's bridge sender for revocations and chain roots is unchanged in behaviour. It is `internal/portalsync` now, woken on the
   topic `portal_sync` by the same triggers.
 
@@ -2790,12 +2788,6 @@ keys keep their five-minute window.
 Decision: the signed administrator roster is removed (see 3.5.6). Administrators are Portal's directory role, protected in
 Portal, and a machine learns them from Portal's signed directory snapshot. Access on a machine still increases only with the
 owner's or user's signature; reductions may come from the server.
-
-Open, needs an owner decision before the next release. A device-key revocation signed with a `rosterVersion` (every one written
-before this change) is no longer verifiable. Migration 00038 keeps those rows revoked in Connect's own state, but Connect does
-not deliver them to daemons and the daemon does not apply an unsigned device-key position. Options: attach a v0.14.0 document
-to each such key (the revoked user's other device, or an administrator's Passkey, signs at the stored position), or add a
-server reduction kind for device keys. Until one is chosen, daemons that never received the revocation do not enforce it.
 
 ### 12.14 Plain machine reports (protocol v0.15.0, owner approved 2026-12-09)
 

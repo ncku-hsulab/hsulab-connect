@@ -4,15 +4,12 @@
 -- notifications go. The wake-ups of device-key revocations and chain roots stay, on the topic portal_sync. Old migrations
 -- are not edited.
 
--- A signed device-key revocation names rosterVersion. Protocol v0.14.0 decodes strictly and refuses that field, so no stored
--- envelope verifies any more. The row keeps its position, so Connect still treats the key as revoked. The envelope is
--- dropped and the row is marked superseded. Connect no longer delivers it (only signed documents are delivered), so a
--- daemon learns it again only when a v0.14.0 document is attached. See docs/PROTOCOL.md.
-ALTER TABLE user_device_keys DROP CONSTRAINT IF EXISTS user_device_keys_revocation_unsigned_reason_check;
-UPDATE user_device_keys SET revocation_envelope = NULL, revocation_unsigned_reason = 'superseded' WHERE revocation_envelope IS NOT NULL;
-ALTER TABLE user_device_keys ADD CONSTRAINT user_device_keys_revocation_unsigned_reason_check CHECK (
-    revocation_unsigned_reason IN ('legacy', 'directory', 'reset', 'carried', 'superseded')
-);
+-- A device-key revocation signed with a rosterVersion is dropped: protocol v0.14.0 refuses that field, so its envelope
+-- verifies no more. The revocation columns are cleared, which makes the key active again. No production database stores
+-- one (v0.1.19 predates the roster).
+UPDATE user_device_keys
+   SET revoked_at = NULL, revoked_at_chain_seq = NULL, revocation_envelope = NULL, revocation_unsigned_reason = NULL
+ WHERE revocation_envelope IS NOT NULL AND position('rosterVersion'::bytea IN revocation_envelope) > 0;
 
 DROP TRIGGER IF EXISTS connect_wake_device_revocation ON user_device_keys;
 DROP TRIGGER IF EXISTS connect_wake_chain_root ON user_device_keys;
