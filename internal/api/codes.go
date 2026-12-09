@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+
 	"github.com/google/uuid"
 )
 
@@ -64,6 +66,7 @@ func codeMissKey(user uuid.UUID) string { return "code-miss:" + user.String() }
 // checkCodeLookups refuses a code lookup when the user used up their misses (429).
 func (s *Server) checkCodeLookups(user uuid.UUID) error {
 	if retry, full := s.limits.full(codeMissKey(user), codeMissesPerMinute, time.Minute); full {
+		apimetrics.RateLimit(codeMissKey(user))
 		return &problemError{status: 429, code: "rate_limited", title: "Too many requests", retryAfter: retry}
 	}
 	return nil

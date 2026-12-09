@@ -88,6 +88,14 @@ type carrier struct {
 	lastRecv atomic.Int64
 	// ctrlBucket bounds the control messages the carrier sends (controllimits.go). Only controlLoop uses it.
 	ctrlBucket controlBucket
+	// pingNonce and pingSent are the last Ping the relay sent (UnixNano); rttNanos is the smoothed round trip, 0
+	// until the first Pong.
+	pingNonce atomic.Uint64
+	pingSent  atomic.Int64
+	rttNanos  atomic.Int64
+	// closeReason is why the relay ended the carrier (goodbye_<code>, idle_timeout, drained); empty when the peer or the
+	// transport ended it.
+	closeReason atomic.Pointer[string]
 
 	// draining is set on the control carrier that was replaced by a migration. Guarded by hub.mu.
 	draining bool
@@ -166,6 +174,46 @@ func (c *carrier) touch() {
 // idleSince returns the time of the last inbound frame.
 func (c *carrier) idleSince() time.Time {
 	return time.Unix(0, c.lastRecv.Load())
+}
+
+// pinged records a Ping the relay sends.
+func (c *carrier) pinged(nonce uint64, at time.Time) {
+	c.pingSent.Store(at.UnixNano())
+	c.pingNonce.Store(nonce)
+}
+
+// ponged takes a Pong and returns its round trip, smoothing the carrier's RTT (weight 1/8, as TCP does). It reports
+// false for a Pong that does not answer the last Ping.
+func (c *carrier) ponged(nonce uint64, at time.Time) (time.Duration, bool) {
+	if nonce == 0 || nonce != c.pingNonce.Load() {
+		return 0, false
+	}
+	sent := c.pingSent.Swap(0)
+	if sent == 0 {
+		return 0, false
+	}
+	rtt := at.Sub(time.Unix(0, sent))
+	if rtt < 0 {
+		return 0, false
+	}
+	old := c.rttNanos.Load()
+	smoothed := int64(rtt)
+	if old > 0 {
+		smoothed = old + (int64(rtt)-old)/8
+	}
+	c.rttNanos.Store(max(smoothed, 1))
+	return rtt, true
+}
+
+// rtt is the smoothed round trip, if a Pong arrived.
+func (c *carrier) rtt() (time.Duration, bool) {
+	n := c.rttNanos.Load()
+	return time.Duration(n), n > 0
+}
+
+// markClose records why the relay is ending the carrier; the first reason wins.
+func (c *carrier) markClose(reason string) {
+	c.closeReason.CompareAndSwap(nil, &reason)
 }
 
 // close ends the session and all its streams. It is safe to call more than once.
@@ -475,7 +523,7 @@ func (h *hub) cutPipes(match func(*pipe) bool, reason string) {
 		p.cut(reason)
 	}
 	if len(victims) > 0 {
-		h.r.metrics.cut.Add(uint64(len(victims)))
+		h.r.metrics.cut.Add(uint64(len(victims)), metricLabel(reason))
 	}
 }
 
@@ -527,6 +575,19 @@ func (h *hub) carrierCounts() (daemons, clis, online int) {
 }
 
 func transportName(k transport.Kind) string { return string(k) }
+
+// browserStreams returns the number of open browser terminal streams.
+func (h *hub) browserStreams() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for p := range h.pipes {
+		if p.browser {
+			n++
+		}
+	}
+	return n
+}
 
 // onlineMachines returns the IDs of the machines that have an active control stream.
 func (h *hub) onlineMachines() []string {

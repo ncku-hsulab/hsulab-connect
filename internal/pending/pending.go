@@ -16,7 +16,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -67,7 +71,7 @@ func Create(ctx context.Context, q *db.Queries, n New) (db.PendingDecision, erro
 	if n.ID == uuid.Nil {
 		n.ID = uuid.New()
 	}
-	return q.InsertPendingDecision(ctx, db.InsertPendingDecisionParams{
+	row, err := q.InsertPendingDecision(ctx, db.InsertPendingDecisionParams{
 		ID:        n.ID,
 		Kind:      n.Kind,
 		UserID:    n.UserID,
@@ -77,6 +81,19 @@ func Create(ctx context.Context, q *db.Queries, n New) (db.PendingDecision, erro
 		CreatedAt: ts(n.Now),
 		ExpiresAt: ts(n.ExpiresAt),
 	})
+	if err == nil {
+		count(row.Kind, "created")
+	}
+	return row, err
+}
+
+// count records one transition for metrics. A transaction that rolls back afterwards still counts it.
+func count(kind, transition string) {
+	apimetrics.PendingDecisions.Inc(kindLabel(kind), transition)
+}
+
+func kindLabel(kind string) string {
+	return promtext.OneOf(kind, KindAccessRequest, KindSigningRequest, KindDeviceLink, KindAccountConfirmation)
 }
 
 // Get reads one decision of a kind. pgx.ErrNoRows when there is none.
@@ -98,6 +115,9 @@ func Decide(ctx context.Context, q *db.Queries, kind string, id uuid.UUID, statu
 		Kind: kind, ID: id, Status: status, DecidedByID: uuid.NullUUID{UUID: by, Valid: by != uuid.Nil},
 		Outcome: out, Now: ts(now),
 	})
+	if err == nil {
+		count(kind, strings.ToLower(status))
+	}
 	return row, notPending(err)
 }
 
@@ -115,6 +135,9 @@ func UndoDenial(ctx context.Context, q *db.Queries, kind string, id, by uuid.UUI
 	row, err := q.UndoDenial(ctx, db.UndoDenialParams{
 		Kind: kind, ID: id, UndoneByID: uuid.NullUUID{UUID: by, Valid: true}, Now: ts(now),
 	})
+	if err == nil {
+		count(kind, "undone")
+	}
 	return row, notPending(err)
 }
 
@@ -136,7 +159,11 @@ func Settle(ctx context.Context, q *db.Queries, kind string, id uuid.UUID, outco
 
 // Expire moves every PENDING row past its time to EXPIRED and returns them.
 func Expire(ctx context.Context, q *db.Queries, now time.Time) ([]db.PendingDecision, error) {
-	return q.ExpirePendingDecisions(ctx, ts(now))
+	rows, err := q.ExpirePendingDecisions(ctx, ts(now))
+	for _, row := range rows {
+		count(row.Kind, "expired")
+	}
+	return rows, err
 }
 
 // CountOpen counts one person's open rows of a kind. The caller holds LockOpen when it limits them.

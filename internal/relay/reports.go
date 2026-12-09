@@ -65,6 +65,7 @@ func (r *Relay) handleGrantNotice(c *carrier, out *controlv1.GrantNoticeOut) {
 	}
 	if !r.notices.allow(c.machineID, owner, out.GetNotice(), time.Now()) {
 		r.metrics.refused.Inc("grant_notice_limited")
+		r.metrics.limitDrops.Inc(limitGrantNotice)
 		return
 	}
 	r.uplink.report(map[string]any{

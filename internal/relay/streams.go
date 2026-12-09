@@ -133,6 +133,7 @@ func (r *Relay) acceptDataStreams(ctx context.Context, c *carrier) {
 		select {
 		case pending <- struct{}{}:
 		default:
+			r.metrics.limitDrops.Inc(limitPendingHeaders)
 			r.refuse(refuseHeader)
 			_ = s.Close()
 			continue
@@ -259,7 +260,7 @@ func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.Stream
 func (r *Relay) countPipeOpened(p *pipe) {
 	kind := p.kind.String()
 	r.metrics.opened.Inc(kind)
-	r.metrics.userOpened.series([4]string{p.machineID, p.userID, p.routeID, kind}).Add(1)
+	r.metrics.userOpened.Inc(p.machineID, p.userID, p.routeID, kind)
 }
 
 // openTarget opens a stream to the target machine and writes the header. Carriers are tried in
@@ -314,6 +315,7 @@ func (r *Relay) runPipe(p *pipe) {
 	}()
 	wg.Wait()
 	r.hub.releasePipe(p)
+	r.metrics.streamDuration.Observe(time.Since(p.startedAt).Seconds(), p.kind.String())
 	p.cut(cutDone)
 	r.reportSession(p, reqToTarget, targetToReq, time.Now())
 }
@@ -351,8 +353,8 @@ var copyBuffers = sync.Pool{New: func() any {
 func (r *Relay) copyPipeDirection(p *pipe, dst io.Writer, src io.Reader, direction string) (int64, error) {
 	counted := trafficWriter{
 		dst:       dst,
-		aggregate: r.metrics.bytes.series([4]string{direction}),
-		user:      r.metrics.userBytes.series([4]string{p.machineID, p.userID, p.routeID, direction}),
+		aggregate: r.metrics.bytes.Series(direction),
+		user:      r.metrics.userBytes.Series(p.machineID, p.userID, p.routeID, direction),
 	}
 	bp := copyBuffers.Get().(*[]byte) //nolint:forcetypeassert // the pool only holds *[]byte
 	defer copyBuffers.Put(bp)

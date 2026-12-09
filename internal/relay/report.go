@@ -36,6 +36,9 @@ func (r *Relay) handleReport(c *carrier, env *controlv1.Envelope) {
 	case *controlv1.Envelope_Metrics:
 		// Metrics are sampled for the live view and the 24 h ring; connect-api stores no report for them.
 		r.metrics.samples.Inc()
+		if sampleOverflow(body.Metrics) {
+			r.metrics.limitDrops.Inc(limitSampleFields)
+		}
 		r.meta.ingest(id, sampleFromProto(body.Metrics), time.Now())
 		return
 	case *controlv1.Envelope_RouteState:
@@ -51,7 +54,11 @@ func (r *Relay) handleReport(c *carrier, env *controlv1.Envelope) {
 			"commandId": body.CommandResult.GetId(), "ok": body.CommandResult.GetOk(), "errorCode": body.CommandResult.GetErrorCode(),
 		}
 	case *controlv1.Envelope_PolicyResult:
-		r.metrics.policyResults.Inc(boolLabel(body.PolicyResult.GetOk()))
+		code := ""
+		if !body.PolicyResult.GetOk() {
+			code = metricLabel(body.PolicyResult.GetErrorCode())
+		}
+		r.metrics.policyResults.Inc(boolLabel(body.PolicyResult.GetOk()), code)
 		item = map[string]any{
 			"type": "policy_result", "machineId": id, "at": at,
 			"version": body.PolicyResult.GetVersion(), "ok": body.PolicyResult.GetOk(), "errorCode": body.PolicyResult.GetErrorCode(),

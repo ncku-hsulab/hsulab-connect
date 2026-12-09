@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -201,12 +204,30 @@ func rejectPolicy(err error) error {
 func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, env policy.Envelope, requestGrants map[string]uuid.UUID) (policy.MachinePolicy, error) {
 	a, err := s.verifyAndStorePolicy(ctx, q, p, machineID, env)
 	if err != nil {
+		countPolicyUpload(err)
 		return policy.MachinePolicy{}, err
 	}
 	if err := s.applyPolicyEffects(ctx, q, p, a, requestGrants); err != nil {
+		countPolicyUpload(err)
 		return policy.MachinePolicy{}, err
 	}
+	countPolicyUpload(nil)
 	return a.doc, nil
+}
+
+// countPolicyUpload counts one offered policy version: accepted, or refused with its problem code ("internal" for a
+// server error). A transaction that later rolls back still counts the attempt.
+func countPolicyUpload(err error) {
+	if err == nil {
+		apimetrics.PolicyUploads.Inc("accepted", "")
+		return
+	}
+	code := "internal"
+	var pe *problemError
+	if errors.As(err, &pe) && pe.status < 500 {
+		code = promtext.Label(pe.code)
+	}
+	apimetrics.PolicyUploads.Inc("refused", code)
 }
 
 // acceptedPolicy is a policy version that verifyAndStorePolicy checked and stored, with what its effects need.

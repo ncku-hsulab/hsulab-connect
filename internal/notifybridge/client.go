@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
 )
 
 // Bridge calls Portal's connect-bridge endpoints with the bridge credential. The token is read
@@ -38,10 +40,13 @@ func (b *Bridge) Post(ctx context.Context, path string, body []byte) (Response, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+b.Token)
+	started := time.Now()
 	resp, err := b.HTTP.Do(req)
 	if err != nil {
+		apimetrics.BridgeCall(path, 0, time.Since(started))
 		return Response{}, fmt.Errorf("portal bridge %s: %w", path, err)
 	}
+	apimetrics.BridgeCall(path, resp.StatusCode, time.Since(started))
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	out := Response{Status: resp.StatusCode, Body: data}

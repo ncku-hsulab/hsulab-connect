@@ -109,7 +109,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 
 	metrics := &http.Server{
 		Addr:              cfg.MetricsAddr,
-		Handler:           api.InfoMetricsHandler(st.Queries(), relayMetrics),
+		Handler:           api.MetricsHandler(st, relayMetrics),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

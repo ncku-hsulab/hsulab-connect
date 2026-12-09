@@ -41,6 +41,7 @@ func ListenQUICWithCert(pc net.PacketConn, getCert CertFunc, verify PeerVerifier
 		// Only a source address proven by a Retry or NEW_TOKEN round trip reaches admission, so spoofed Initials
 		// never create admission state or cost a certificate signature (audit F2).
 		if !info.AddrVerified {
+			adm.stats.Unverified.Add(1)
 			return nil, ErrRateLimited
 		}
 		ip, ok := addrOf(info.RemoteAddr)
@@ -53,7 +54,11 @@ func ListenQUICWithCert(pc net.PacketConn, getCert CertFunc, verify PeerVerifier
 		return transport.QUICConfig(), nil
 	}
 	// Every new connection without a valid token first goes through a stateless Retry (RFC 9000 8.1.2).
-	tr := &quic.Transport{Conn: pc, VerifySourceAddress: func(net.Addr) bool { return true }}
+	tr := &quic.Transport{Conn: pc, VerifySourceAddress: func(net.Addr) bool {
+		// Called once for each Initial without a valid token: the transport answers it with a Retry.
+		adm.stats.QUICRetries.Add(1)
+		return true
+	}}
 	ln, err := tr.Listen(serverTLSConfig(getCert), cfg)
 	if err != nil {
 		return nil, err

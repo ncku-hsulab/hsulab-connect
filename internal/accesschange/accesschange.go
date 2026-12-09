@@ -13,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -175,6 +178,7 @@ func Record(ctx context.Context, q *db.Queries, c Change) (Recorded, error) {
 	}); err != nil {
 		return Recorded{}, err
 	}
+	apimetrics.AccessChanges.Inc(promtext.OneOf(c.Kind, Kinds...), changeSource(c))
 	return Recorded{ID: id, Seq: seq, Change: c}, nil
 }
 
@@ -323,8 +327,21 @@ func feedCleared(ctx context.Context, q *db.Queries, rows []db.AccessChange) err
 		if _, err := store.AppendFeed(ctx, q, FeedKind, machineRef(c.MachineID), payload(row.ID, c, true)); err != nil {
 			return err
 		}
+		apimetrics.AccessChangesCleared.Inc(promtext.OneOf(c.Kind, Kinds...))
 	}
 	return nil
+}
+
+// changeSource names who made a change, for metrics: expiry for a grant whose time passed, user when a person acted, else
+// system (directory sync, machine removal, chain resets the server carries out).
+func changeSource(c Change) string {
+	switch {
+	case c.Kind == KindGrantExpired:
+		return "expiry"
+	case c.Actor != uuid.Nil:
+		return "user"
+	}
+	return "system"
 }
 
 // fromRow reads a stored row as a Change.

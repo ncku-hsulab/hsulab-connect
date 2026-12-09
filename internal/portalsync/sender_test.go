@@ -3,14 +3,14 @@ package portalsync_test
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
@@ -34,20 +34,9 @@ func (p *fakePortal) Post(_ context.Context, path string, body []byte) (notifybr
 	return notifybridge.Response{Status: p.status, Body: p.answer}, nil
 }
 
-// refusedCount reads hsulab_connect_portal_refused_total for one path and code from the metrics text (0 when absent).
-func refusedCount(t *testing.T, path, code string) uint64 {
-	t.Helper()
-	prefix := fmt.Sprintf(`hsulab_connect_portal_refused_total{path=%q,code=%q} `, path, code)
-	for _, line := range strings.Split(portalsync.PortalRefusalMetrics(), "\n") {
-		if strings.HasPrefix(line, prefix) {
-			n, err := strconv.ParseUint(strings.TrimPrefix(line, prefix), 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return n
-		}
-	}
-	return 0
+// refusedCount reads hsulab_connect_bridge_refused_total for one bridge path and code (0 when absent).
+func refusedCount(path, code string) uint64 {
+	return apimetrics.BridgeRefused.Value(strings.TrimPrefix(path, "/api/v1/connect-bridge/"), code)
 }
 
 // TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted: Portal answers 200 with per-entry refusals. The batch counts as
@@ -64,7 +53,7 @@ func TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 	s := portalsync.NewSender(st, portal, log, nil)
 
-	before := refusedCount(t, portalsync.ChainRootsPath, "stale_generation")
+	before := refusedCount(portalsync.ChainRootsPath, "stale_generation")
 	if wait := s.Flush(ctx); wait != 0 {
 		t.Fatalf("a 2xx with refused entries must not gate the sender: wait %v", wait)
 	}
@@ -77,14 +66,11 @@ func TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted(t *testing.T) {
 	if !strings.Contains(logs.String(), `"level":"WARN"`) {
 		t.Fatalf("refusals are not logged at WARN: %s", logs.String())
 	}
-	if got := refusedCount(t, portalsync.ChainRootsPath, "stale_generation") - before; got != 2 {
+	if got := refusedCount(portalsync.ChainRootsPath, "stale_generation") - before; got != 2 {
 		t.Fatalf("stale_generation counted %d times over two flushes, want 2", got)
 	}
-	if got := refusedCount(t, portalsync.ChainRootsPath, "generation_conflict"); got < 2 {
+	if got := refusedCount(portalsync.ChainRootsPath, "generation_conflict"); got < 2 {
 		t.Fatalf("generation_conflict counted %d times, want at least 2", got)
-	}
-	if !strings.Contains(portalsync.PortalRefusalMetrics(), "# TYPE hsulab_connect_portal_refused_total counter") {
-		t.Fatal("metric type line missing")
 	}
 }
 

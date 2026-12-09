@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,6 +46,34 @@ type Admission struct {
 	order   *list.List // front: most recently used
 	sources map[netip.Prefix]*list.Element
 	keys    map[sourceKey]*list.Element
+
+	stats AdmissionStats
+}
+
+// AdmissionStats counts what the guard decided, for the relay's metrics. Every field only grows.
+type AdmissionStats struct {
+	Admitted, RateLimited, Penalized atomic.Uint64
+	// Unverified counts QUIC connections refused because their source address was not proven by a Retry.
+	Unverified atomic.Uint64
+	// QUICRetries counts the stateless Retry packets sent to prove a source address (F2).
+	QUICRetries atomic.Uint64
+	// SourcePenalties and KeyPenalties count failed handshakes and unknown keys that started or extended a block (F7).
+	SourcePenalties, KeyPenalties atomic.Uint64
+	// Evictions counts entries dropped because the table was full (maxTrackedSources).
+	Evictions atomic.Uint64
+}
+
+// Stats returns the guard's counters.
+func (a *Admission) Stats() *AdmissionStats { return &a.stats }
+
+// Capacity is the most entries the admission table holds.
+func Capacity() int { return maxTrackedSources }
+
+// Tracked is the number of sources and (source, key) penalties in the table.
+func (a *Admission) Tracked() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.order.Len()
 }
 
 type sourceKey struct {
@@ -91,6 +120,7 @@ func SourceOf(ip netip.Addr) netip.Prefix {
 // ErrRateLimited when its bucket is empty. An invalid address is refused.
 func (a *Admission) Admit(ip netip.Addr) error {
 	if !ip.IsValid() {
+		a.stats.RateLimited.Add(1)
 		return ErrRateLimited
 	}
 	a.mu.Lock()
@@ -98,14 +128,17 @@ func (a *Admission) Admit(ip netip.Addr) error {
 	now := a.now()
 	b := a.sourceLocked(SourceOf(ip), now)
 	if now.Before(b.blockedUntil) {
+		a.stats.Penalized.Add(1)
 		return ErrPenalized
 	}
 	b.tokens = min(a.burst, b.tokens+now.Sub(b.last).Seconds()*a.rate)
 	b.last = now
 	if b.tokens < 1 {
+		a.stats.RateLimited.Add(1)
 		return ErrRateLimited
 	}
 	b.tokens--
+	a.stats.Admitted.Add(1)
 	return nil
 }
 
@@ -118,6 +151,7 @@ func (a *Admission) Failed(ip netip.Addr) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
+	a.stats.SourcePenalties.Add(1)
 	a.failLocked(a.sourceLocked(SourceOf(ip), now), now)
 }
 
@@ -130,6 +164,7 @@ func (a *Admission) FailedKey(ip netip.Addr, keyID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
+	a.stats.KeyPenalties.Add(1)
 	a.failLocked(a.keyLocked(sourceKey{source: SourceOf(ip), keyID: keyID}, now), now)
 }
 
@@ -193,13 +228,10 @@ func (a *Admission) insertLocked(b *bucket) *list.Element {
 			delete(a.sources, ob.source)
 		}
 		a.order.Remove(old)
+		a.stats.Evictions.Add(1)
 	}
 	return a.order.PushFront(b)
 }
 
 // tracked is the number of entries, for tests.
-func (a *Admission) tracked() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.order.Len()
-}
+func (a *Admission) tracked() int { return a.Tracked() }

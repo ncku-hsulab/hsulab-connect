@@ -268,6 +268,17 @@ func (d *directory) putChange(rec changeRec) {
 	}
 }
 
+// changeCounts returns the access changes in force by kind.
+func (d *directory) changeCounts() map[string]int {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := map[string]int{}
+	for _, rec := range d.changes {
+		out[changeKindLabel(rec.kind)]++
+	}
+	return out
+}
+
 // dropChange removes a cleared change. A cleared user_disabled lifts the disabled state of its user; nothing else is lifted:
 // a revoked key or grant never becomes active again.
 func (d *directory) dropChange(id string) (changeRec, bool) {

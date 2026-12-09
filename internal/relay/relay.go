@@ -51,6 +51,11 @@ type Relay struct {
 	// /healthz on the metrics listener, so kubelet probes fail while the relay cannot take streams.
 	ready atomic.Bool
 
+	// feedConnected, feedLastItem (Unix seconds) and snapshotItems back the feed gauges.
+	feedConnected atomic.Bool
+	feedLastItem  atomic.Int64
+	snapshotItems atomic.Int64
+
 	feedHTTP *http.Client
 	// viewRefresh wakes the AccessView refresh after an access_view hint (views.go).
 	viewRefresh chan struct{}
@@ -114,8 +119,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 	r.hub = newHub(r)
 	r.meta = newMetricsStore(func(id string, watching bool) { r.hub.setMetricsMode(id, watching) })
 	r.uplink = newUplink(r, cfg.FeedURL, feedHTTP)
-	r.metrics.gauges = r.gauges()
-	r.metrics.gaugeVecs = r.gaugeVecs()
+	r.registerGauges()
 	if err := r.bindListeners(); err != nil {
 		r.closeListeners()
 		return nil, err

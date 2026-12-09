@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -22,10 +20,26 @@ const infoMetricsTTL = 30 * time.Second
 
 // InfoMetricsHandler serves machine, user and route info on the private scrape listener.
 func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
+	info := infoSnapshot(q, relay)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		body, err := info(r.Context())
+		if err != nil {
+			http.Error(w, "metrics_unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = fmt.Fprint(w, body)
+	})
+	return mux
+}
+
+// infoSnapshot returns the info metrics text, cached for infoMetricsTTL.
+func infoSnapshot(q *db.Queries, relay *RelayMetrics) func(context.Context) (string, error) {
 	var mu sync.Mutex
 	var cached string
 	var expires time.Time
-	snapshot := func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Now().Before(expires) {
@@ -59,20 +73,6 @@ func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics) http.Handler {
 		expires = time.Now().Add(infoMetricsTTL)
 		return cached, nil
 	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		body, err := snapshot(r.Context())
-		if err != nil {
-			http.Error(w, "metrics_unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		// Entries Portal refused inside a 2xx answer (revocations and chain roots).
-		body += portalsync.PortalRefusalMetrics()
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = fmt.Fprint(w, body)
-	})
-	return mux
 }
 
 func formatInfoMetrics(machines []db.ListMachineInfoMetricsRow, users []db.ListUserInfoMetricsRow, routes []db.ListRouteInfoMetricsRow) string {

@@ -137,7 +137,7 @@ func TestLoad500Daemons(t *testing.T) {
 	}
 	t.Logf("load: %d daemons welcomed=%d; connect and 2 s of 5 Hz metrics took %s", loadDaemons, welcomed.Load(), reportPhase.Round(time.Millisecond))
 	t.Logf("load: dial attempts refused and retried=%d (quic-go accept queue under a burst of %d)", refused.Load(), loadDaemons)
-	t.Logf("load: samples ingested=%d, process CPU %.2fs over the run", r.metrics.samples.v.Load(), cpu)
+	t.Logf("load: samples ingested=%d, process CPU %.2fs over the run", r.metrics.samples.Value(), cpu)
 	t.Logf("load: heap before %.1f MiB, after %.1f MiB; goroutines now %d", float64(before.HeapAlloc)/(1<<20), float64(after.HeapAlloc)/(1<<20), runtime.NumGoroutine())
 }
 

@@ -62,7 +62,7 @@ func (r *Relay) runViewRefresh(ctx context.Context) {
 			end := min(start+viewsBatch, len(owners))
 			if err := r.loadViews(ctx, owners[start:end]); err != nil && ctx.Err() == nil {
 				r.log.Warn("access views not refreshed", "code", "access_views_unavailable")
-				r.metrics.feedErrors.Inc()
+				r.itemError(kindAccessView, "access_views_unavailable")
 			}
 		}
 	}
@@ -91,7 +91,7 @@ func (r *Relay) loadViews(ctx context.Context, owners []string) error {
 		view, err := accessViewProto(p)
 		if err != nil {
 			r.log.Warn("access view rejected", "code", "access_view_invalid")
-			r.metrics.feedErrors.Inc()
+			r.itemError(kindAccessView, "access_view_invalid")
 			continue
 		}
 		if !r.dir.setAccessView(p.OwnerUserID, view) {

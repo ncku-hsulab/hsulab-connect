@@ -101,7 +101,7 @@ func (u *uplink) presence(machineID string, online bool, transport string, addrs
 	u.presenceQ = appendBounded(u.presenceQ, presenceItem{
 		MachineID: machineID, Online: online, Transport: transport, Addrs: addrs,
 		At: at.UTC().Format("2006-01-02T15:04:05Z"),
-	}, u.r.metrics.uplinkDropped)
+	}, u.dropper("presence"))
 }
 
 // audit queues an audit event for a machine session.
@@ -114,11 +114,10 @@ func (u *uplink) auditEvent(item auditItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
 	if len(u.auditQ) >= uplinkQueueLimit {
-		// An audit event is never dropped silently: it is counted here and logged at the next flush.
-		u.r.metrics.auditDropped.Inc()
+		// An audit event is never dropped silently: it is counted (by appendBounded) and logged at the next flush.
 		u.auditDroppedUnlogged++
 	}
-	u.auditQ = appendBounded(u.auditQ, item, u.r.metrics.uplinkDropped)
+	u.auditQ = appendBounded(u.auditQ, item, u.dropper("audit"))
 }
 
 // report queues a typed report (inventory, host keys, policy results, command results, grant
@@ -127,20 +126,22 @@ func (u *uplink) auditEvent(item auditItem) {
 func (u *uplink) report(item map[string]any) {
 	raw, err := json.Marshal(item)
 	if err != nil || len(raw) > maxReportItemBytes {
-		u.r.metrics.uplinkDropped.Add(1)
+		u.r.metrics.uplinkDropped.Inc("reports")
+		u.r.metrics.limitDrops.Inc(limitReportSize)
 		return
 	}
 	machineID, _ := item["machineId"].(string)
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
 	if u.reportsOf[machineID] >= maxQueuedReportsPerMachine {
-		u.r.metrics.uplinkDropped.Add(1)
+		u.r.metrics.uplinkDropped.Inc("reports")
+		u.r.metrics.limitDrops.Inc(limitReportsPerMach)
 		return
 	}
 	if len(u.reportQ) >= uplinkQueueLimit {
 		u.forgetReport(u.reportQ[0])
 		u.reportQ = u.reportQ[1:]
-		u.r.metrics.uplinkDropped.Add(1)
+		u.dropper("reports")(1)
 	}
 	u.reportQ = append(u.reportQ, queuedReport{machineID: machineID, raw: raw})
 	u.reportsOf[machineID]++
@@ -153,11 +154,26 @@ func (u *uplink) forgetReport(q queuedReport) {
 	}
 }
 
+// dropper returns the function that counts items of a channel dropped at the queue limit.
+func (u *uplink) dropper(channel string) func(n uint64) {
+	return func(n uint64) {
+		u.r.metrics.uplinkDropped.Add(n, channel)
+		u.r.metrics.limitDrops.Add(n, limitUplinkQueue)
+	}
+}
+
+// queueLengths returns the queued presence, audit and report items.
+func (u *uplink) queueLengths() (presence, audit, reports int) {
+	u.r.uplinkMu.Lock()
+	defer u.r.uplinkMu.Unlock()
+	return len(u.presenceQ), len(u.auditQ), len(u.reportQ)
+}
+
 // appendBounded appends to a queue and drops the oldest item at the limit.
-func appendBounded[T any](q []T, item T, dropped *counter) []T {
+func appendBounded[T any](q []T, item T, dropped func(n uint64)) []T {
 	if len(q) >= uplinkQueueLimit {
 		q = q[1:]
-		dropped.Add(1)
+		dropped(1)
 	}
 	return append(q, item)
 }
@@ -240,17 +256,16 @@ func (q queuedReport) MarshalJSON() ([]byte, error) { return q.raw, nil }
 func (u *uplink) restorePresence(items []presenceItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
-	u.presenceQ = prependBounded(items, u.presenceQ, u.r.metrics.uplinkDropped)
+	u.presenceQ = prependBounded(items, u.presenceQ, u.dropper("presence"))
 }
 
 func (u *uplink) restoreAudit(items []auditItem) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
 	if over := len(items) + len(u.auditQ) - uplinkQueueLimit; over > 0 {
-		u.r.metrics.auditDropped.Add(uint64(over))
 		u.auditDroppedUnlogged += uint64(over)
 	}
-	u.auditQ = prependBounded(items, u.auditQ, u.r.metrics.uplinkDropped)
+	u.auditQ = prependBounded(items, u.auditQ, u.dropper("audit"))
 }
 
 func (u *uplink) restoreReports(items []queuedReport) {
@@ -265,15 +280,15 @@ func (u *uplink) restoreReports(items []queuedReport) {
 			u.forgetReport(q)
 		}
 		all = all[over:]
-		u.r.metrics.uplinkDropped.Add(uint64(over))
+		u.dropper("reports")(uint64(over))
 	}
 	u.reportQ = all
 }
 
-func prependBounded[T any](front, q []T, dropped *counter) []T {
+func prependBounded[T any](front, q []T, dropped func(n uint64)) []T {
 	out := append(append([]T(nil), front...), q...)
 	if len(out) > uplinkQueueLimit {
-		dropped.Add(uint64(len(out) - uplinkQueueLimit)) //nolint:gosec // positive by the check above
+		dropped(uint64(len(out) - uplinkQueueLimit)) //nolint:gosec // positive by the check above
 		out = out[len(out)-uplinkQueueLimit:]
 	}
 	return out
@@ -304,6 +319,7 @@ func (u *uplink) settle(channel string, err error, restore func()) {
 	case errors.Is(err, errPermanent):
 		u.r.log.Warn("uplink item dropped", "channel", channel, "error", err.Error())
 		u.r.metrics.uplinkFailures.Inc(channel)
+		u.r.metrics.uplinkDropped.Inc(channel)
 	default:
 		u.r.metrics.uplinkFailures.Inc(channel)
 		// One line per failure run per channel; the retries that follow are debug.

@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"time"
 	"unicode/utf8"
@@ -86,11 +87,35 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 		// carrier. Its open data streams keep running.
 		r.closeControl(res.prevCtrl)
 	}
-	r.metrics.sessionsAdmitted.Inc(string(c.kind))
+	r.metrics.sessionsAdmitted.Inc(c.role(), string(c.kind))
+	if c.client == clientDaemon {
+		r.metrics.machineSessions.Inc(c.machineID)
+	}
 	go r.acceptDataStreams(ctx, c)
 	go r.watchCarrier(ctx, c)
 	err = r.controlLoop(c)
+	r.metrics.carrierCloses.Inc(c.role(), closeReason(c, err))
 	r.log.Debug("control loop ended", "machine", c.machineID, "error", err.Error())
+}
+
+// role names the client kind of a carrier for metrics.
+func (c *carrier) role() string {
+	if c.client == clientCLI {
+		return "cli"
+	}
+	return "daemon"
+}
+
+// closeReason is why an admitted carrier's control loop ended: the reason the relay recorded, else peer_closed for a
+// clean end of the stream, else transport_error.
+func closeReason(c *carrier, err error) string {
+	if r := c.closeReason.Load(); r != nil {
+		return *r
+	}
+	if errors.Is(err, io.EOF) {
+		return "peer_closed"
+	}
+	return "transport_error"
 }
 
 // acceptWithin waits for the peer to open a stream, bounded by d.
@@ -190,6 +215,7 @@ func (r *Relay) goodbye(c *carrier, reason string) {
 
 // goodbyeRaw sends Goodbye without counting it, then closes the carrier.
 func (r *Relay) goodbyeRaw(c *carrier, reason string) {
+	c.markClose("goodbye_" + metricLabel(reason))
 	if c.ctrl == nil {
 		c.close()
 		return
@@ -219,9 +245,11 @@ func (r *Relay) controlLoop(c *carrier) error {
 			return err
 		}
 		c.touch()
-		r.metrics.controlMessages.Inc(controlType(&env))
+		typ := controlType(&env)
+		r.metrics.controlMessages.Inc(typ)
 		if !c.ctrlBucket.take(time.Now()) {
-			r.metrics.refused.Inc("control_rate_limited")
+			r.metrics.controlThrottled.Inc(typ)
+			r.metrics.limitDrops.Inc(limitControlRate)
 			continue
 		}
 		if err := r.dispatchControl(c, &env); err != nil {
@@ -246,14 +274,17 @@ func (r *Relay) watchCarrier(ctx context.Context, c *carrier) {
 			return
 		case <-ping.C:
 			nonce++
+			c.pinged(nonce, time.Now())
 			_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Ping{Ping: &controlv1.Ping{Nonce: nonce}}})
 		case <-t.C:
 			if time.Since(c.idleSince()) > idleLimit {
 				r.log.Debug("carrier idle, closing", "machine", c.machineID, "transport", string(c.kind))
+				c.markClose("idle_timeout")
 				c.close()
 				return
 			}
 			if r.hub.drained(c) {
+				c.markClose("drained")
 				c.close()
 				return
 			}
@@ -267,6 +298,9 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 	case *controlv1.Envelope_Ping:
 		return c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Pong{Pong: &controlv1.Pong{Nonce: body.Ping.GetNonce()}}})
 	case *controlv1.Envelope_Pong:
+		if rtt, ok := c.ponged(body.Pong.GetNonce(), time.Now()); ok {
+			r.metrics.controlRTT.Observe(rtt.Seconds(), string(c.kind))
+		}
 		return nil
 	case *controlv1.Envelope_Hello:
 		// After the handshake a daemon's Hello is its startup report (PROTOCOL.md 8.9). A CLI may not send one.
@@ -348,6 +382,11 @@ func sampleFromProto(m *controlv1.Metrics) sample {
 		s.Interfaces = append(s.Interfaces, interfaceUsage{Name: name, RxBytesPerSec: *rx, TxBytesPerSec: *tx})
 	}
 	return s
+}
+
+// sampleOverflow reports whether a sample has more GPUs, disks or interfaces than a stored sample keeps (audit F3).
+func sampleOverflow(m *controlv1.Metrics) bool {
+	return len(m.GetGpus()) > maxSampleGPUs || len(m.GetDisks()) > maxSampleDisks || len(m.GetInterfaces()) > maxSampleInterfaces
 }
 
 // finite copies a reported reading, dropping one that is not a finite, non-negative number: the

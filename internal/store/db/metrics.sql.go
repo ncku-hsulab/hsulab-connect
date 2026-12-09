@@ -12,6 +12,87 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bridgeOutboxBacklog = `-- name: BridgeOutboxBacklog :many
+SELECT channel, count(*)::bigint AS pending,
+       EXTRACT(EPOCH FROM now() - min(created_at))::double precision AS oldest_age_seconds
+FROM bridge_outbox
+WHERE done_at IS NULL
+GROUP BY channel
+ORDER BY channel
+`
+
+type BridgeOutboxBacklogRow struct {
+	Channel          string
+	Pending          int64
+	OldestAgeSeconds float64
+}
+
+func (q *Queries) BridgeOutboxBacklog(ctx context.Context) ([]BridgeOutboxBacklogRow, error) {
+	rows, err := q.db.Query(ctx, bridgeOutboxBacklog)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BridgeOutboxBacklogRow{}
+	for rows.Next() {
+		var i BridgeOutboxBacklogRow
+		if err := rows.Scan(&i.Channel, &i.Pending, &i.OldestAgeSeconds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countOpenPendingDecisionsByKind = `-- name: CountOpenPendingDecisionsByKind :many
+SELECT kind, count(*)::bigint AS open
+FROM pending_decisions
+WHERE status = 'PENDING'
+GROUP BY kind
+ORDER BY kind
+`
+
+type CountOpenPendingDecisionsByKindRow struct {
+	Kind string
+	Open int64
+}
+
+func (q *Queries) CountOpenPendingDecisionsByKind(ctx context.Context) ([]CountOpenPendingDecisionsByKindRow, error) {
+	rows, err := q.db.Query(ctx, countOpenPendingDecisionsByKind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountOpenPendingDecisionsByKindRow{}
+	for rows.Next() {
+		var i CountOpenPendingDecisionsByKindRow
+		if err := rows.Scan(&i.Kind, &i.Open); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const feedHeadSeq = `-- name: FeedHeadSeq :one
+
+SELECT COALESCE(max(seq), 0)::bigint AS seq FROM feed_items
+`
+
+// Live gauges for the scrape listener (api.MetricsHandler). Each reads an index or a small table.
+func (q *Queries) FeedHeadSeq(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, feedHeadSeq)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const listMachineInfoMetrics = `-- name: ListMachineInfoMetrics :many
 SELECT id, name, kind, owner_user_id
 FROM machines

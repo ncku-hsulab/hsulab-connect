@@ -71,7 +71,7 @@ func (r *Relay) applyTerminalKey(head feedHead, raw []byte) []func() {
 
 func (r *Relay) rejectTerminalKey(head feedHead) {
 	r.log.Warn("terminal key item rejected", "seq", head.Seq, "code", "terminal_key_invalid")
-	r.metrics.feedErrors.Inc()
+	r.itemError(head.Kind, "terminal_key_invalid")
 }
 
 // setTerminalKey stores a terminal key and drops the expired ones, so the map holds live keys only.

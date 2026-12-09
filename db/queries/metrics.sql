@@ -17,3 +17,23 @@ ORDER BY id;
 SELECT route_id, machine_id, host
 FROM directory_machine_routes
 ORDER BY route_id;
+
+-- Live gauges for the scrape listener (api.MetricsHandler). Each reads an index or a small table.
+
+-- name: FeedHeadSeq :one
+SELECT COALESCE(max(seq), 0)::bigint AS seq FROM feed_items;
+
+-- name: CountOpenPendingDecisionsByKind :many
+SELECT kind, count(*)::bigint AS open
+FROM pending_decisions
+WHERE status = 'PENDING'
+GROUP BY kind
+ORDER BY kind;
+
+-- name: BridgeOutboxBacklog :many
+SELECT channel, count(*)::bigint AS pending,
+       EXTRACT(EPOCH FROM now() - min(created_at))::double precision AS oldest_age_seconds
+FROM bridge_outbox
+WHERE done_at IS NULL
+GROUP BY channel
+ORDER BY channel;

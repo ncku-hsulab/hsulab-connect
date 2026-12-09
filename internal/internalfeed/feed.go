@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -51,7 +53,7 @@ func Handler(st *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /internal/reports", h.reports)
 	mux.HandleFunc("GET /internal/directory-proof", h.directoryProof)
 	mux.HandleFunc("GET /internal/access-views", h.accessViews)
-	return mux
+	return apimetrics.Middleware(mux, true)
 }
 
 type handler struct {
@@ -128,6 +130,8 @@ func (h *handler) feed(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+	apimetrics.FeedStreams.Add(1)
+	defer apimetrics.FeedStreams.Add(-1)
 
 	deadline := time.Now().Add(feedMaxAge)
 	timer := time.NewTimer(feedPoll)

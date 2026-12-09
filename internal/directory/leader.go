@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -52,7 +54,9 @@ func (c *Client) Run(ctx context.Context) {
 			continue
 		}
 		c.log.Info("directory leader acquired")
+		apimetrics.DirectoryLeader.Set(1)
 		reason := c.lead(ctx, conn)
+		apimetrics.DirectoryLeader.Set(0)
 		if ctx.Err() == nil {
 			c.log.Warn("directory leader lost", "reason", reason)
 		}
@@ -111,7 +115,11 @@ func (c *Client) pollLoop(ctx context.Context) {
 	failing := ""
 	for ctx.Err() == nil {
 		err := c.PollOnce(ctx)
+		if ctx.Err() == nil {
+			apimetrics.DirectoryPolls.Inc(pollResult(err))
+		}
 		if err == nil {
+			apimetrics.DirectoryLastSync.Set(float64(c.now().Unix()))
 			if failing != "" {
 				c.log.Info("directory poll recovered", "after", failing)
 				failing = ""
@@ -138,6 +146,22 @@ func (c *Client) pollLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// pollResult names the outcome of one poll for metrics.
+func pollResult(err error) string {
+	var rl *RateLimitedError
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, ErrConflict):
+		return "conflict"
+	case errors.Is(err, ErrCredentialRejected):
+		return "credential_rejected"
+	case errors.As(err, &rl):
+		return "rate_limited"
+	}
+	return "error"
 }
 
 // logFailure logs a failure at warn level once per run of the same failure, and at debug for its repeats.

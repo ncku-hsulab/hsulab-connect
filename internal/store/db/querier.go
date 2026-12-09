@@ -15,6 +15,7 @@ type Querier interface {
 	// The inputs version of every AccessView (PROTOCOL.md 12.17): the seq of the newest access_view hint item. Retention
 	// keeps that item, so the version never goes back.
 	AccessViewInputsVersion(ctx context.Context) (int64, error)
+	BridgeOutboxBacklog(ctx context.Context) ([]BridgeOutboxBacklogRow, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no access change announces it, and the key stays trusted through its new row.
 	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
@@ -31,6 +32,7 @@ type Querier interface {
 	ConsumeMachineEnrollment(ctx context.Context, arg ConsumeMachineEnrollmentParams) (int64, error)
 	CountOpenAccessRequestsForMachine(ctx context.Context, arg CountOpenAccessRequestsForMachineParams) (int64, error)
 	CountOpenPendingDecisions(ctx context.Context, arg CountOpenPendingDecisionsParams) (int32, error)
+	CountOpenPendingDecisionsByKind(ctx context.Context) ([]CountOpenPendingDecisionsByKindRow, error)
 	CountTerminalKeysSince(ctx context.Context, arg CountTerminalKeysSinceParams) (int64, error)
 	// The one decision of a pending row: only a PENDING row before its expiry moves, and only once. Zero rows means it
 	// already moved on or expired.
@@ -85,6 +87,8 @@ type Querier interface {
 	EndOpenAuthorityChangesForMachine(ctx context.Context, arg EndOpenAuthorityChangesForMachineParams) (int64, error)
 	// The expiry job: every pending row past its time becomes EXPIRED, and is returned so its requester can be told.
 	ExpirePendingDecisions(ctx context.Context, now pgtype.Timestamptz) ([]PendingDecision, error)
+	// Live gauges for the scrape listener (api.MetricsHandler). Each reads an index or a small table.
+	FeedHeadSeq(ctx context.Context) (int64, error)
 	// Denials whose undo window ended without an undo become final. Returned for the audit trail.
 	FinalizeDenials(ctx context.Context, now pgtype.Timestamptz) ([]PendingDecision, error)
 	// An approval on another device: the requesting session uploads a signature another session of the same person made.

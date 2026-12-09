@@ -203,7 +203,7 @@ Migration 00038 drops the roster rows. They remain only in database backups take
 Bridge answers for revocations (`POST /api/v1/connect-bridge/revocations`) and chain roots (`POST /api/v1/connect-bridge/chain-roots`).
 Portal answers 2xx with `{"stored": n, "refused": [{userId?, keyId?, rootKeyId?, code}]}`. A 2xx is delivered, even when
 entries are refused. Each refused entry is logged at WARN once per (path, entry, code) and counted in
-`hsulab_connect_portal_refused_total{path,code}` on the metrics port, on every answer that refuses it. Refused entries are
+`hsulab_connect_bridge_refused_total{path,code}` on the metrics port (path without `/api/v1/connect-bridge/`), on every answer that refuses it. Refused entries are
 not retried on their own: the full set is sent again at the next change or resync. A 409 is not a per-entry answer; it is
 retried like any other failure.
 
@@ -2608,7 +2608,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   per 10 seconds are audited one by one; the rest are counted per code and written as one item with `count` at the next
   uplink flush.
 - **No silent audit drops.** An audit event over the uplink queue limit (10,000) is counted in
-  `relay_audit_dropped_total` and logged at the next flush.
+  `relay_uplink_dropped_total{channel="audit"}` and logged at the next flush.
 
 **Details settled at implementation (2026-12-08).**
 - **Frames.** The challenge and hello use a uint32 big-endian length prefix, as the StreamHeader does. The hello
@@ -2708,7 +2708,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - **Pending connections.** Connections that have not completed their hello are bounded (256 total, 8 per source, IPv6 by
   /64), refused with HTTP 429 over the bound, and the hello read is limited to one hello frame.
 - **Audit.** Browser streams are audited with key, session and source; refusals as `browser.refused` (rate-limited and
-  aggregated); audit events are never dropped silently (`relay_audit_dropped_total`). The relay does not log the SSH
+  aggregated); audit events are never dropped silently (`relay_uplink_dropped_total{channel="audit"}`). The relay does not log the SSH
   login account (see the audit bullet above).
 - **Genesis for the browser.** `GET /machines/{id}` returns `genesisBundle` (see "Genesis for the browser" above).
 
@@ -2760,6 +2760,41 @@ public Services and ingress routes. In Grafana, join machine labels on `machine_
 on `user_id` and route labels on `route_id`. For owner usernames, match `owner_user_id` from
 `hsulab_connect_machine_info` to `user_id` from `hsulab_connect_user_info`. Deduplicate the info
 series across API replicas before joining.
+
+### 12.9a Operational metrics (2026-12-09)
+
+Grafana's Connect dashboard and the `hsulab.services.connect` alert rules read these. The full list of families is checked
+in as `deploy/metrics/connect-relay.txt` and `deploy/metrics/connect-api.txt`; a golden test fails when the code and the
+list differ, and the infrastructure repository checks its dashboards and rules against the same lists.
+
+- **Relay ↔ connect-api.** `relay_feed_connected`, `relay_feed_disconnects_total{reason}` (`rotated` is the planned
+  25-minute reconnect), `relay_feed_item_errors_total{kind,code}`, `relay_feed_last_item_timestamp_seconds`,
+  `relay_snapshot_loads_total{result}`, `relay_snapshot_items`, `relay_uplink_queue_items{channel}`,
+  `relay_uplink_dropped_total{channel}`; the API's `hsulab_connect_feed_head_seq` minus `relay_feed_seq` is the feed lag.
+- **Machines.** `relay_sessions_admitted_total{role,transport}`, `relay_machine_sessions_total{machine_id}` (removed with the
+  machine), `relay_carrier_closes_total{role,reason}`, `relay_machine_carriers{machine_id,transport}`,
+  `relay_control_rtt_seconds{transport}` (Ping to Pong) and `relay_machine_rtt_seconds{machine_id}` (smoothed).
+- **Streams.** `relay_streams_cut_total{reason}`, `relay_stream_duration_seconds{kind}`, `relay_browser_streams_open`.
+- **Access changes (12.15).** `relay_access_changes_total{kind,action}`, `relay_access_changes_in_force{kind}`; the API
+  counts `hsulab_connect_access_changes_total{kind,source}` and `hsulab_connect_access_changes_cleared_total{kind}`.
+- **Pending decisions (12.16).** `hsulab_connect_pending_decisions_total{kind,transition}` and
+  `hsulab_connect_pending_decisions_open{kind}`.
+- **Signing.** `relay_policy_results_total{outcome,code}` (at most 64 series) and
+  `hsulab_connect_policy_uploads_total{result,code}`.
+- **Limits (12.21).** `relay_limit_drops_total{limit}` (`pending_headers`, `sample_fields`, `report_size`,
+  `machine_reports`, `uplink_queue`, `control_rate`, `grant_notice`, `browser_pending`), `relay_control_throttled_total{type}`,
+  `relay_admission_total{result}`, `relay_admission_penalties_total{scope}`, `relay_admission_evictions_total`,
+  `relay_admission_table_entries` and `_capacity`, `relay_quic_retries_total`; the API counts
+  `hsulab_connect_rate_limited_total{limit}` by limiter key prefix.
+- **Portal bridge.** `hsulab_connect_bridge_requests_total{path,result}`, `hsulab_connect_bridge_request_duration_seconds`,
+  `hsulab_connect_bridge_refused_total`, `hsulab_connect_outbox_pending{channel}`,
+  `hsulab_connect_outbox_oldest_age_seconds{channel}`, `hsulab_connect_directory_leader`,
+  `hsulab_connect_directory_polls_total{result}`, `hsulab_connect_directory_last_sync_timestamp_seconds`.
+- **API.** `hsulab_connect_http_requests_total{route,method,code}` (mux pattern), `hsulab_connect_http_request_duration_seconds{area}`,
+  `hsulab_connect_internal_requests_total{route,code}`, `hsulab_connect_feed_streams_open`,
+  `hsulab_connect_db_pool_*`, `hsulab_connect_wake_listening`, `hsulab_connect_build_info` (and `relay_build_info`).
+
+Gauges read from the database are the same on every API replica, so dashboards take `max()`; counters are summed.
 
 ### 12.10 Portal certificate bound to its own tunnel (2026-12-09, owner decision, hsulabd side)
 
@@ -3023,7 +3058,7 @@ Each limit has a regression test. None changes a message format.
   - A report above 1 MiB is dropped, and one machine holds at most 200 queued reports.
 - **F5, daemon control messages.**
   - Each carrier may send 20 control messages a second, burst 100. Messages over the limit are dropped and counted
-    (`control_rate_limited`); the carrier stays up.
+    (`relay_control_throttled_total{type}` and `relay_limit_drops_total{limit="control_rate"}`); the carrier stays up.
   - Directory proof requests share one connect-api fetch, and its answer is reused for 5 s.
   - A grant notice is forwarded once (a repeat within 10 minutes is dropped). An owner gets at most 10 at once, then
     one every 6 s, across all of the owner's machines.

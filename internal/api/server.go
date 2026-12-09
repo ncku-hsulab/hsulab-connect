@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
+
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -134,7 +136,7 @@ func New(cfg Config, d Deps) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRoutes(func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) })
-	return bodyDeadline(s.cors(mux))
+	return apimetrics.Middleware(bodyDeadline(s.cors(mux)), false)
 }
 
 // bodyReadTimeout bounds the time a request may take to send its body (audit F6). It is a per-request read deadline
@@ -499,6 +501,7 @@ func (s *Server) rateLimited(key string, max int, window time.Duration) error {
 	if ok {
 		return nil
 	}
+	apimetrics.RateLimit(key)
 	return &problemError{status: http.StatusTooManyRequests, code: "rate_limited", title: "Too many requests", retryAfter: retry}
 }
 

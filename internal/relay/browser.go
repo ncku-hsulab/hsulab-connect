@@ -158,6 +158,7 @@ func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
 	release, ok := r.browserPending.acquire(ip)
 	if !ok {
 		r.metrics.handshakeFail.Inc("browser_pending")
+		r.metrics.limitDrops.Inc(limitBrowserPending)
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}

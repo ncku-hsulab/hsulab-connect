@@ -678,7 +678,7 @@ func TestAuditDropIsCounted(t *testing.T) {
 	for i := 0; i < uplinkQueueLimit+3; i++ {
 		u.auditEvent(auditItem{At: nowString(), Action: "session.open", Transport: browserTransport})
 	}
-	if got := r.metrics.auditDropped.v.Load(); got != 3 {
+	if got := r.metrics.uplinkDropped.Value("audit"); got != 3 {
 		t.Fatalf("audit drops counted %d, want 3", got)
 	}
 	if len(u.auditQ) != uplinkQueueLimit {

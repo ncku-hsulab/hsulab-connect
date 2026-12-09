@@ -18,6 +18,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
+	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
 )
 
 // Feed item kinds (PROTOCOL.md section 7). Unknown kinds are skipped; their sequence number is
@@ -59,7 +60,7 @@ func (r *Relay) runFeed(ctx context.Context) {
 		if progressed {
 			delay = time.Second
 		}
-		r.metrics.feedErrors.Inc()
+		r.metrics.feedDisconnects.Inc(feedEndReason(err))
 		// The feed is rotated on purpose every feedMaxAge: a clean end is debug. A failure starts one warn line and its
 		// repeats are debug, so an unreachable connect-api does not fill the logs.
 		switch {
@@ -95,11 +96,13 @@ func (r *Relay) feedOnce(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("feed status %d", resp.StatusCode)
+		return false, &feedStatusError{status: resp.StatusCode}
 	}
 	if r.feedFailures.Recover("feed") {
 		r.log.Info("feed connected again")
 	}
+	r.feedConnected.Store(true)
+	defer r.feedConnected.Store(false)
 	dec := json.NewDecoder(resp.Body)
 	progressed := false
 	for {
@@ -117,19 +120,47 @@ func (r *Relay) feedOnce(ctx context.Context) (bool, error) {
 func (r *Relay) applyFeedItem(raw []byte) bool {
 	var head feedHead
 	if err := json.Unmarshal(raw, &head); err != nil || head.Seq == 0 {
-		r.metrics.feedErrors.Inc()
+		r.itemError("unknown", "item_invalid")
 		return false
 	}
 	if head.Seq <= r.dir.lastFeedSeq() {
 		return false
 	}
-	r.metrics.feedItems.Inc(head.Kind)
+	r.metrics.feedItems.Inc(metricLabel(head.Kind))
+	r.feedLastItem.Store(time.Now().Unix())
 	effects := r.dispatchFeed(head, raw)
 	r.dir.setSeq(head.Seq)
 	for _, fn := range effects {
 		fn()
 	}
 	return true
+}
+
+// feedStatusError is a feed answer other than 200.
+type feedStatusError struct{ status int }
+
+func (e *feedStatusError) Error() string { return fmt.Sprintf("feed status %d", e.status) }
+
+// feedEndReason names why one feed connection ended, for relay_feed_disconnects_total. connect-api ends every feed stream
+// after feedMaxAge on purpose: that clean end is "rotated".
+func feedEndReason(err error) string {
+	var status *feedStatusError
+	var syntax *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.Is(err, io.EOF):
+		return "rotated"
+	case errors.As(err, &status):
+		return "status"
+	case errors.As(err, &syntax), errors.As(err, &typeErr):
+		return "decode"
+	}
+	return "transport"
+}
+
+// itemError counts a feed or snapshot item the relay could not apply.
+func (r *Relay) itemError(kind, code string) {
+	r.metrics.feedItemErrors.Inc(metricLabel(kind), code)
 }
 
 // dispatchFeed decodes one item and updates the directory. It returns the side effects.
@@ -222,7 +253,7 @@ func (r *Relay) applyPolicy(head feedHead, raw []byte) []func() {
 	rec, err := parsePolicy(head.MachineID, []byte(p.Envelope))
 	if err != nil || rec.version != p.Version {
 		r.log.Warn("policy item rejected", "seq", head.Seq, "machine", head.MachineID)
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindPolicy, "policy_invalid")
 		return nil
 	}
 	rec.headHash, rec.feedSeq = p.HeadHash, head.Seq
@@ -346,6 +377,7 @@ func (r *Relay) applyRouteDetach(head feedHead, raw []byte) []func() {
 			RouteDetach: &controlv1.RouteDetach{RouteId: routeID},
 		}})
 		r.hub.cutPipes(func(pp *pipe) bool { return pp.routeID == routeID }, "route_detached")
+		r.metrics.forgetRoute(routeID)
 	}}
 }
 
@@ -356,7 +388,7 @@ func (r *Relay) applyMachineSettings(head feedHead, raw []byte) []func() {
 		AutoUpdate *bool `json:"autoUpdate"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.AutoUpdate == nil || head.MachineID == "" {
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindMachineSettings, "machine_settings_invalid")
 		return nil
 	}
 	autoUpdate, machineID := *p.AutoUpdate, head.MachineID
@@ -379,13 +411,13 @@ func (r *Relay) applyAccountRemoval(head feedHead, raw []byte) []func() {
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		r.log.Warn("account removal item rejected", "seq", head.Seq, "code", "account_removal_invalid")
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindAccountRemoval, "account_removal_invalid")
 		return nil
 	}
 	expires, err := time.Parse(time.RFC3339, p.ExpiresAt)
 	if head.MachineID == "" || p.RemovalID == "" || err != nil || !isJSONObject(p.Envelope) {
 		r.log.Warn("account removal item rejected", "seq", head.Seq, "code", "account_removal_invalid")
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindAccountRemoval, "account_removal_invalid")
 		return nil
 	}
 	if !time.Now().Before(expires) {
@@ -412,13 +444,13 @@ func (r *Relay) applyAccountConfirm(head feedHead, raw []byte) []func() {
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		r.log.Warn("account confirm item rejected", "seq", head.Seq, "code", "account_confirm_invalid")
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindAccountConfirm, "account_confirm_invalid")
 		return nil
 	}
 	expires, err := time.Parse(time.RFC3339, p.ExpiresAt)
 	if head.MachineID == "" || p.ConfirmationID == "" || p.Account == "" || err != nil {
 		r.log.Warn("account confirm item rejected", "seq", head.Seq, "code", "account_confirm_invalid")
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindAccountConfirm, "account_confirm_invalid")
 		return nil
 	}
 	if !time.Now().Before(expires) {
@@ -465,10 +497,12 @@ func (r *Relay) bootFromSnapshot(ctx context.Context) bool {
 				r.applySnapshotItem(raw)
 			}
 			r.dir.setSeq(doc.Seq)
+			r.metrics.snapshotLoads.Inc("ok")
+			r.snapshotItems.Store(int64(len(doc.Items)))
 			r.log.Info("snapshot applied", "seq", doc.Seq, "items", len(doc.Items))
 			return true
 		}
-		r.metrics.feedErrors.Inc()
+		r.metrics.snapshotLoads.Inc(metricLabel(code))
 		r.log.Warn("snapshot not applied", "code", code, "retry_in", delay.String())
 		select {
 		case <-ctx.Done():
@@ -508,7 +542,7 @@ func (r *Relay) fetchSnapshot(ctx context.Context) (snapshotDoc, string, error) 
 func (r *Relay) applySnapshotItem(raw json.RawMessage) {
 	var head feedHead
 	if err := json.Unmarshal(raw, &head); err != nil {
-		r.metrics.feedErrors.Inc()
+		r.itemError("unknown", "item_invalid")
 		return
 	}
 	if head.Kind == "policy" {
@@ -564,11 +598,13 @@ func (r *Relay) applyAccessChange(head feedHead, raw []byte) []func() {
 		ServerTime        string          `json:"serverTime"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.ChangeID == "" {
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindAccessChange, "access_change_invalid")
 		return nil
 	}
 	if p.Cleared {
-		r.dir.dropChange(p.ChangeID)
+		if rec, ok := r.dir.dropChange(p.ChangeID); ok {
+			r.metrics.accessChanges.Inc(changeKindLabel(rec.kind), "cleared")
+		}
 		return nil
 	}
 	at, err := time.Parse(time.RFC3339, p.ServerTime)
@@ -579,11 +615,17 @@ func (r *Relay) applyAccessChange(head feedHead, raw []byte) []func() {
 	}
 	if err != nil || !validChange(rec) {
 		r.log.Warn("access change rejected", "seq", head.Seq, "code", "access_change_invalid")
-		r.metrics.feedErrors.Inc()
+		r.itemError(kindAccessChange, "access_change_invalid")
 		return nil
 	}
 	r.dir.putChange(rec)
+	r.metrics.accessChanges.Inc(changeKindLabel(rec.kind), "applied")
 	return r.changeEffects(rec)
+}
+
+// changeKindLabel keeps a change kind to the known kinds.
+func changeKindLabel(kind string) string {
+	return promtext.OneOf(kind, accesschange.Kinds...)
 }
 
 // validChange reports whether a change names what its kind needs. The relay checks shape only; the machine checks
@@ -613,6 +655,7 @@ func (r *Relay) changeEffects(rec changeRec) []func() {
 	case accesschange.KindMachineRemoved:
 		machineID := rec.machineID
 		return []func(){func() {
+			r.metrics.forgetMachine(machineID)
 			r.hub.dropMachine(machineID)
 			r.hub.cutPipes(func(pp *pipe) bool {
 				return pp.machineID == machineID || (pp.clientCarrier != nil && pp.clientCarrier.machineID == machineID)

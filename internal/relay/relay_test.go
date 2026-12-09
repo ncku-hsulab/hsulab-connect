@@ -352,7 +352,7 @@ func TestDifferentPathReplacesSession(t *testing.T) {
 	if reason, ok := gotGoodbye(old.in, 2*time.Second); !ok || reason != goodbyeReplaced {
 		t.Fatalf("old session goodbye = %q ok=%v, want %q", reason, ok, goodbyeReplaced)
 	}
-	if got := r.metrics.replacements.v.Load(); got != 1 {
+	if got := r.metrics.replacements.Value(); got != 1 {
 		t.Fatalf("replacements = %d, want 1", got)
 	}
 }
@@ -633,12 +633,7 @@ func TestStreamCeilingRefusesExtraStreams(t *testing.T) {
 
 // counterValue reads one series of a counter family.
 func counterValue(c *counterVec, label string) uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if v, ok := c.vals[[4]string{label}]; ok {
-		return v.Load()
-	}
-	return 0
+	return c.Value(label)
 }
 
 // TestMetricsLiveModeAndRange checks that a watcher switches the daemon to 2 s samples, that a
