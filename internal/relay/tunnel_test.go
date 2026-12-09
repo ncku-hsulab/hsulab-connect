@@ -110,10 +110,7 @@ func TestTunnelCarriesADaemon(t *testing.T) {
 		defer r.feed.mu.Unlock()
 		for _, b := range r.feed.posts["/internal/presence"] {
 			if strings.Contains(string(b), mid) {
-				if strings.Contains(string(b), `"transport":"ws-tunnel"`) {
-					t.Fatalf("presence names the tunnel kind: %s", b)
-				}
-				return strings.Contains(string(b), `"transport":"ws"`)
+				return strings.Contains(string(b), `"transport":"ws-tunnel"`)
 			}
 		}
 		return false

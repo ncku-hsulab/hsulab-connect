@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
-
 	"github.com/ncku-hsulab/hsulab-connect/internal/transportserver"
 )
 
@@ -68,15 +66,6 @@ func (r *Relay) TunnelAddr() net.Addr {
 		return nil
 	}
 	return r.tunnelLn.Addr()
-}
-
-// presenceTransport is the transport recorded for a machine. The tunnel is a WebSocket to connect-api and the
-// machines table, whose transport values (quic, tcp, ws) stay as they are.
-func presenceTransport(k transport.Kind) string {
-	if k == transport.KindWSTunnel {
-		return string(transport.KindWS)
-	}
-	return string(k)
 }
 
 // count is the number of pending connections.

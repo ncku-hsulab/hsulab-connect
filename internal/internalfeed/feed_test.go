@@ -163,6 +163,11 @@ func TestPresenceTransportSwitchAndLastSeen(t *testing.T) {
 	if online, transport, last := read(); !online || transport == nil || *transport != "quic" || !last.Equal(since) {
 		t.Fatalf("after switch: online %v transport %v last %v (since %v)", online, transport, last, since)
 	}
+	// The WebSocket tunnel is stored as its own transport (the machines CHECK allows it).
+	post(true, "ws-tunnel")
+	if _, transport, _ := read(); transport == nil || *transport != "ws-tunnel" {
+		t.Fatalf("tunnel transport %v", transport)
+	}
 	time.Sleep(20 * time.Millisecond)
 	post(false, "")
 	if online, transport, last := read(); online || transport != nil || !last.After(since) {

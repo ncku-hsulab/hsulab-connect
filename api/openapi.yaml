@@ -2397,7 +2397,7 @@ components:
         online: {type: boolean}
         transport:
           type: [string, "null"]
-          enum: [quic, tcp, ws, null]
+          enum: [quic, tcp, ws, ws-tunnel, null]
         lastOnlineAt: {type: [string, "null"], format: date-time}
         policyVersion:
           type: integer

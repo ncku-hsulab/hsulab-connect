@@ -376,7 +376,7 @@ func (h *hub) setPresenceLocked(ms *machineSession, online bool, kind transport.
 	}
 	ms.online = online
 	ms.transport = kind
-	h.r.uplink.presence(ms.id, online, presenceTransport(kind), addrs, time.Now())
+	h.r.uplink.presence(ms.id, online, string(kind), addrs, time.Now())
 }
 
 // detach removes a carrier after its session ended. If it was active, another carrier of the

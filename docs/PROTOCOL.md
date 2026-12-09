@@ -480,8 +480,8 @@ its own error (for example Envoy's 503). The tunnel moves the relay's TLS inside
   relay's leaf. In TLS 1.3 the client verifies the relay before it sends its certificate, so a failed check reveals
   nothing about the client.
 - After the inner handshake the session is exactly an `hsulab-connect/1` session: Hello, admission after Hello,
-  streams, Noise. Hello reports `TRANSPORT_WS`; presence and the machines table record `ws`. Metrics label the
-  carrier `ws-tunnel` (`relay_sessions_admitted_total`, `relay_control_rtt_seconds`).
+  streams, Noise. Hello reports `TRANSPORT_WS_TUNNEL`; presence, the machines table and the API record `ws-tunnel`, and
+  metrics label it `ws-tunnel` (`relay_sessions_admitted_total`, `relay_control_rtt_seconds`).
 - **Isolation.** The tunnel listener serves only `GET /v1/tunnel`; every other path is 404 and the upgrade alone
   reaches nothing. `relay.hsulab.net` keeps its listener unchanged: client certificate required at the TLS layer, no
   tunnel path.
