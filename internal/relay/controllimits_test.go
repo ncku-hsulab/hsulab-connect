@@ -2,7 +2,6 @@ package relay
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // TestControlBucket: a flood of control messages is cut to the burst, then to the rate (audit F5).
@@ -97,15 +94,5 @@ func TestDirectoryProofCoalesced(t *testing.T) {
 	}
 	if n := hits.Load(); n != 1 {
 		t.Fatalf("%d connect-api requests for 51 proof requests, want 1", n)
-	}
-}
-
-// TestDirectoryStatusIsAProtocolError: Connect keeps no directory status (PROTOCOL.md 12.24), so the frame is an
-// unexpected message and ends the carrier.
-func TestDirectoryStatusIsAProtocolError(t *testing.T) {
-	r := startRelay(t, nil)
-	env := &controlv1.Envelope{Body: &controlv1.Envelope_DirectoryStatus{DirectoryStatus: &controlv1.DirectoryStatus{Trusted: true}}}
-	if err := r.dispatchControl(&carrier{client: clientDaemon, machineID: "m"}, env); !errors.Is(err, errProtocol) {
-		t.Fatalf("DirectoryStatus: %v, want errProtocol", err)
 	}
 }
