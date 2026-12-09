@@ -14,6 +14,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -517,7 +518,7 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 	if err != nil {
 		return db.UserDeviceKey{}, unprocessable("signature_encoding", "signature is not base64url")
 	}
-	canonical, err := env.Canonical()
+	canonical, err := chainentry.Entry(env)
 	if err != nil {
 		return db.UserDeviceKey{}, internalErr(err)
 	}
@@ -552,11 +553,11 @@ func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p prin
 	if err := requirePasskeyRegistered(p, pub); err != nil {
 		return db.UserDeviceKey{}, err
 	}
-	rootRaw, err := rootEnv.Canonical()
+	rootRaw, err := chainentry.Entry(rootEnv)
 	if err != nil {
 		return db.UserDeviceKey{}, internalErr(err)
 	}
-	linkCanonical, err := env.Canonical()
+	linkCanonical, err := chainentry.Entry(env)
 	if err != nil {
 		return db.UserDeviceKey{}, internalErr(err)
 	}

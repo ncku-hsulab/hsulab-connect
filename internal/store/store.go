@@ -129,7 +129,7 @@ func MigrateWithSession(ctx context.Context, dsn string, dir fs.FS, params map[s
 		return fmt.Errorf("store: open migration connection: %w", err)
 	}
 	defer func() { _ = sqlDB.Close() }()
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, dir)
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, dir, goose.WithGoMigrations(goMigrations()...))
 	if err != nil {
 		return fmt.Errorf("store: goose provider: %w", err)
 	}
@@ -147,7 +147,7 @@ func MigrateUpTo(ctx context.Context, dsn string, dir fs.FS, version int64) erro
 		return fmt.Errorf("store: open migration connection: %w", err)
 	}
 	defer func() { _ = sqlDB.Close() }()
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, dir)
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, dir, goose.WithGoMigrations(goMigrations()...))
 	if err != nil {
 		return fmt.Errorf("store: goose provider: %w", err)
 	}

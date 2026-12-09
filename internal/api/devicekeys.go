@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -46,8 +47,9 @@ func deviceKeyJSON(k db.UserDeviceKey) map[string]any {
 	return out
 }
 
-// listDeviceKeys handles GET /device-keys. It returns the caller's chain root and, for every key, the
-// link envelopes from the root to that key (its chain proof). A CLI uses them to sign genesis.
+// listDeviceKeys handles GET /device-keys. It returns the caller's chain once (links, root first) and its keys. Each
+// key's proofLength is how many links from the root prove it as a signer (devicechain.ProofLengths): a client signs
+// with links[:proofLength] of its key, and an enrollment approval, which extends the head, with every link.
 func (s *Server) listDeviceKeys(w http.ResponseWriter, r *http.Request, p principal) {
 	rows, err := s.st.Queries().ListDeviceKeysForUser(r.Context(), p.UserID)
 	if err != nil {
@@ -55,15 +57,18 @@ func (s *Server) listDeviceKeys(w http.ResponseWriter, r *http.Request, p princi
 		return
 	}
 	root, _ := chainRootKeyID(rows)
+	lengths, err := devicechain.ProofLengths(rows)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
 	items := make([]map[string]any, 0, len(rows))
+	links := make([]json.RawMessage, 0, len(rows))
 	for i, k := range rows {
 		item := deviceKeyJSON(k)
-		links := make([]json.RawMessage, 0, i+1)
-		for _, l := range rows[:i+1] {
-			links = append(links, json.RawMessage(l.LinkEnvelope))
-		}
-		item["links"] = links
+		item["proofLength"] = lengths[i]
 		items = append(items, item)
+		links = append(links, json.RawMessage(k.LinkEnvelope))
 	}
 	// Browser session keys are listed apart from the chain: they are not members of it (PROTOCOL.md 12.3.9).
 	sessions, err := s.listSessionKeys(r.Context(), p)
@@ -82,7 +87,7 @@ func (s *Server) listDeviceKeys(w http.ResponseWriter, r *http.Request, p princi
 	}
 	slices.Sort(retiredIDs)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"userId": p.UserID.String(), "chainRootKeyId": root, "items": items, "sessionKeys": sessions,
+		"userId": p.UserID.String(), "chainRootKeyId": root, "links": links, "items": items, "sessionKeys": sessions,
 		"retiredKeyIds": retiredIDs,
 	})
 }
@@ -203,7 +208,7 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 				}
 			}
 		}
-		linkRaw, err := env.Canonical()
+		linkRaw, err := chainentry.Entry(env)
 		if err != nil {
 			return internalErr(err)
 		}
@@ -358,7 +363,7 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 		s.fail(w, unprocessable("document_invalid", err.Error()))
 		return
 	}
-	canonical, err := env.Canonical()
+	canonical, err := chainentry.Entry(env)
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
@@ -605,7 +610,7 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		if err := s.checkIssuedAtRecent(doc.IssuedAt.Time); err != nil {
 			return nil, err
 		}
-		canonical, err := env.Canonical()
+		canonical, err := chainentry.FlattenProofs(env).Canonical()
 		if err != nil {
 			return nil, internalErr(err)
 		}
@@ -654,13 +659,9 @@ func (s *Server) revocationDocuments(key db.UserDeviceKey, rows []db.UserDeviceK
 			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, IssuedAt: issued,
 		}})
 	}
-	links := make([]policy.Envelope, 0, len(rows))
-	for _, k := range rows {
-		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		links = append(links, env)
+	links, err := chainLinks(rows)
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"revokedAtChainSeq": seq, "revokedAtHeadHash": head,

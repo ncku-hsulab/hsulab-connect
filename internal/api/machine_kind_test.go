@@ -97,15 +97,13 @@ func TestMachineLinkStoredInOwnerChain(t *testing.T) {
 	list := f.call("GET", "/api/v1/device-keys", "owner", nil)
 	f.expect(list, http.StatusOK, "device keys")
 	var keys struct {
-		Items []struct {
-			Links []policy.Envelope `json:"links"`
-		} `json:"items"`
+		Links []policy.Envelope `json:"links"`
 	}
 	mustJSON(t, list.body, &keys)
-	if len(keys.Items) == 0 || len(keys.Items[0].Links) == 0 {
+	if len(keys.Links) == 0 {
 		t.Fatalf("device keys without links: %s", list.body)
 	}
-	rootRaw, err := policy.DecodeBase64URL(keys.Items[0].Links[0].Payload)
+	rootRaw, err := policy.DecodeBase64URL(keys.Links[0].Payload)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,8 +40,9 @@ const (
 // Timing. A row is due 300 ms after its first change (connect_note_machine_change), so a burst (a policy accepted with
 // its services, grants and the machine row) leaves as one request.
 const (
-	// Pace is the least time between two requests: at most 60 a minute, whatever the number of machines.
-	Pace = time.Second
+	// Pace is the least time between two requests: at most 120 a minute, whatever the number of machines (Portal
+	// allows 240). A daemon's result reaches open pages within about Pace plus the 300 ms merge (PROTOCOL.md 12.27).
+	Pace = 500 * time.Millisecond
 	// changePoll is the read interval while the wake listener is down.
 	changePoll = time.Second
 	// changePause is the wait after Portal refused the credential or does not know P8 yet.

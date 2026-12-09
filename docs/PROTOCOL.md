@@ -305,7 +305,7 @@ Connect never calls any other Portal endpoint.
 | P3 | `POST /api/v1/connect-bridge/notify` | `notify:write`; ≤ 1 request/10 s, ≤ 200 events/request, ≤ 2,000 events/hour; idempotent by event ID (24 h) | Sends `connect.access_request`, `connect.access_decided`, `connect.access_expiring`, `connect.grant_ended`, `connect.grant_added`, `connect.chain_created` (always), `connect.chain_reset` (only with `CONNECT_CHAIN_RESET_NOTIFY=true`, default off), `connect.session_signed`, `connect.signing_request`, `connect.automation_signed` (12.4), `connect.authority_offered`, `connect.authority_decided`, `connect.machine_became_lab` (12.1b, only with `CONNECT_AUTHORITY_NOTIFY=true`, default off), optionally `connect.machine_offline`. Batched, in queue order. Retries with backoff while Portal is down. |
 | P4 | `POST /api/v1/connect-bridge/leases/renew` | `leases:write`; 1 per 60 s, ≤ 1,000 IDs | Extends TEMPORARY routes whose holder is connected. Never touches persistent machine routes. |
 | P5 | `POST /api/v1/connect-bridge/machine-events` | `routes:write`; `machine.services_changed`: sent when queued, newest full set per machine, Portal 1000/min; the other events coalesced to ≤ 1 per machine per 60 s, Portal 60/min | `machine.services_changed`, `machine.addresses_changed`, `machine.removed`, `service.removed`. Full-state events supersede the pending copy of the same type for the machine. A 422 with `targetProblem` changes nothing and is logged. Shapes in 6.1. |
-| P8 | `POST /api/v1/connect-bridge/machine-changes` | `notify:write`; ≤ 200 changes/request; Portal 120 requests/min | Hints for open dashboards: which machines changed and who may see them. ≤ 1 request/s, a burst merged per machine. Shapes in 6.2. |
+| P8 | `POST /api/v1/connect-bridge/machine-changes` | `notify:write`; ≤ 200 changes/request; Portal 120 requests/min | Hints for open dashboards: which machines changed and who may see them. ≤ 2 requests/s (12.27), a burst merged per machine. Shapes in 6.2. |
 
 ### 6.1 P5 event shapes (decided 2026-11-30)
 
@@ -790,7 +790,7 @@ to grants bound to that key.
     - The device-removal flow lists the devices this device approved and offers 「一併移除它加入的裝置」. That option is on by default when 遺失／被盜 is chosen, matching rev. 3 for grants.
     - The revocation feed item carries `revokedAtChainSeq`.
   - **Lab genesis.** Approved: the signed join token gains `signers: [{userId, chainRootKeyId}]`. LAB genesis pins exactly that set. Connect redeems join tokens and validates that the signers are current admin chains.
-  - **`GET /device-keys`.** Approved: it returns `userId`, `chainRootKeyId` and the link envelopes (root to each key), so the CLI can build genesis inputs.
+  - **`GET /device-keys`.** Approved: it returns `userId`, `chainRootKeyId` and the chain's link envelopes, so the CLI can build genesis inputs. Since 12.27 the chain comes once (`links`) with each key's `proofLength`.
   - **Test database for workers.** `mise run ci` (tools/ci/run.sh) starts a disposable PostgreSQL 17 on a free port (or `CI_PG_PORT`), runs `mise run check` with `CONNECT_TEST_DATABASE_URL` set, and removes it. CI runs the same entry point. Run it before every push.
 - **S6 follow-ups (main agent, 2026-11-29). Implemented by the integration worker after S4 and S0b land.**
   - **Machine Noise key.** It is registered at enrollment, bound by genesis `noiseKeyId`, returned in machine detail and in the relay feed, and verified by clients against the genesis document.
@@ -1243,8 +1243,8 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
   alsoRevokeGrants}`. `lost` is recorded only. Bound grants are always revoked.
   `GET /device-keys/{id}/revoke-preview` lists the devices approved (transitively, with depth) and the
   still-valid grants introduced by the key and those devices (`machine_grants.introduced_by_key_id`).
-- **Chain proofs for CLIs.** `GET /device-keys` returns `userId`, `chainRootKeyId`, and per item
-  `links`: the canonical link envelopes from the root to that key.
+- **Chain proofs for CLIs.** `GET /device-keys` returns `userId`, `chainRootKeyId`, the chain once as `links`, and per
+  item `proofLength` (12.27).
 - **Join redemption.** `POST /enrollments` accepts `joinSecret` for LAB kind. It counts one use. The
   enrollment stores `join_token_id`, and approval pins the token's signers exactly. Method B with a
   join secret does not need the admin flag, because the signer check replaces it.
@@ -3006,7 +3006,7 @@ outbox, `machine_change`, sent by the same outbox loop as `notify` and `machine_
   - `connect_note_machine_change` (the trigger helper, unchanged signature) inserts the row due in 300 ms, or merges
     into the pending one: kinds and people are unioned and `noted` moves.
   - The sender deletes a row only when its payload is the one it sent. A change merged during the request stays.
-- **Sender.** `notifybridge.MachineChangeSender`. The P8 body, limits, audience rule, pace (1 request a second) and
+- **Sender.** `notifybridge.MachineChangeSender`. The P8 body, limits, audience rule, pace (1 request a second; 500 ms since 12.27) and
   status handling are unchanged (6.2).
 - **Durable now.** `machine_changes` was UNLOGGED. Outbox rows survive a crash; this costs a little WAL per change.
 - **Reductions notify again.** Migration 00040 dropped `machine_reductions` with its `access` trigger. Every access
@@ -3189,3 +3189,44 @@ Each limit has a regression test. None changes a message format.
     exact: the reductions still in force were all accepted after it.
   - Tests: `TestPolicyCarriesItsFeedSeq`, `TestSnapshotPolicyClearsNothing`.
 - **v0.19.0, removed.** The `hsulab.portal-key-pin/1` document type, its checker and its vectors.
+
+### 12.27 Flat chain entries, minimal proofs, results at once (2026-12-09, owner request: perf review of signing at 1000 machines)
+
+- **Chain entries.** A stored chain entry (`user_device_keys.link_envelope`) is its payload and signatures only, never
+  a `chains` member (`chainentry.Entry`). Before, a MACHINE entry kept the proof its approval bundle arrived with, and
+  the CLI re-sent stored entries with their proofs, so each enrollment doubled the next entry (production: 3.9, 6.1,
+  14.2, 28.4, 56.7 KB) and every envelope that carried the chain. A check (`user_device_keys_link_entry`) keeps proofs
+  out. Signatures cover payloads only, so nothing verifies differently.
+- **Stored envelopes.** Policy versions, approval bundles and revocation documents are stored with flat proofs: every
+  proof link is an entry (`chainentry.FlattenProofs`).
+- **Minimal proofs.** A document carries the shortest prefix of the signer's chain that proves the signing key: the
+  chain up to the key's entry, extended to the revocation position of every revoked key that signed a link inside it
+  (the verifier refuses a proof that stops short of it). Nothing else, in particular not the MACHINE entries enrolled
+  since. The verifier already accepts such proofs; the protocol module does not change.
+  - `GET /device-keys` returns the chain once (`links`) and per key `proofLength`; a client signs with
+    `links[:proofLength]` of its key. An enrollment approval extends the head, so it carries every link.
+  - The policy draft's `chains` is the prefix that proves every key of the caller that may sign (an active PASSKEY or
+    CLI key), since Connect does not know which one will.
+  - Revocation documents still carry the whole chain: their position is the head.
+- **Chain heads.** The head after a MACHINE entry is the hash of its embedded MACHINE link (`policy.ChainEntryHash`),
+  as the verifier's replay computes it. Revocation positions and session-key positions now use it; before, a key
+  revoked while a MACHINE entry was the head got a head no proof could reach.
+- **Migration 00046** (Go, `internal/store/migrations.go`) rewrites the existing rows: entries to `Entry`, the proofs of
+  machines, policy versions, approval bundles, access changes, revocation documents and signed requests to flat ones,
+  then adds the check. Tests: `TestChainSizeStaysFlat` (50 enrollments by one person through the CLI path and the
+  dashboard path: entries about 1.9 KB each, a signed version about 2 KB after 1 or 50 machines, every entry and version
+  verifies), `TestMigrationFlattensChainEntries`, `TestProofLengths`, `TestHeadAtMachineEntry`.
+- **Remaining growth.** An approval still carries the whole chain, about 1.9 KB per MACHINE entry, and a key linked
+  after many enrollments needs them in its proof. Making MACHINE entries leaves of the chain is a protocol change for
+  a later round.
+- **Results at once.** The relay posts `policy_result`, `command_result`, `account_create_result` and
+  `account_removal_result` reports 25 ms after they arrive (the whole report queue, in order), not on the 10 s uplink
+  tick; presence and audit keep the tick (`TestUplinkPostsResultsAtOnce`). P8 machine changes go at most every 500 ms
+  (Portal allows 240 a minute), so an applied version reaches open pages within about a second. The dashboard's result
+  screen waits on the `connect` realtime event of the machine and reads once, instead of polling.
+- **Machine list.** `GET /machines` reads the list with its owners, open request counts, signer users and admin-login
+  flag in one query (`ListMachineSummaries`, the signers read from the policy payload in SQL) and the grants of every
+  listed machine in one more. No stored envelope leaves the database.
+- **Reconnect spread.** The retry hint of `not_ready` and `shutdown` Goodbyes is random per carrier: 1 s plus up to
+  4 ms per carrier turned away (at least 4 s, at most 30 s). While the relay is not ready, the refusals since it
+  started stand for the fleet. hsulabd honors hints up to 30 s (it capped them at 5 s).

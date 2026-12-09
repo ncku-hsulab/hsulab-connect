@@ -11,24 +11,6 @@ SELECT * FROM machines WHERE name = @name;
 -- name: GetMachineByKeyFingerprint :one
 SELECT * FROM machines WHERE key_fingerprint = @key_fingerprint;
 
--- name: ListMachinesVisibleToUser :many
--- Own machines, lab machines (listed to every member, name only), and machines with an active VIEW grant.
-SELECT m.* FROM machines m
-WHERE m.owner_user_id = @user_id
-   OR m.kind = 'LAB'
-   OR EXISTS (
-        SELECT 1 FROM machine_grants g
-        WHERE g.machine_id = m.id
-          AND g.revoked_at IS NULL
-          AND (g.expires_at IS NULL OR g.expires_at > now())
-          AND 'VIEW' = ANY (g.permissions)
-          AND (
-                g.grantee_user_id = @user_id
-             OR g.grantee_role_id = ANY (@role_ids::uuid[])
-          )
-   )
-ORDER BY m.name;
-
 -- name: ListAllMachines :many
 SELECT * FROM machines ORDER BY name;
 
@@ -284,3 +266,42 @@ SET kind = $2,
     updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: ListMachineSummaries :many
+-- The machine list (GET /machines) in one read: the columns a list item shows, the owner's directory names, the open
+-- access requests, the signer users of the current version and whether it lets administrators log in. The stored envelopes stay in the database: only the
+-- signers are read out of the policy payload (base64url JCS). @list_all lists every machine (administrators); otherwise
+-- the caller's own machines, lab machines (listed to every member, name only) and machines with an active VIEW grant.
+SELECT m.id, m.name, m.kind, m.owner_user_id, m.policy_version, m.hostname, m.os, m.arch, m.daemon_version,
+       m.last_online_at, m.online, m.transport, m.disabled_at,
+       COALESCE(du.name, '')::text AS owner_name, COALESCE(du.username, '')::text AS owner_username,
+       (SELECT count(*) FROM pending_decisions r
+        WHERE r.kind = 'access_request' AND r.machine_id = m.id AND r.status = 'PENDING' AND r.expires_at > @now)::bigint AS open_requests,
+       COALESCE((SELECT array_agg(s->>'userId') FROM jsonb_array_elements(doc.policy->'signers') s), '{}')::text[] AS signer_user_ids,
+       COALESCE((doc.policy->'ssh'->>'enabled')::boolean AND jsonb_array_length(doc.policy->'adminsAllowed'->'sshAccounts') > 0, false)::boolean AS admin_logins
+FROM machines m
+LEFT JOIN directory_users du ON du.id = m.owner_user_id
+LEFT JOIN LATERAL (
+    -- Version 1 is an enrollment approval bundle: its policy is the embedded genesis (policy.MachinePolicyOf).
+    SELECT COALESCE(CASE WHEN raw.doc ->> 'type' = 'hsulab.enrollment-approval/1' THEN raw.doc -> 'genesis' END, raw.doc) AS policy
+    FROM (
+        SELECT convert_from(decode(rpad(translate(env.payload, '-_', '+/'), ((length(env.payload) + 3) / 4) * 4, '='), 'base64'), 'UTF8')::jsonb AS doc
+        FROM (SELECT convert_from(m.policy_envelope, 'UTF8')::jsonb ->> 'payload' AS payload) env
+        WHERE m.policy_envelope IS NOT NULL
+    ) raw
+) doc ON true
+WHERE @list_all::boolean
+   OR m.owner_user_id = @user_id
+   OR m.kind = 'LAB'
+   OR EXISTS (
+        SELECT 1 FROM machine_grants g
+        WHERE g.machine_id = m.id
+          AND g.revoked_at IS NULL
+          AND (g.expires_at IS NULL OR g.expires_at > now())
+          AND 'VIEW' = ANY (g.permissions)
+          AND (
+                g.grantee_user_id = @user_id
+             OR g.grantee_role_id = ANY (@role_ids::uuid[])
+          )
+   )
+ORDER BY m.name;

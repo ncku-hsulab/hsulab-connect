@@ -261,13 +261,15 @@ func passkeyRootBody(t *testing.T, u *pkUser, cli cliKey, payload []byte, sig po
 }
 
 type listedKey struct {
-	ID        string            `json:"id"`
-	Kind      string            `json:"kind"`
-	ChainSeq  uint64            `json:"chainSeq"`
-	SignedBy  *string           `json:"signedById"`
-	PublicKey string            `json:"publicKey"`
-	Links     []policy.Envelope `json:"links"`
-	RevokedAt *string           `json:"revokedAt"`
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind"`
+	ChainSeq  uint64  `json:"chainSeq"`
+	SignedBy  *string `json:"signedById"`
+	PublicKey string  `json:"publicKey"`
+	RevokedAt *string `json:"revokedAt"`
+	// ProofLength is the key's proof, Links the chain's links[:ProofLength].
+	ProofLength int `json:"proofLength"`
+	Links       []policy.Envelope
 }
 
 func (f *pkFixture) listKeys(u *pkUser) (rootKeyID string, items []listedKey) {
@@ -277,10 +279,14 @@ func (f *pkFixture) listKeys(u *pkUser) (rootKeyID string, items []listedKey) {
 		f.t.Fatalf("list: status %d: %s", status, body)
 	}
 	var out struct {
-		ChainRootKeyID string      `json:"chainRootKeyId"`
-		Items          []listedKey `json:"items"`
+		ChainRootKeyID string            `json:"chainRootKeyId"`
+		Links          []policy.Envelope `json:"links"`
+		Items          []listedKey       `json:"items"`
 	}
 	mustJSON(f.t, body, &out)
+	for i := range out.Items {
+		out.Items[i].Links = out.Links[:out.Items[i].ProofLength]
+	}
 	return out.ChainRootKeyID, out.Items
 }
 

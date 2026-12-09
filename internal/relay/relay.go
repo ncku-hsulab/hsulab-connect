@@ -55,6 +55,8 @@ type Relay struct {
 	feedConnected atomic.Bool
 	feedLastItem  atomic.Int64
 	snapshotItems atomic.Int64
+	// notReadyRefused counts the carriers turned away before the relay was ready (retryHintMS).
+	notReadyRefused atomic.Int64
 
 	feedHTTP *http.Client
 	// viewRefresh wakes the AccessView refresh after an access_view hint (views.go).

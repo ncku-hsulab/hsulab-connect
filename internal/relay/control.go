@@ -220,7 +220,7 @@ func (r *Relay) goodbyeRaw(c *carrier, reason string) {
 		c.close()
 		return
 	}
-	_ = c.sendNow(goodbyeEnvelope(reason))
+	_ = c.sendNow(goodbyeEnvelope(reason, r.retryHintMS(reason, 0)))
 	c.writeMu.Lock()
 	_ = c.ctrl.CloseWrite()
 	c.writeMu.Unlock()

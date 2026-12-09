@@ -27,8 +27,16 @@ const (
 	goodbyeMachineMatch = "machine_mismatch"
 )
 
-// retryAfterMS is the retry hint sent with retryable Goodbye reasons (not_ready, shutdown).
-const retryAfterMS = 1000
+// Retry hints of the retryable Goodbye reasons (not_ready, shutdown). Each carrier gets its own random wait,
+// retryMinMS plus up to a spread that grows with the fleet the relay is turning away (retryPerCarrierMS each, at least
+// retryMinSpreadMS, at most retryMaxSpreadMS). 1000 daemons spread over about 5 s, 10k over 30 s, so a restart
+// meets about 200–330 handshakes a second instead of all of them at once (PROTOCOL.md 12.27).
+const (
+	retryMinMS        = 1000
+	retryMinSpreadMS  = 4000
+	retryMaxSpreadMS  = 30000
+	retryPerCarrierMS = 4
+)
 
 // writeTimeout bounds one control frame write. A peer that stops reading is closed.
 const writeTimeout = 10 * time.Second

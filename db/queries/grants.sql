@@ -100,3 +100,7 @@ WHERE grantee_role_id = ANY (@role_ids::uuid[])
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
 ORDER BY machine_id, created_at;
+
+-- name: ListGrantsForMachines :many
+-- The grants of every listed machine in one read (GET /machines).
+SELECT * FROM machine_grants WHERE machine_id = ANY (@machine_ids::uuid[]) ORDER BY machine_id, created_at;

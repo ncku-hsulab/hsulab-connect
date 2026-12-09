@@ -1894,8 +1894,8 @@ type DeviceKey struct {
 	Kind         DeviceKeyKind      `json:"kind"`
 	Label        string             `json:"label"`
 
-	// Links Link envelopes from the chain root to this key (its chain proof). Present on GET /device-keys.
-	Links *[]Envelope `json:"links,omitempty"`
+	// ProofLength Present on GET /device-keys: how many of its links, from the root, prove this key as a signer. The key's own entry, extended to the revocation position of every revoked key that signed a link before it.
+	ProofLength *int `json:"proofLength,omitempty"`
 
 	// PublicKey base64url (raw Ed25519 or COSE_Key)
 	PublicKey  string              `json:"publicKey"`

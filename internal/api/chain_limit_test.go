@@ -16,6 +16,8 @@ func TestChainTooLongFailsExplicitly(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
 	s := &Server{st: st}
+	// The proof needs only each link's signatures; the links are not replayed by signerChainProof.
+	fakeLink := []byte(`{"payload":"e30","signatures":[]}`)
 
 	check := func(links int) error {
 		t.Helper()
@@ -23,15 +25,15 @@ func TestChainTooLongFailsExplicitly(t *testing.T) {
 		root := make([]byte, 32)
 		root[0] = 0xab
 		if _, err := st.Pool().Exec(ctx,
-			"INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq) VALUES ($1, 'PASSKEY', $2, 'root', 0)",
-			user, root); err != nil {
+			"INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq, link_envelope) VALUES ($1, 'PASSKEY', $2, 'root', 0, $3)",
+			user, root, fakeLink); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.Pool().Exec(ctx, `
-			INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq, signed_by_id, signature)
+			INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq, signed_by_id, signature, link_envelope)
 			SELECT $1, 'CLI', decode(lpad(to_hex(g + 1000000), 64, '0'), 'hex'), 'link', g,
-			       (SELECT id FROM user_device_keys WHERE user_id = $1 AND chain_seq = 0), '\x00'::bytea
-			FROM generate_series(1, $2::int) g`, user, links); err != nil {
+			       (SELECT id FROM user_device_keys WHERE user_id = $1 AND chain_seq = 0), '\x00'::bytea, $3
+			FROM generate_series(1, $2::int) g`, user, links, fakeLink); err != nil {
 			t.Fatal(err)
 		}
 		signers := []policy.SignerChain{{UserID: user.String(), RootKeyID: policy.KeyIDFor(root)}}
@@ -39,15 +41,9 @@ func TestChainTooLongFailsExplicitly(t *testing.T) {
 		return err
 	}
 
-	// Root plus MaxChainLinks-1 links: exactly at the limit, so the length check passes (decoding the fake links then
-	// fails, which is not a length refusal).
-	if err := check(policy.MaxChainLinks - 1); err == nil {
-		t.Fatal("fake link envelopes unexpectedly decoded")
-	} else {
-		var pe *problemError
-		if errors.As(err, &pe) && pe.code == "chain_too_long" {
-			t.Fatalf("a chain at the limit refused: %v", err)
-		}
+	// Root plus MaxChainLinks-1 links: exactly at the limit, so the proof is built (the links are not replayed here).
+	if err := check(policy.MaxChainLinks - 1); err != nil {
+		t.Fatalf("a chain at the limit refused: %v", err)
 	}
 
 	// Root plus MaxChainLinks links: one over the limit.

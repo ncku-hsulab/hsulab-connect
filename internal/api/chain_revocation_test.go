@@ -61,18 +61,19 @@ func TestRevokePreviewAndCascade(t *testing.T) {
 	res := f.call("GET", "/api/v1/device-keys", "owner", nil)
 	f.expect(res, http.StatusOK, "list keys")
 	var list struct {
-		UserID         string `json:"userId"`
-		ChainRootKeyID string `json:"chainRootKeyId"`
+		UserID         string            `json:"userId"`
+		ChainRootKeyID string            `json:"chainRootKeyId"`
+		Links          []json.RawMessage `json:"links"`
 		Items          []struct {
-			ID    string            `json:"id"`
-			Links []json.RawMessage `json:"links"`
+			ID          string `json:"id"`
+			ProofLength int    `json:"proofLength"`
 		} `json:"items"`
 	}
 	mustJSON(t, res.body, &list)
 	if list.UserID != owner.id.String() || list.ChainRootKeyID != policy.KeyIDFor(owner.pub) {
 		t.Fatalf("list header %+v", list)
 	}
-	if len(list.Items) != 2 || len(list.Items[1].Links) != 2 {
+	if len(list.Items) != 2 || len(list.Links) != 2 || list.Items[1].ProofLength != 2 {
 		t.Fatalf("phone proof should hold root and phone links: %s", res.body)
 	}
 

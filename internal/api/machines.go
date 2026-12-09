@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -21,26 +22,38 @@ import (
 // listedPermissions are the permissions a machine view shows the caller (the "permissions" field). Decisions never
 // read this list; they use a.perms and adminLogin. A current administrator whose lab machine offers admin logins
 // is shown SSH, because clients that gate SSH on this list (CLI v0.1.23) would otherwise refuse them (PROTOCOL.md 12.7).
-func listedPermissions(a access) []string {
+//
+// adminLogins is whether the current version lets administrators log in (adminLogin, read from the policy).
+func listedPermissions(a access, adminLogins bool) []string {
 	out := append([]string{}, a.perms...)
-	if doc, ok := decodePolicy(a.machine.PolicyEnvelope); ok {
-		if _, ok := adminLogin(a, doc); ok && !slices.Contains(out, permSSH) {
-			out = append(out, permSSH)
-		}
+	if a.labAdmin() && adminLogins && !slices.Contains(out, permSSH) {
+		out = append(out, permSSH)
 	}
 	return out
 }
 
+// offersAdminLogins is whether a version lets administrators log in: SSH on and admin accounts listed. The machine
+// list reads the same from the stored payload in SQL (ListMachineSummaries.admin_logins).
+func offersAdminLogins(doc policy.MachinePolicy) bool {
+	return doc.SSH.Enabled && len(doc.AdminsAllowed.SSHAccounts) > 0
+}
+
+// policyAdminLogins is offersAdminLogins of a stored envelope.
+func policyAdminLogins(envelope []byte) bool {
+	doc, ok := decodePolicy(envelope)
+	return ok && offersAdminLogins(doc)
+}
+
 // machineJSON is the wire shape of a Machine (openapi Machine). Limited views fill only the
 // fields a lab member may see: name, kind and the request action (D3).
-func machineJSON(a access) map[string]any {
+func machineJSON(a access, adminLogins bool) map[string]any {
 	m := a.machine
 	out := map[string]any{
 		"id":            m.ID.String(),
 		"name":          m.Name,
 		"kind":          m.Kind,
 		"mine":          a.owner,
-		"permissions":   listedPermissions(a),
+		"permissions":   listedPermissions(a, adminLogins),
 		"online":        false,
 		"policyVersion": m.PolicyVersion,
 		"disabled":      m.DisabledAt.Valid,
@@ -97,7 +110,8 @@ func stringsOrEmpty(s []string) []string {
 	return s
 }
 
-// listMachines handles GET /machines.
+// listMachines handles GET /machines. Two reads whatever the number of machines: the list with its owners, request
+// counts and signers (ListMachineSummaries), and the grants of every listed machine. No stored envelope is read.
 func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
 	q := s.st.Queries()
@@ -105,43 +119,56 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, p principa
 	if scope == "" {
 		scope = "mine"
 	}
-	var machines []db.Machine
-	var err error
 	switch scope {
 	case "mine":
-		machines, err = q.ListMachinesVisibleToUser(ctx, db.ListMachinesVisibleToUserParams{UserID: p.UserID, RoleIds: p.RoleIDs})
 	case "all":
 		if !p.Admin {
 			s.fail(w, forbidden("admin_required"))
 			return
 		}
-		machines, err = q.ListAllMachines(ctx)
 	default:
 		s.fail(w, badRequest("scope", "scope must be mine or all"))
 		return
 	}
+	rows, err := q.ListMachineSummaries(ctx, db.ListMachineSummariesParams{
+		Now: pgTimestamp(s.now()), ListAll: scope == "all", UserID: p.UserID, RoleIds: p.RoleIDs,
+	})
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
 	}
-	items := make([]map[string]any, 0, len(machines))
-	for _, m := range machines {
-		grants, err := q.ListGrantsForMachine(ctx, m.ID)
-		if err != nil {
-			s.fail(w, internalErr(err))
-			return
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	all, err := q.ListGrantsForMachines(ctx, ids)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	grants := map[uuid.UUID][]db.MachineGrant{}
+	for _, g := range all {
+		grants[g.MachineID] = append(grants[g.MachineID], g)
+	}
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		m := db.Machine{
+			ID: row.ID, Name: row.Name, Kind: row.Kind, OwnerUserID: row.OwnerUserID, PolicyVersion: row.PolicyVersion,
+			Hostname: row.Hostname, Os: row.Os, Arch: row.Arch, DaemonVersion: row.DaemonVersion,
+			LastOnlineAt: row.LastOnlineAt, Online: row.Online, Transport: row.Transport, DisabledAt: row.DisabledAt,
 		}
-		a := decideAccess(p, m, grants, s.now())
+		a := decideAccess(p, m, grants[row.ID], s.now())
 		if scope == "all" {
 			// Administrators see every machine in full, read-only.
 			a.full = true
 		}
-		out := machineJSON(a)
+		out := machineJSON(a, row.AdminLogins)
 		if a.full {
-			if err := s.machineListExtras(ctx, q, p, a, m, out); err != nil {
-				s.fail(w, err)
-				return
+			ownerName := row.OwnerName
+			if ownerName == "" {
+				ownerName = row.OwnerUsername
 			}
+			s.listExtras(p, a, out, ownerName, row.OwnerUsername, row.SignerUserIds, row.OpenRequests)
 		}
 		items = append(items, out)
 	}
@@ -170,7 +197,7 @@ func (s *Server) getMachine(w http.ResponseWriter, r *http.Request, p principal)
 
 // machineDetail builds the MachineDetail body. Limited views carry no details.
 func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, error) {
-	out := machineJSON(a)
+	out := machineJSON(a, policyAdminLogins(a.machine.PolicyEnvelope))
 	out["capabilities"] = capabilitiesOf(a)
 	out["authority"] = nil
 	out["pendingAuthorityChange"] = nil

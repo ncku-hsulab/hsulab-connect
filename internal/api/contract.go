@@ -21,6 +21,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -1010,7 +1011,7 @@ func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (res
 				title: "Sign the chain root again: its issuedAt is not recent",
 			}
 		}
-		canonical, err := env.Canonical()
+		canonical, err := chainentry.Entry(env)
 		if err != nil {
 			return resetRootKey{}, internalErr(err)
 		}

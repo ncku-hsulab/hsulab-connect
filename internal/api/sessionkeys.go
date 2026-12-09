@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
@@ -224,7 +225,7 @@ func (s *Server) rootChainWithDelegation(ctx context.Context, q *db.Queries, p p
 	if _, _, err := policy.NewDeviceChain(p.UserID.String()).AcceptLink(rootEnv, s.policyVerifier()); err != nil {
 		return policy.SessionGrant{}, rejectPolicy(err)
 	}
-	rootRaw, err := rootEnv.Canonical()
+	rootRaw, err := chainentry.Entry(rootEnv)
 	if err != nil {
 		return policy.SessionGrant{}, internalErr(err)
 	}

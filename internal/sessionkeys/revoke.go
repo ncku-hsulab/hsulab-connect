@@ -7,9 +7,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
+
 	"github.com/google/uuid"
 
-	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -33,11 +34,8 @@ func PositionOf(rows []db.UserDeviceKey) (Position, error) {
 	if int(last.ChainSeq) != n-1 {
 		return Position{}, fmt.Errorf("sessionkeys: device chain has a gap before position %d", n)
 	}
-	env, err := policy.DecodeEnvelope(last.LinkEnvelope)
-	if err != nil {
-		return Position{}, fmt.Errorf("sessionkeys: stored link %d: %w", n-1, err)
-	}
-	head, err := policy.LinkHeadHash(env)
+	// A MACHINE entry's head is its embedded MACHINE link's hash, as the verifier's replay computes it.
+	head, err := chainentry.Head(last.LinkEnvelope)
 	if err != nil {
 		return Position{}, fmt.Errorf("sessionkeys: stored link %d: %w", n-1, err)
 	}

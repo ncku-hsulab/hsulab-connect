@@ -87,7 +87,12 @@ func newFixtureOpts(t *testing.T, signer api.SSHSigner, mutate func(*api.Config)
 // newFixtureMetrics is newFixtureOpts with a metrics source (the relay's samples).
 func newFixtureMetrics(t *testing.T, signer api.SSHSigner, mutate func(*api.Config), metrics api.MetricsSource) *fixture {
 	t.Helper()
-	st := storetest.Open(t)
+	return newFixtureOn(t, storetest.Open(t), signer, mutate, metrics)
+}
+
+// newFixtureOn is the fixture on a given store (a migration test seeds an older schema version first).
+func newFixtureOn(t *testing.T, st *store.Store, signer api.SSHSigner, mutate func(*api.Config), metrics api.MetricsSource) *fixture {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -321,28 +326,23 @@ func (f *fixture) machineLinkDoc(owner, machinePubB64, noiseB64, label string) p
 	list := f.call("GET", "/api/v1/device-keys", owner, nil)
 	f.expect(list, http.StatusOK, "device keys for machine link")
 	var keys struct {
-		Items []struct {
-			Links []policy.Envelope `json:"links"`
-		} `json:"items"`
+		Links []policy.Envelope `json:"links"`
 	}
 	mustJSON(f.t, list.body, &keys)
-	var last policy.Envelope
-	position := 0
-	for _, it := range keys.Items {
-		if len(it.Links) > position {
-			position = len(it.Links)
-			last = it.Links[position-1]
-		}
-	}
+	position := len(keys.Links)
 	if position == 0 {
 		f.t.Fatalf("owner %s has no chain", owner)
 	}
-	lastRaw, err := policy.DecodeBase64URL(last.Payload)
+	lastRaw, err := policy.DecodeBase64URL(keys.Links[position-1].Payload)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	head, err := policy.ChainEntryHash(lastRaw)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	return policy.DeviceLink{
-		Type: policy.TypeDeviceLink, UserID: u.id.String(), ChainSeq: uint64(position), PrevHash: policy.HashBase64URL(lastRaw),
+		Type: policy.TypeDeviceLink, UserID: u.id.String(), ChainSeq: uint64(position), PrevHash: head,
 		NewKey:   policy.SignerRef{KeyID: keyIDOfB64(f.t, machinePubB64), Type: "ed25519", PublicKey: machinePubB64},
 		NoiseKey: noiseB64, Label: label, Kind: policy.KindMachine,
 	}

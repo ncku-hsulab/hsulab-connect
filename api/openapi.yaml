@@ -1266,10 +1266,17 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [userId, chainRootKeyId, items, sessionKeys]
+                required: [userId, chainRootKeyId, links, items, sessionKeys]
                 properties:
                   userId: {type: string, format: uuid}
                   chainRootKeyId: {type: string, description: "sha256:... key ID of the chain root (empty when the chain is empty)"}
+                  links:
+                    type: array
+                    description: >-
+                      The chain once, root first: each entry's payload and signatures, never a chain proof
+                      (PROTOCOL.md 12.1a, "Chain entries"). A document signed by a key carries links[:proofLength] of
+                      that key; an enrollment approval, which extends the head, carries every link.
+                    items: {$ref: "#/components/schemas/Envelope"}
                   items:
                     type: array
                     items: {$ref: "#/components/schemas/DeviceKey"}
@@ -3207,10 +3214,12 @@ components:
       type: object
       required: [id, kind, label, chainSeq, publicKey, createdAt]
       properties:
-        links:
-          type: array
-          description: Link envelopes from the chain root to this key (its chain proof). Present on GET /device-keys.
-          items: {$ref: "#/components/schemas/Envelope"}
+        proofLength:
+          type: integer
+          minimum: 1
+          description: >-
+            Present on GET /device-keys: how many of its links, from the root, prove this key as a signer. The key's own
+            entry, extended to the revocation position of every revoked key that signed a link before it.
         id: {type: string, format: uuid}
         kind: {type: string, enum: [CLI, PASSKEY, MACHINE]}
         label: {type: string, maxLength: 80}

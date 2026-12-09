@@ -331,18 +331,10 @@ func (sf *signingFixture) ownerChain() []policy.Envelope {
 	res := sf.call("GET", "/api/v1/device-keys", "owner", nil)
 	sf.expect(res, http.StatusOK, "device keys")
 	var keys struct {
-		Items []struct {
-			Links []policy.Envelope `json:"links"`
-		} `json:"items"`
+		Links []policy.Envelope `json:"links"`
 	}
 	mustJSON(sf.t, res.body, &keys)
-	var longest []policy.Envelope
-	for _, it := range keys.Items {
-		if len(it.Links) > len(longest) {
-			longest = it.Links
-		}
-	}
-	return longest
+	return keys.Links
 }
 
 // callSID calls as name with the given sid.

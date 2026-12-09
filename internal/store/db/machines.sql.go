@@ -789,51 +789,107 @@ func (q *Queries) ListMachineSessions(ctx context.Context, arg ListMachineSessio
 	return items, nil
 }
 
-const listMachinesOwnedBy = `-- name: ListMachinesOwnedBy :many
-SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, sshd_status, sshd_status_at FROM machines WHERE owner_user_id = $1 AND disabled_at IS NULL ORDER BY name
+const listMachineSummaries = `-- name: ListMachineSummaries :many
+SELECT m.id, m.name, m.kind, m.owner_user_id, m.policy_version, m.hostname, m.os, m.arch, m.daemon_version,
+       m.last_online_at, m.online, m.transport, m.disabled_at,
+       COALESCE(du.name, '')::text AS owner_name, COALESCE(du.username, '')::text AS owner_username,
+       (SELECT count(*) FROM pending_decisions r
+        WHERE r.kind = 'access_request' AND r.machine_id = m.id AND r.status = 'PENDING' AND r.expires_at > $1)::bigint AS open_requests,
+       COALESCE((SELECT array_agg(s->>'userId') FROM jsonb_array_elements(doc.policy->'signers') s), '{}')::text[] AS signer_user_ids,
+       COALESCE((doc.policy->'ssh'->>'enabled')::boolean AND jsonb_array_length(doc.policy->'adminsAllowed'->'sshAccounts') > 0, false)::boolean AS admin_logins
+FROM machines m
+LEFT JOIN directory_users du ON du.id = m.owner_user_id
+LEFT JOIN LATERAL (
+    -- Version 1 is an enrollment approval bundle: its policy is the embedded genesis (policy.MachinePolicyOf).
+    SELECT COALESCE(CASE WHEN raw.doc ->> 'type' = 'hsulab.enrollment-approval/1' THEN raw.doc -> 'genesis' END, raw.doc) AS policy
+    FROM (
+        SELECT convert_from(decode(rpad(translate(env.payload, '-_', '+/'), ((length(env.payload) + 3) / 4) * 4, '='), 'base64'), 'UTF8')::jsonb AS doc
+        FROM (SELECT convert_from(m.policy_envelope, 'UTF8')::jsonb ->> 'payload' AS payload) env
+        WHERE m.policy_envelope IS NOT NULL
+    ) raw
+) doc ON true
+WHERE $2::boolean
+   OR m.owner_user_id = $3
+   OR m.kind = 'LAB'
+   OR EXISTS (
+        SELECT 1 FROM machine_grants g
+        WHERE g.machine_id = m.id
+          AND g.revoked_at IS NULL
+          AND (g.expires_at IS NULL OR g.expires_at > now())
+          AND 'VIEW' = ANY (g.permissions)
+          AND (
+                g.grantee_user_id = $3
+             OR g.grantee_role_id = ANY ($4::uuid[])
+          )
+   )
+ORDER BY m.name
 `
 
-func (q *Queries) ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error) {
-	rows, err := q.db.Query(ctx, listMachinesOwnedBy, ownerUserID)
+type ListMachineSummariesParams struct {
+	Now     pgtype.Timestamptz
+	ListAll bool
+	UserID  uuid.UUID
+	RoleIds []uuid.UUID
+}
+
+type ListMachineSummariesRow struct {
+	ID            uuid.UUID
+	Name          string
+	Kind          string
+	OwnerUserID   uuid.UUID
+	PolicyVersion int64
+	Hostname      pgtype.Text
+	Os            pgtype.Text
+	Arch          pgtype.Text
+	DaemonVersion pgtype.Text
+	LastOnlineAt  pgtype.Timestamptz
+	Online        bool
+	Transport     pgtype.Text
+	DisabledAt    pgtype.Timestamptz
+	OwnerName     string
+	OwnerUsername string
+	OpenRequests  int64
+	SignerUserIds []string
+	AdminLogins   bool
+}
+
+// The machine list (GET /machines) in one read: the columns a list item shows, the owner's directory names, the open
+// access requests, the signer users of the current version and whether it lets administrators log in. The stored envelopes stay in the database: only the
+// signers are read out of the policy payload (base64url JCS). @list_all lists every machine (administrators); otherwise
+// the caller's own machines, lab machines (listed to every member, name only) and machines with an active VIEW grant.
+func (q *Queries) ListMachineSummaries(ctx context.Context, arg ListMachineSummariesParams) ([]ListMachineSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listMachineSummaries,
+		arg.Now,
+		arg.ListAll,
+		arg.UserID,
+		arg.RoleIds,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Machine{}
+	items := []ListMachineSummariesRow{}
 	for rows.Next() {
-		var i Machine
+		var i ListMachineSummariesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
 			&i.Kind,
 			&i.OwnerUserID,
-			&i.PublicKey,
-			&i.KeyFingerprint,
 			&i.PolicyVersion,
-			&i.PolicyHeadHash,
-			&i.PolicyEnvelope,
 			&i.Hostname,
 			&i.Os,
 			&i.Arch,
 			&i.DaemonVersion,
-			&i.Inventory,
-			&i.InventoryHash,
-			&i.Addresses,
 			&i.LastOnlineAt,
 			&i.Online,
 			&i.Transport,
-			&i.PendingCommand,
 			&i.DisabledAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.NoiseKey,
-			&i.HostKeys,
-			&i.HostKeysAt,
-			&i.AppliedPolicyVersion,
-			&i.AutoUpdate,
-			&i.HostKeysEnvelope,
-			&i.SshdStatus,
-			&i.SshdStatusAt,
+			&i.OwnerName,
+			&i.OwnerUsername,
+			&i.OpenRequests,
+			&i.SignerUserIds,
+			&i.AdminLogins,
 		); err != nil {
 			return nil, err
 		}
@@ -845,32 +901,12 @@ func (q *Queries) ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID
 	return items, nil
 }
 
-const listMachinesVisibleToUser = `-- name: ListMachinesVisibleToUser :many
-SELECT m.id, m.name, m.kind, m.owner_user_id, m.public_key, m.key_fingerprint, m.policy_version, m.policy_head_hash, m.policy_envelope, m.hostname, m.os, m.arch, m.daemon_version, m.inventory, m.inventory_hash, m.addresses, m.last_online_at, m.online, m.transport, m.pending_command, m.disabled_at, m.created_at, m.updated_at, m.noise_key, m.host_keys, m.host_keys_at, m.applied_policy_version, m.auto_update, m.host_keys_envelope, m.sshd_status, m.sshd_status_at FROM machines m
-WHERE m.owner_user_id = $1
-   OR m.kind = 'LAB'
-   OR EXISTS (
-        SELECT 1 FROM machine_grants g
-        WHERE g.machine_id = m.id
-          AND g.revoked_at IS NULL
-          AND (g.expires_at IS NULL OR g.expires_at > now())
-          AND 'VIEW' = ANY (g.permissions)
-          AND (
-                g.grantee_user_id = $1
-             OR g.grantee_role_id = ANY ($2::uuid[])
-          )
-   )
-ORDER BY m.name
+const listMachinesOwnedBy = `-- name: ListMachinesOwnedBy :many
+SELECT id, name, kind, owner_user_id, public_key, key_fingerprint, policy_version, policy_head_hash, policy_envelope, hostname, os, arch, daemon_version, inventory, inventory_hash, addresses, last_online_at, online, transport, pending_command, disabled_at, created_at, updated_at, noise_key, host_keys, host_keys_at, applied_policy_version, auto_update, host_keys_envelope, sshd_status, sshd_status_at FROM machines WHERE owner_user_id = $1 AND disabled_at IS NULL ORDER BY name
 `
 
-type ListMachinesVisibleToUserParams struct {
-	UserID  uuid.UUID
-	RoleIds []uuid.UUID
-}
-
-// Own machines, lab machines (listed to every member, name only), and machines with an active VIEW grant.
-func (q *Queries) ListMachinesVisibleToUser(ctx context.Context, arg ListMachinesVisibleToUserParams) ([]Machine, error) {
-	rows, err := q.db.Query(ctx, listMachinesVisibleToUser, arg.UserID, arg.RoleIds)
+func (q *Queries) ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error) {
+	rows, err := q.db.Query(ctx, listMachinesOwnedBy, ownerUserID)
 	if err != nil {
 		return nil, err
 	}

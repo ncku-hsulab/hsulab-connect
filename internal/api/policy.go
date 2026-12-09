@@ -17,6 +17,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
@@ -296,7 +297,7 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if len(doc.Services) > machineevents.MaxServicesPerEvent {
 		return acceptedPolicy{}, unprocessable("too_many_services", "a machine has at most 64 services")
 	}
-	canonical, err := env.Canonical()
+	canonical, err := chainentry.FlattenProofs(env).Canonical()
 	if err != nil {
 		return acceptedPolicy{}, internalErr(err)
 	}
@@ -653,9 +654,10 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 	writeJSON(w, http.StatusOK, out)
 }
 
-// signerChainProof returns the caller's full device chain as one proof, when the caller's root is a pinned signer. The
-// chain counts every link, revoked ones included, and must fit the protocol limit (policy.MaxChainLinks): a longer chain
-// fails with chain_too_long instead of silently omitting the proof the caller needs to sign.
+// signerChainProof returns the caller's chain proof, when the caller's root is a pinned signer: the shortest prefix of
+// the chain that proves every key that may sign (devicechain.SignerProofLength), not the MACHINE entries enrolled after
+// them. The chain counts every link, revoked ones included, and must fit the protocol limit (policy.MaxChainLinks): a
+// longer chain fails with chain_too_long instead of silently omitting the proof the caller needs to sign.
 func (s *Server) signerChainProof(ctx context.Context, p principal, signers []policy.SignerChain) (policy.ChainProof, bool, error) {
 	rows, err := s.st.Queries().ListDeviceKeysForUser(ctx, p.UserID)
 	if err != nil {
@@ -677,19 +679,35 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 	if !pinned {
 		return policy.ChainProof{}, false, nil
 	}
-	if len(rows) > policy.MaxChainLinks {
-		return policy.ChainProof{}, false, unprocessable("chain_too_long",
-			fmt.Sprintf("a device chain holds at most %d links; this one has %d", policy.MaxChainLinks, len(rows)))
+	n, err := devicechain.SignerProofLength(rows)
+	if err != nil {
+		return policy.ChainProof{}, false, internalErr(err)
 	}
+	if n == 0 {
+		return policy.ChainProof{}, false, nil
+	}
+	if n > policy.MaxChainLinks {
+		return policy.ChainProof{}, false, unprocessable("chain_too_long",
+			fmt.Sprintf("a device chain proof holds at most %d links; this one needs %d", policy.MaxChainLinks, n))
+	}
+	links, err := chainLinks(rows[:n])
+	if err != nil {
+		return policy.ChainProof{}, false, err
+	}
+	return policy.ChainProof{Links: links}, true, nil
+}
+
+// chainLinks decodes stored chain entries.
+func chainLinks(rows []db.UserDeviceKey) ([]policy.Envelope, error) {
 	links := make([]policy.Envelope, 0, len(rows))
 	for _, k := range rows {
 		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
 		if err != nil {
-			return policy.ChainProof{}, false, internalErr(err)
+			return nil, internalErr(err)
 		}
 		links = append(links, env)
 	}
-	return policy.ChainProof{Links: links}, true, nil
+	return links, nil
 }
 
 // checkResetSigners requires every signer of a reset-lock version to be the owner of the machine (PERSONAL), or an

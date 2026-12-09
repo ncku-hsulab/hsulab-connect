@@ -15,8 +15,13 @@ import (
 // uplinkInterval. Presence goes every interval even when empty, as the relay heartbeat. A failed batch is kept and
 // retried. A batch is cut to connect-api's limits by count and by bytes. A batch connect-api rejects with a client error
 // is split and resent in halves, so only the item it refuses is dropped, never the others (audit F4).
+//
+// A result someone waits for on screen (resultTypes) does not wait for the tick: the report queue is posted
+// resultDelay after it arrives, in order, with whatever else is queued by then (PROTOCOL.md 12.27).
 const (
-	uplinkInterval   = 10 * time.Second
+	uplinkInterval = 10 * time.Second
+	// resultDelay gathers the results of a burst (a change applied by many machines) into one post.
+	resultDelay      = 25 * time.Millisecond
 	uplinkQueueLimit = 10000
 	uplinkPostLimit  = 2 * time.Second
 	// uplinkBatchBytes keeps a batch under connect-api's 4 MiB body limit (internalfeed decodeList).
@@ -34,6 +39,12 @@ const (
 	auditBatchLimit    = 1000
 	reportBatchLimit   = 500
 )
+
+// resultTypes are the reports that answer a person's action: a signed version applied, a command run, an account
+// created or removed. They are posted at once rather than on the next tick.
+var resultTypes = map[string]bool{
+	"policy_result": true, "command_result": true, "account_create_result": true, "account_removal_result": true,
+}
 
 // errPermanent marks a batch that connect-api rejected for good.
 var errPermanent = errors.New("relay: uplink batch rejected")
@@ -79,6 +90,8 @@ type uplink struct {
 	reportsOf map[string]int
 	// auditDroppedUnlogged counts audit events dropped at the queue limit since the last log line (uplinkMu).
 	auditDroppedUnlogged uint64
+	// results wakes run when a result is queued (resultTypes); one pending wake is enough.
+	results chan struct{}
 }
 
 // queuedReport is one report with its encoded form, so the batch is cut by bytes without encoding it twice.
@@ -88,7 +101,7 @@ type queuedReport struct {
 }
 
 func newUplink(r *Relay, base string, client *http.Client) *uplink {
-	return &uplink{r: r, base: base, client: client, reportsOf: map[string]int{}}
+	return &uplink{r: r, base: base, client: client, reportsOf: map[string]int{}, results: make(chan struct{}, 1)}
 }
 
 // presence queues a transition. Presence is sent only on change, as connect-api writes only changes.
@@ -145,6 +158,12 @@ func (u *uplink) report(item map[string]any) {
 	}
 	u.reportQ = append(u.reportQ, queuedReport{machineID: machineID, raw: raw})
 	u.reportsOf[machineID]++
+	if kind, _ := item["type"].(string); resultTypes[kind] {
+		select {
+		case u.results <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // forgetReport takes a report off its machine's count (uplinkMu).
@@ -178,7 +197,8 @@ func appendBounded[T any](q []T, item T, dropped func(n uint64)) []T {
 	return append(q, item)
 }
 
-// run flushes the queues every uplinkInterval until ctx ends.
+// run flushes the queues every uplinkInterval, and the report queue resultDelay after a result arrives, until ctx
+// ends.
 func (u *uplink) run(ctx context.Context) {
 	t := time.NewTicker(uplinkInterval)
 	defer t.Stop()
@@ -189,6 +209,34 @@ func (u *uplink) run(ctx context.Context) {
 			return
 		case <-t.C:
 			u.flush(ctx)
+		case <-u.results:
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(resultDelay):
+			}
+			u.flushReports(ctx)
+		}
+	}
+}
+
+// flushReports posts the report queue now, batch by batch, in order. It stops at a batch that failed and was put
+// back; the next tick retries it.
+func (u *uplink) flushReports(ctx context.Context) {
+	for {
+		u.r.uplinkMu.Lock()
+		reports := u.takeReports()
+		u.r.uplinkMu.Unlock()
+		if len(reports) == 0 {
+			return
+		}
+		failed := false
+		postSplit(ctx, u, "reports", "/internal/reports", reports, func(items []queuedReport) {
+			failed = true
+			u.restoreReports(items)
+		})
+		if failed {
+			return
 		}
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,21 +71,16 @@ func activeUserCount(a access, now time.Time) int {
 	return len(seen)
 }
 
-// machineListExtras adds the owner-facing list fields to a full Machine: owner name, whether the caller
-// signs for it, the pending requests the caller may decide and the expiry of the caller's grant.
+// machineListExtras adds the list fields of a machine the caller sees in full (machine detail): its owner's names,
+// whether the caller may sign it, the open requests the caller may decide, and the expiry of the caller's grant.
 func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p principal, a access, m db.Machine, out map[string]any) error {
-	out["ownerName"] = s.userName(ctx, q, m.OwnerUserID)
-	out["ownerUsername"] = s.userUsername(ctx, q, m.OwnerUserID)
-	out["canSign"] = false
-	// A pinned signer of a lab machine signs only while they are a current administrator (PROTOCOL.md 12.7).
-	if doc, ok := decodePolicy(m.PolicyEnvelope); ok && (m.Kind != kindLab || p.Admin) {
+	var signers []string
+	if doc, ok := decodePolicy(m.PolicyEnvelope); ok {
 		for _, sg := range doc.Signers {
-			if sg.UserID == p.UserID.String() {
-				out["canSign"] = true
-			}
+			signers = append(signers, sg.UserID)
 		}
 	}
-	out["pendingRequestCount"] = int64(0)
+	var open int64
 	if a.canApproveRequests() {
 		n, err := q.CountOpenAccessRequestsForMachine(ctx, db.CountOpenAccessRequestsForMachineParams{
 			MachineID: uuid.NullUUID{UUID: m.ID, Valid: true}, Now: pgTimestamp(s.now()),
@@ -92,7 +88,23 @@ func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p princip
 		if err != nil {
 			return internalErr(err)
 		}
-		out["pendingRequestCount"] = n
+		open = n
+	}
+	s.listExtras(p, a, out, s.userName(ctx, q, m.OwnerUserID), s.userUsername(ctx, q, m.OwnerUserID), signers, open)
+	return nil
+}
+
+// listExtras sets the list fields from values read beforehand (GET /machines reads them for every machine at once).
+// signers are the user IDs of the current version's signer chains; openRequests the machine's open access requests.
+func (s *Server) listExtras(p principal, a access, out map[string]any, ownerName, ownerUsername string, signers []string, openRequests int64) {
+	m := a.machine
+	out["ownerName"] = ownerName
+	out["ownerUsername"] = ownerUsername
+	// A pinned signer of a lab machine signs only while they are a current administrator (PROTOCOL.md 12.7).
+	out["canSign"] = (m.Kind != kindLab || p.Admin) && slices.Contains(signers, p.UserID.String())
+	out["pendingRequestCount"] = int64(0)
+	if a.canApproveRequests() {
+		out["pendingRequestCount"] = openRequests
 	}
 	out["myGrantExpiresAt"] = nil
 	if id, ok := s.callerGrantID(a).(string); ok && id != "owner" && id != "admin" {
@@ -102,7 +114,6 @@ func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p princip
 			}
 		}
 	}
-	return nil
 }
 
 // reductionsOut lists the active reductions of a machine (MachineDetail.reductions).

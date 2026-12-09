@@ -81,19 +81,54 @@ func TestWelcomeIsTheFirstFrame(t *testing.T) {
 // TestGoodbyeBeforeWelcomeIsWritten: a refused carrier gets its Goodbye at once, even though nothing
 // was welcomed, and retryable reasons carry the retry hint.
 func TestGoodbyeBeforeWelcomeIsWritten(t *testing.T) {
+	r := &Relay{}
 	st := &writeOnlyStream{}
 	c := &carrier{ctrl: st}
-	if err := c.sendNow(goodbyeEnvelope(goodbyeNotReady)); err != nil {
+	hint := r.retryHintMS(goodbyeNotReady, 0)
+	if err := c.sendNow(goodbyeEnvelope(goodbyeNotReady, hint)); err != nil {
 		t.Fatal(err)
 	}
 	got := st.frames(t)
 	if len(got) != 1 || got[0].GetGoodbye().GetReason() != goodbyeNotReady {
 		t.Fatalf("goodbye not written: %v", got)
 	}
-	if got[0].GetGoodbye().GetRetryAfterMs() != retryAfterMS {
-		t.Fatalf("retry hint = %d, want %d", got[0].GetGoodbye().GetRetryAfterMs(), retryAfterMS)
+	if h := got[0].GetGoodbye().GetRetryAfterMs(); h != hint || h < retryMinMS {
+		t.Fatalf("retry hint = %d, want %d (at least %d)", h, hint, retryMinMS)
 	}
-	if hint := goodbyeEnvelope(goodbyeRevoked).GetGoodbye().GetRetryAfterMs(); hint != 0 {
+	if hint := r.retryHintMS(goodbyeRevoked, 1000); hint != 0 {
 		t.Fatalf("final reason carries a retry hint: %d", hint)
+	}
+}
+
+// TestRetryHintSpreadsWithTheFleet (PROTOCOL.md 12.27): the hint is random per carrier, at least retryMinMS, and its
+// spread grows with the number of carriers turned away, up to retryMaxSpreadMS.
+func TestRetryHintSpreadsWithTheFleet(t *testing.T) {
+	r := &Relay{}
+	spreadOf := func(fleet int) (lo, hi uint32) {
+		lo = ^uint32(0)
+		for range 2000 {
+			h := r.retryHintMS(goodbyeShutdown, fleet)
+			lo, hi = min(lo, h), max(hi, h)
+		}
+		return lo, hi
+	}
+	lo, hi := spreadOf(10)
+	if lo < retryMinMS || hi >= retryMinMS+retryMinSpreadMS || hi-lo < retryMinSpreadMS/2 {
+		t.Fatalf("small fleet: hints %d..%d", lo, hi)
+	}
+	lo, hi = spreadOf(1000)
+	if lo < retryMinMS || hi < retryMinMS+3*retryMinSpreadMS/4 || hi >= retryMinMS+1000*retryPerCarrierMS {
+		t.Fatalf("1000 carriers: hints %d..%d", lo, hi)
+	}
+	_, hi = spreadOf(100000)
+	if hi >= retryMinMS+retryMaxSpreadMS || hi < retryMinMS+retryMaxSpreadMS/2 {
+		t.Fatalf("large fleet: hints up to %d", hi)
+	}
+	// Before the relay is ready, each refusal counts toward the fleet.
+	for range 5000 {
+		r.retryHintMS(goodbyeNotReady, 0)
+	}
+	if n := r.notReadyRefused.Load(); n != 5000 {
+		t.Fatalf("not-ready refusals %d", n)
 	}
 }

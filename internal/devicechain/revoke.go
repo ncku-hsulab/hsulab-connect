@@ -12,6 +12,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -187,16 +188,13 @@ func ApprovedBy(rows []db.UserDeviceKey, keyID uuid.UUID) []db.UserDeviceKey {
 	return out
 }
 
-// HeadAtChainSeq returns the canonical chain head at chain length n: the hash of the stored link at n-1.
-// The stored links are append-only and replay from the root, so the head is fixed by the rows.
+// HeadAtChainSeq returns the canonical chain head at chain length n: the hash of the stored entry at n-1, which for a
+// MACHINE entry is the hash of the MACHINE link it embeds, not of the bundle (policy.ChainEntryHash), as the verifier's
+// replay computes it. The stored links are append-only and replay from the root, so the head is fixed by the rows.
 func HeadAtChainSeq(rows []db.UserDeviceKey, n int32) (string, error) {
 	for _, r := range rows {
 		if r.ChainSeq == n-1 {
-			env, err := policy.DecodeEnvelope(r.LinkEnvelope)
-			if err != nil {
-				return "", err
-			}
-			return policy.LinkHeadHash(env)
+			return chainentry.Head(r.LinkEnvelope)
 		}
 	}
 	return "", fmt.Errorf("device chain has no link at position %d", n-1)

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"strings"
 	"sync"
@@ -244,19 +245,25 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-// goodbyeEnvelope builds a Goodbye message. Retryable reasons carry a short retry hint, so that a
-// client waits briefly instead of treating the refusal as a broken relay.
-func goodbyeEnvelope(reason string) *controlv1.Envelope {
+// goodbyeEnvelope builds a Goodbye message. Retryable reasons carry the retry hint (retryHintMS), so that a
+// client waits instead of treating the refusal as a broken relay.
+func goodbyeEnvelope(reason string, hintMS uint32) *controlv1.Envelope {
 	return &controlv1.Envelope{Body: &controlv1.Envelope_Goodbye{Goodbye: &controlv1.Goodbye{
-		Reason: reason, RetryAfterMs: retryHintMS(reason),
+		Reason: reason, RetryAfterMs: hintMS,
 	}}}
 }
 
-// retryHintMS is the wait a client should use after a retryable Goodbye, or zero when the reason is final.
-func retryHintMS(reason string) uint32 {
+// retryHintMS is the wait a client should use after a retryable Goodbye, or zero when the reason is final. fleet is
+// how many carriers this relay is turning away at once (every carrier at a shutdown); while it is not ready, the
+// refusals since it started stand for the fleet that is coming back.
+func (r *Relay) retryHintMS(reason string, fleet int) uint32 {
 	switch reason {
-	case goodbyeNotReady, goodbyeShutdown:
-		return retryAfterMS
+	case goodbyeNotReady:
+		fleet = max(fleet, int(r.notReadyRefused.Add(1)))
+	case goodbyeShutdown:
+	default:
+		return 0
 	}
-	return 0
+	spread := min(max(fleet*retryPerCarrierMS, retryMinSpreadMS), retryMaxSpreadMS)
+	return uint32(retryMinMS + rand.IntN(spread)) //nolint:gosec // jitter, not security; bounded by retryMaxSpreadMS
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
+	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -590,7 +591,7 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		if doc.OwnerUserID != p.UserID.String() {
 			return unprocessable("owner_mismatch", "ownerUserId must be the approving user")
 		}
-		canonical, err := env.Canonical()
+		canonical, err := chainentry.FlattenProofs(env).Canonical()
 		if err != nil {
 			return internalErr(err)
 		}
@@ -825,7 +826,7 @@ func (s *Server) storeMachineLink(ctx context.Context, q *db.Queries, owner uuid
 	if err != nil {
 		return unprocessable("signature_encoding", "signature is not base64url")
 	}
-	linkRaw, err := env.Canonical()
+	linkRaw, err := chainentry.Entry(env)
 	if err != nil {
 		return internalErr(err)
 	}

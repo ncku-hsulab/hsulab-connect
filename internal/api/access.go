@@ -111,7 +111,7 @@ func (a access) labAdmin() bool { return a.admin && a.machine.Kind == kindLab }
 // adminLogin is the root-style login an administrator gets on a lab machine: the signed policy's
 // adminsAllowed.sshAccounts under the "admin" pseudo-grant. ok is false when the policy offers none.
 func adminLogin(a access, doc policy.MachinePolicy) (sshLogin, bool) {
-	if !a.labAdmin() || !doc.SSH.Enabled || len(doc.AdminsAllowed.SSHAccounts) == 0 {
+	if !a.labAdmin() || !offersAdminLogins(doc) {
 		return sshLogin{}, false
 	}
 	return sshLogin{GrantID: "admin", Accounts: dedupe(doc.AdminsAllowed.SSHAccounts)}, true

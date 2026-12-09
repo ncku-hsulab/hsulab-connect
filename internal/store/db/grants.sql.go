@@ -367,6 +367,46 @@ func (q *Queries) ListGrantsForMachine(ctx context.Context, machineID uuid.UUID)
 	return items, nil
 }
 
+const listGrantsForMachines = `-- name: ListGrantsForMachines :many
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants WHERE machine_id = ANY ($1::uuid[]) ORDER BY machine_id, created_at
+`
+
+// The grants of every listed machine in one read (GET /machines).
+func (q *Queries) ListGrantsForMachines(ctx context.Context, machineIds []uuid.UUID) ([]MachineGrant, error) {
+	rows, err := q.db.Query(ctx, listGrantsForMachines, machineIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MachineGrant{}
+	for rows.Next() {
+		var i MachineGrant
+		if err := rows.Scan(
+			&i.ID,
+			&i.MachineID,
+			&i.GranteeUserID,
+			&i.GranteeRoleID,
+			&i.Permissions,
+			&i.SshAccounts,
+			&i.DeviceKeyID,
+			&i.ExpiresAt,
+			&i.PolicyVersion,
+			&i.RequestID,
+			&i.RevokedAt,
+			&i.RevokedByID,
+			&i.CreatedAt,
+			&i.IntroducedByKeyID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGrantsNeedingExpiryNotice = `-- name: ListGrantsNeedingExpiryNotice :many
 SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
 WHERE revoked_at IS NULL

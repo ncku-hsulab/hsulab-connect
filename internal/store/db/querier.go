@@ -218,6 +218,8 @@ type Querier interface {
 	// Grants whose time has passed and that no grant_expired change records yet. Revoked grants are recorded as revoked.
 	ListGrantsExpiredUnrecorded(ctx context.Context, arg ListGrantsExpiredUnrecordedParams) ([]MachineGrant, error)
 	ListGrantsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineGrant, error)
+	// The grants of every listed machine in one read (GET /machines).
+	ListGrantsForMachines(ctx context.Context, machineIds []uuid.UUID) ([]MachineGrant, error)
 	// Active user grants that end within the next hour (access_expiring). Idempotent on the caller side.
 	ListGrantsNeedingExpiryNotice(ctx context.Context) ([]MachineGrant, error)
 	// Access requests for machines the user owns, and for lab machines when the user is an administrator.
@@ -238,9 +240,12 @@ type Querier interface {
 	ListMachineServicesForMachines(ctx context.Context, machineIds []uuid.UUID) ([]MachineService, error)
 	// Newest first. The cursor is the started_at and id of the last row of the previous page.
 	ListMachineSessions(ctx context.Context, arg ListMachineSessionsParams) ([]MachineSession, error)
+	// The machine list (GET /machines) in one read: the columns a list item shows, the owner's directory names, the open
+	// access requests, the signer users of the current version and whether it lets administrators log in. The stored envelopes stay in the database: only the
+	// signers are read out of the policy payload (base64url JCS). @list_all lists every machine (administrators); otherwise
+	// the caller's own machines, lab machines (listed to every member, name only) and machines with an active VIEW grant.
+	ListMachineSummaries(ctx context.Context, arg ListMachineSummariesParams) ([]ListMachineSummariesRow, error)
 	ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error)
-	// Own machines, lab machines (listed to every member, name only), and machines with an active VIEW grant.
-	ListMachinesVisibleToUser(ctx context.Context, arg ListMachinesVisibleToUserParams) ([]Machine, error)
 	// One person's open rows of a kind, newest first.
 	ListOpenPendingDecisions(ctx context.Context, arg ListOpenPendingDecisionsParams) ([]PendingDecision, error)
 	ListPendingCommandMachines(ctx context.Context) ([]Machine, error)

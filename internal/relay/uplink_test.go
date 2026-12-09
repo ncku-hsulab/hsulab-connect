@@ -1,12 +1,14 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestUplinkReportsFitAndSplit: report batches respect connect-api's count limit, and a batch it refuses is split so
@@ -72,5 +74,58 @@ func TestUplinkReportsFitAndSplit(t *testing.T) {
 	defer r.uplinkMu.Unlock()
 	if len(u.reportQ) != queued {
 		t.Fatal("an oversized report was queued")
+	}
+}
+
+// TestUplinkPostsResultsAtOnce (PROTOCOL.md 12.27): a result someone waits for (a policy, command or account result)
+// reaches connect-api within resultDelay, not on the next uplinkInterval tick. Other reports keep the batch, and the
+// queue still leaves in order.
+func TestUplinkPostsResultsAtOnce(t *testing.T) {
+	r := startRelay(t, nil)
+	posts := make(chan []map[string]any, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var items []map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&items); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.URL.Path == "/internal/reports" {
+			posts <- items
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	u := newUplink(r.Relay, srv.URL, srv.Client())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go u.run(ctx)
+
+	// An inventory report waits for the tick.
+	u.report(map[string]any{"type": "inventory", "machineId": "m1", "id": "inv"})
+	select {
+	case items := <-posts:
+		t.Fatalf("an inventory report was posted before the tick: %v", items)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	for _, kind := range []string{"policy_result", "command_result", "account_create_result", "account_removal_result"} {
+		start := time.Now()
+		u.report(map[string]any{"type": kind, "machineId": "m1", "id": kind})
+		select {
+		case items := <-posts:
+			if took := time.Since(start); took > time.Second {
+				t.Fatalf("%s took %s", kind, took)
+			}
+			last := items[len(items)-1]
+			if last["id"] != kind {
+				t.Fatalf("%s: posted %v", kind, items)
+			}
+			// The queued inventory report leaves with the first result, ahead of it.
+			if kind == "policy_result" && (len(items) != 2 || items[0]["id"] != "inv") {
+				t.Fatalf("the queue did not leave in order: %v", items)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s was not posted at once", kind)
+		}
 	}
 }
