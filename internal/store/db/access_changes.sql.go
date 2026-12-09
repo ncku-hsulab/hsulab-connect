@@ -12,21 +12,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const clearReductionsSignedBefore = `-- name: ClearReductionsSignedBefore :many
+const clearReductionsAcceptedBefore = `-- name: ClearReductionsAcceptedBefore :many
 UPDATE access_changes SET cleared_at = now()
-WHERE machine_id = CAST($1 AS uuid) AND cleared_at IS NULL AND server_time < $2
+WHERE machine_id = CAST($1 AS uuid) AND cleared_at IS NULL AND feed_seq < $2
   AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
 RETURNING id, feed_seq, kind, machine_id, user_id, grant_id, key_id, target, reason, chain_seq, head_hash, envelope, actor_user_id, server_time, cleared_at
 `
 
-type ClearReductionsSignedBeforeParams struct {
+type ClearReductionsAcceptedBeforeParams struct {
 	MachineID uuid.UUID
-	IssuedAt  pgtype.Timestamptz
+	PolicySeq int64
 }
 
-// A policy version issued at @issued_at clears every policy reduction that happened before it (12.1a).
-func (q *Queries) ClearReductionsSignedBefore(ctx context.Context, arg ClearReductionsSignedBeforeParams) ([]AccessChange, error) {
-	rows, err := q.db.Query(ctx, clearReductionsSignedBefore, arg.MachineID, arg.IssuedAt)
+// A policy version clears every policy reduction of its machine that Connect accepted before it: the reductions whose
+// feed item comes before the version's (PROTOCOL.md 12.1a, 12.20). The signer-chosen issuedAt plays no part.
+func (q *Queries) ClearReductionsAcceptedBefore(ctx context.Context, arg ClearReductionsAcceptedBeforeParams) ([]AccessChange, error) {
+	rows, err := q.db.Query(ctx, clearReductionsAcceptedBefore, arg.MachineID, arg.PolicySeq)
 	if err != nil {
 		return nil, err
 	}

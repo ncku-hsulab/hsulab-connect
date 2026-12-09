@@ -45,6 +45,13 @@ func (s *Server) createReduction(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		// Ordered against policy acceptance on the same machine (clearReductions).
+		if _, err := q.LockMachine(ctx, id); err != nil {
+			if noRows(err) {
+				return notFound()
+			}
+			return internalErr(err)
+		}
 		rec, err := accesschange.Record(ctx, q, accesschange.Change{
 			Kind: body.Kind, MachineID: id, Target: body.Target, Actor: p.UserID, ServerTime: s.now(),
 		})
@@ -77,9 +84,10 @@ func reductionJSON(id uuid.UUID, c accesschange.Change, seq int64) map[string]an
 }
 
 // clearReductions clears the policy reductions of a machine that a newly accepted policy version supersedes: those
-// made before its issuedAt (PROTOCOL.md 12.1a).
-func (s *Server) clearReductions(ctx context.Context, q *db.Queries, machineID uuid.UUID, issuedAt time.Time) error {
-	if err := accesschange.ClearPolicyReductions(ctx, q, machineID, issuedAt); err != nil {
+// accepted before it, by feed order (PROTOCOL.md 12.20). The machine row is locked by the version's compare-and-set,
+// and createReduction takes the same lock, so feed order is acceptance order.
+func (s *Server) clearReductions(ctx context.Context, q *db.Queries, machineID uuid.UUID, policySeq int64) error {
+	if err := accesschange.ClearPolicyReductions(ctx, q, machineID, policySeq); err != nil {
 		return internalErr(err)
 	}
 	return nil

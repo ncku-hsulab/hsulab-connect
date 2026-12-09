@@ -1101,6 +1101,18 @@ func (q *Queries) ListServiceMountsForUser(ctx context.Context, userID uuid.UUID
 	return items, nil
 }
 
+const lockMachine = `-- name: LockMachine :one
+SELECT id FROM machines WHERE id = $1 FOR UPDATE
+`
+
+// Serializes a reduction with a policy acceptance on the same machine, so feed order is acceptance order (12.20).
+func (q *Queries) LockMachine(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockMachine, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const retireLocalAccountsNotIn = `-- name: RetireLocalAccountsNotIn :execrows
 UPDATE machine_local_accounts SET removed_at = now()
 WHERE machine_id = $1 AND removed_at IS NULL AND NOT (username = ANY($2::text[]))

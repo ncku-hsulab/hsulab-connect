@@ -196,61 +196,90 @@ func rejectPolicy(err error) error {
 	return unprocessable(code, err.Error())
 }
 
-// acceptPolicy verifies env against the stored chain and stores it. It runs inside q's transaction.
-// requestGrants maps grant IDs introduced by an approval to the access request they answer.
+// acceptPolicy verifies env against the stored chain, stores it, and applies what the new version drives. It runs
+// inside q's transaction. requestGrants maps grant IDs introduced by an approval to the access request they answer.
 func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, env policy.Envelope, requestGrants map[string]uuid.UUID) (policy.MachinePolicy, error) {
-	actor := p.UserID
+	a, err := s.verifyAndStorePolicy(ctx, q, p, machineID, env)
+	if err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	if err := s.applyPolicyEffects(ctx, q, p, a, requestGrants); err != nil {
+		return policy.MachinePolicy{}, err
+	}
+	return a.doc, nil
+}
+
+// acceptedPolicy is a policy version that verifyAndStorePolicy checked and stored, with what its effects need.
+type acceptedPolicy struct {
+	env       policy.Envelope
+	canonical []byte
+	doc       policy.MachinePolicy
+	next      policy.MachineState
+	// prev is the chain state before this version, and machine the row before it.
+	prev    policy.MachineState
+	machine db.Machine
+	// grants are the machine's grants before this version.
+	grants   []db.MachineGrant
+	ownerID  uuid.UUID
+	sessions sessionSigners
+	// byMachineKey is a local reset-lock version (signed by the machine key).
+	byMachineKey bool
+}
+
+// verifyAndStorePolicy verifies env against the stored chain and moves the machine's policy to it (compare-and-set on
+// the version). It decides nothing else; applyPolicyEffects does the rest in the same transaction.
+func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, env policy.Envelope) (acceptedPolicy, error) {
 	if len(env.Signatures) == 0 {
-		return policy.MachinePolicy{}, unprocessable("no_signature", "envelope has no signatures")
+		return acceptedPolicy{}, unprocessable("no_signature", "envelope has no signatures")
 	}
 	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
 	if err != nil {
-		return policy.MachinePolicy{}, err
+		return acceptedPolicy{}, err
 	}
 	m, err := q.GetMachine(ctx, machineID)
 	if err != nil {
 		if noRows(err) {
-			return policy.MachinePolicy{}, notFound()
+			return acceptedPolicy{}, notFound()
 		}
-		return policy.MachinePolicy{}, internalErr(err)
+		return acceptedPolicy{}, internalErr(err)
 	}
 	grants, err := q.ListGrantsForMachine(ctx, machineID)
 	if err != nil {
-		return policy.MachinePolicy{}, internalErr(err)
+		return acceptedPolicy{}, internalErr(err)
 	}
 	st, _, err := s.currentState(ctx, q, m, grants)
 	if err != nil {
-		return policy.MachinePolicy{}, err
+		return acceptedPolicy{}, err
 	}
 	doc, next, err := st.AcceptPolicy(env, s.policyVerifier(), s.now())
 	if err != nil {
 		switch policy.CodeOf(err) {
 		case policy.CodePolicyRollback, policy.CodePolicyVersionGap, policy.CodePolicyPrevHashMismatch:
-			return policy.MachinePolicy{}, policyConflict(m, err)
+			return acceptedPolicy{}, policyConflict(m, err)
 		}
-		return policy.MachinePolicy{}, rejectPolicy(err)
+		return acceptedPolicy{}, rejectPolicy(err)
 	}
 	// A reset-lock version (signed by the machine key) replaces the signers. Connect accepts it only when the new signers
 	// are the machine's owner (PERSONAL) or current administrators (LAB), so a local reset cannot hand a machine to
 	// another account (PROTOCOL.md 12.1, G).
 	ownerID, err := uuid.Parse(doc.OwnerUserID)
 	if err != nil {
-		return policy.MachinePolicy{}, internalErr(err)
+		return acceptedPolicy{}, internalErr(err)
 	}
 	if st.SignedByMachineKey(env) {
 		if err := s.checkResetSigners(ctx, q, doc.Kind, ownerID, doc.Signers); err != nil {
-			return policy.MachinePolicy{}, err
+			return acceptedPolicy{}, err
 		}
 	}
 	// A protective limit, not a quota: Portal takes at most 64 services per machine (P5 services_changed).
 	if len(doc.Services) > machineevents.MaxServicesPerEvent {
-		return policy.MachinePolicy{}, unprocessable("too_many_services", "a machine has at most 64 services")
+		return acceptedPolicy{}, unprocessable("too_many_services", "a machine has at most 64 services")
 	}
 	canonical, err := env.Canonical()
 	if err != nil {
-		return policy.MachinePolicy{}, internalErr(err)
+		return acceptedPolicy{}, internalErr(err)
 	}
-	updated, err := q.UpdateMachinePolicy(ctx, db.UpdateMachinePolicyParams{
+	_, err = q.UpdateMachinePolicy(ctx, db.UpdateMachinePolicyParams{
 		NextVersion:     int64(next.Version), //nolint:gosec // values bounded by validation or by the database type
 		HeadHash:        pgtype.Text{String: next.HeadHash, Valid: true},
 		Envelope:        canonical,
@@ -262,54 +291,64 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 			// Another writer moved the chain between the read and the compare-and-set.
 			current, rerr := q.GetMachine(ctx, machineID)
 			if rerr != nil {
-				return policy.MachinePolicy{}, internalErr(rerr)
+				return acceptedPolicy{}, internalErr(rerr)
 			}
-			return policy.MachinePolicy{}, policyConflict(current, errors.New("concurrent update"))
+			return acceptedPolicy{}, policyConflict(current, errors.New("concurrent update"))
 		}
-		return policy.MachinePolicy{}, internalErr(err)
+		return acceptedPolicy{}, internalErr(err)
 	}
-	_ = updated
+	return acceptedPolicy{
+		env: env, canonical: canonical, doc: doc, next: next, prev: st, machine: m, grants: grants, ownerID: ownerID,
+		sessions: sessions, byMachineKey: st.SignedByMachineKey(env),
+	}, nil
+}
+
+// applyPolicyEffects applies what a stored version drives: authority, the grant and service mirror, routes, Portal's
+// service set, the history, superseded reductions, the feed item, the audit and the signing notices.
+func (s *Server) applyPolicyEffects(ctx context.Context, q *db.Queries, p principal, a acceptedPolicy, requestGrants map[string]uuid.UUID) error {
+	actor := p.UserID
+	machineID, m, doc, next, env, ownerID := a.machine.ID, a.machine, a.doc, a.next, a.env, a.ownerID
 	// An accepted change of authority moves the machine's kind and owner in the same transaction as its version
 	// (PROTOCOL.md 12.1b). The policy verifier has already checked the acceptance (or the local reset).
 	if doc.AuthorityChange != nil {
 		if _, err := q.SetMachineAuthority(ctx, db.SetMachineAuthorityParams{ID: machineID, Kind: doc.Kind, OwnerUserID: ownerID}); err != nil {
-			return policy.MachinePolicy{}, internalErr(err)
+			return internalErr(err)
 		}
 		if err := s.audit(ctx, q, actor, &machineID, "machine.authority_changed", machineID.String(), map[string]any{
 			"fromKind": m.Kind, "fromOwnerUserId": m.OwnerUserID.String(), "toKind": doc.Kind, "toOwnerUserId": ownerID.String(),
-			"version": next.Version, "viaReset": st.SignedByMachineKey(env),
+			"version": next.Version, "viaReset": a.byMachineKey,
 		}); err != nil {
-			return policy.MachinePolicy{}, err
+			return err
 		}
 		// The open change of this machine is applied by this version, whichever path carried it (PROTOCOL.md 12.1b).
 		if _, err := q.EndOpenAuthorityChangesForMachine(ctx, db.EndOpenAuthorityChangesForMachineParams{
 			Status: authorityApplied, AppliedVersion: pgtype.Int8{Int64: int64(next.Version), Valid: true}, //nolint:gosec // versions are small counters
 			DecidedByUserID: uuid.NullUUID{UUID: actor, Valid: actor != uuid.Nil}, MachineID: machineID,
 		}); err != nil {
-			return policy.MachinePolicy{}, internalErr(err)
+			return internalErr(err)
 		}
 		if doc.Kind == kindLab && m.Kind != kindLab {
 			if err := s.notifyMachineBecameLab(ctx, q, machineID, m.Name, next.Version); err != nil {
-				return policy.MachinePolicy{}, err
+				return err
 			}
 		}
 	}
 	// A local reset-lock version replaces the signers. The replaced ones are told too (PROTOCOL.md 12.1, I5).
 	var replaced []policy.SignerChain
-	if st.SignedByMachineKey(env) {
-		replaced = st.Signers
+	if a.byMachineKey {
+		replaced = a.prev.Signers
 	}
 	before, err := q.ListMachineServices(ctx, machineID)
 	if err != nil {
-		return policy.MachinePolicy{}, internalErr(err)
+		return internalErr(err)
 	}
-	if err := s.mirrorPolicy(ctx, q, actor, machineID, doc, grants, requestGrants, next.Version, env.Signatures[0].KeyID, replaced); err != nil {
-		return policy.MachinePolicy{}, err
+	if err := s.mirrorPolicy(ctx, q, actor, machineID, doc, a.grants, requestGrants, next.Version, env.Signatures[0].KeyID, replaced); err != nil {
+		return err
 	}
 	// The route port is the signed service port (PROTOCOL.md 8.5). A policy that changes a port announces the routes of
 	// that service again, so the relay and the daemon never keep the old port.
 	if err := s.reannounceChangedPorts(ctx, q, machineID, before, doc.Services); err != nil {
-		return policy.MachinePolicy{}, err
+		return err
 	}
 	// Portal learns the service set and the publicRoute flags of every accepted change (P5, services_changed).
 	if after := serviceStatesOf(doc.Services); !machineevents.SameServices(machineevents.ServiceStates(before), after) {
@@ -318,34 +357,35 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 		if errors.Is(err, machineevents.ErrServicesInvalid) {
 			s.log.Error("services not sent to portal", "code", "services_invalid", "machine", machineID.String(), "error", err.Error())
 		} else if err != nil {
-			return policy.MachinePolicy{}, internalErr(err)
+			return internalErr(err)
 		}
 	}
-	if err := s.recordPolicyVersion(ctx, q, actor, machineID, next.Version, next.HeadHash, env.Signatures[0].KeyID, canonical, doc.IssuedAt.Time); err != nil {
-		return policy.MachinePolicy{}, err
-	}
-	// A version issued after a reduction supersedes it (PROTOCOL.md 12.1a).
-	if err := s.clearReductions(ctx, q, machineID, doc.IssuedAt.Time); err != nil {
-		return policy.MachinePolicy{}, err
+	if err := s.recordPolicyVersion(ctx, q, actor, machineID, next.Version, next.HeadHash, env.Signatures[0].KeyID, a.canonical, doc.IssuedAt.Time); err != nil {
+		return err
 	}
 	feedPayload := map[string]any{
 		"version":  next.Version,
 		"headHash": next.HeadHash,
-		"envelope": string(canonical),
+		"envelope": string(a.canonical),
 	}
-	if _, err := store.AppendFeed(ctx, q, "policy", &machineID, feedPayload); err != nil {
-		return policy.MachinePolicy{}, internalErr(err)
+	policySeq, err := store.AppendFeed(ctx, q, "policy", &machineID, feedPayload)
+	if err != nil {
+		return internalErr(err)
+	}
+	// The version supersedes every reduction Connect accepted before it (PROTOCOL.md 12.20).
+	if err := s.clearReductions(ctx, q, machineID, policySeq); err != nil {
+		return err
 	}
 	if err := s.audit(ctx, q, actor, &machineID, "policy.accepted", fmt.Sprintf("version %d", next.Version), map[string]any{"version": next.Version}); err != nil {
-		return policy.MachinePolicy{}, err
+		return err
 	}
-	if err := s.recordSessionSigned(ctx, q, p, sessions, &machineID, policy.HighRisk(st.Previous, doc)); err != nil {
-		return policy.MachinePolicy{}, err
+	if err := s.recordSessionSigned(ctx, q, p, a.sessions, &machineID, policy.HighRisk(a.prev.Previous, doc)); err != nil {
+		return err
 	}
 	if err := s.recordAutomationSigned(ctx, q, env, &machineID); err != nil {
-		return policy.MachinePolicy{}, err
+		return err
 	}
-	return doc, nil
+	return nil
 }
 
 // mirrorPolicy copies services and grants of an accepted document into the mirror tables. Grants

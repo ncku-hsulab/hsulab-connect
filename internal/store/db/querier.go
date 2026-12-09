@@ -20,8 +20,9 @@ type Querier interface {
 	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
 	// CommandResult clears the pending command only when it names that command.
 	ClearPendingCommand(ctx context.Context, arg ClearPendingCommandParams) (int64, error)
-	// A policy version issued at @issued_at clears every policy reduction that happened before it (12.1a).
-	ClearReductionsSignedBefore(ctx context.Context, arg ClearReductionsSignedBeforeParams) ([]AccessChange, error)
+	// A policy version clears every policy reduction of its machine that Connect accepted before it: the reductions whose
+	// feed item comes before the version's (PROTOCOL.md 12.1a, 12.20). The signer-chosen issuedAt plays no part.
+	ClearReductionsAcceptedBefore(ctx context.Context, arg ClearReductionsAcceptedBeforeParams) ([]AccessChange, error)
 	// A user who is ACTIVE again is no longer disabled (the grants they lost stay revoked).
 	ClearUserDisabledChanges(ctx context.Context, userID uuid.NullUUID) ([]AccessChange, error)
 	// Single use: the token must match its request and recipient, be unused and unexpired.
@@ -266,6 +267,8 @@ type Querier interface {
 	// Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the
 	// same chain position (PROTOCOL.md 12.1a, chain positions).
 	LockDeviceChain(ctx context.Context, userID string) error
+	// Serializes a reduction with a policy acceptance on the same machine, so feed order is acceptance order (12.20).
+	LockMachine(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	// Serializes the open-row count of one person and kind.
 	LockPendingDecisionsOf(ctx context.Context, arg LockPendingDecisionsOfParams) error
 	MarkBridgeOutboxDone(ctx context.Context, id string) (int64, error)

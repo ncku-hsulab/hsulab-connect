@@ -190,6 +190,38 @@ func TestRevokedDeviceCutsStreamsWithinBudget(t *testing.T) {
 	}
 }
 
+// TestExpiredGrantCutsLiveStream: a grant_expired change (written by the retention job when expiresAt passes) ends the
+// open forward stream on that grant and tells the daemon, as a revocation does (S2, PROTOCOL.md 12.15).
+func TestExpiredGrantCutsLiveStream(t *testing.T) {
+	r := startRelay(t, nil)
+	mach := newClientIdentity(t, 0x47, r.pki.roots)
+	cli := newClientIdentity(t, 0x48, r.pki.roots)
+	mid := uuidOf(5)
+	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-expiry00000"), forwardService("svc", 8888))
+	acceptTargetStreams(t, dm.sess, func(h *controlv1.StreamHeader, s transport.Stream) { echo(h, s) })
+	cliSess, _ := setupCLI(t, r, cli, ownerA)
+
+	s := openForward(t, cliSess, mid, "svc", grantOne, 8888)
+	if _, err := s.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFull(t, s, 4, 5*time.Second); string(got) != "ping" {
+		t.Fatalf("echo = %q", got)
+	}
+	r.feed.addChange(mid, map[string]any{"changeKind": "grant_expired", "grantId": grantOne})
+	_ = s.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := s.Read(make([]byte, 1)); err == nil {
+		t.Fatal("stream still open after its grant expired")
+	}
+	rv := dm.in.wait(2*time.Second, func(e *controlv1.Envelope) bool {
+		items := e.GetRevocations().GetItems()
+		return len(items) == 1 && items[0].GetKind() == "grant" && items[0].GetGrantId() == grantOne
+	})
+	if rv == nil {
+		t.Fatal("daemon was not told the grant ended")
+	}
+}
+
 // TestRevokedGrantRefusesNewStreams checks that a grant revoked before a request is refused by the
 // relay without reaching the target.
 func TestRevokedGrantRefusesNewStreams(t *testing.T) {

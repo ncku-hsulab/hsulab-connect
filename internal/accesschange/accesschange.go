@@ -178,12 +178,12 @@ func Record(ctx context.Context, q *db.Queries, c Change) (Recorded, error) {
 	return Recorded{ID: id, Seq: seq, Change: c}, nil
 }
 
-// ClearPolicyReductions clears the policy reductions of a machine that a signed policy version issued at issuedAt
-// supersedes: those made before it. Each cleared change is fed as one cleared item of the same kind.
-func ClearPolicyReductions(ctx context.Context, q *db.Queries, machineID uuid.UUID, issuedAt time.Time) error {
-	rows, err := q.ClearReductionsSignedBefore(ctx, db.ClearReductionsSignedBeforeParams{
-		MachineID: machineID,
-		IssuedAt:  pgtype.Timestamptz{Time: issuedAt.UTC(), Valid: true},
+// ClearPolicyReductions clears the policy reductions of a machine that a policy version fed at policySeq supersedes:
+// those whose feed item comes before it (acceptance order, PROTOCOL.md 12.20). Each cleared change is fed as one cleared
+// item of the same kind.
+func ClearPolicyReductions(ctx context.Context, q *db.Queries, machineID uuid.UUID, policySeq int64) error {
+	rows, err := q.ClearReductionsAcceptedBefore(ctx, db.ClearReductionsAcceptedBeforeParams{
+		MachineID: machineID, PolicySeq: policySeq,
 	})
 	if err != nil {
 		return err

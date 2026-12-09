@@ -48,7 +48,9 @@ func (h *handler) reports(w http.ResponseWriter, r *http.Request) {
 		apply := h.applyReport
 		switch str(it, "type") {
 		case "host_keys":
-			// The signed host keys document is verified against the machine key pinned in the database.
+			// The signed host keys document is verified here against the machine key pinned in the database, whatever the
+			// relay checked (storeHostKeys), as a grant notice is.
+			apply = h.applyHostKeys
 		case "session":
 			// The relay's own record of a spliced pipe, not a daemon frame: it is written by the relay.
 		case "grant_notice":
@@ -95,8 +97,6 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 			ID: machineID, Inventory: raw, InventoryHash: pgtype.Text{String: hash, Valid: true},
 		})
 		return err
-	case "host_keys":
-		return h.storeHostKeys(ctx, q, machineID, str(it, "signedDocument"))
 	case "policy_result":
 		if okBool(it, "ok") {
 			version, ok := it["version"].(float64)
@@ -186,8 +186,18 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 	}
 }
 
-// storeHostKeys verifies the signed host-keys document against the machine's stored key and keeps
-// the verified payload. A document that does not verify is rejected.
+// applyHostKeys stores a host_keys report after verifying it (storeHostKeys).
+func (h *handler) applyHostKeys(r *http.Request, q *db.Queries, it map[string]any) error {
+	machineID, err := uuid.Parse(str(it, "machineId"))
+	if err != nil {
+		return errBadReport
+	}
+	return h.storeHostKeys(r.Context(), q, machineID, str(it, "signedDocument"))
+}
+
+// storeHostKeys verifies the signed host-keys document against the machine's stored key and keeps the verified payload.
+// A document that does not verify, names another machine, or is older than the stored one is rejected: a replayed
+// older document signed by the same machine cannot roll its host keys back.
 func (h *handler) storeHostKeys(ctx context.Context, q *db.Queries, machineID uuid.UUID, encoded string) error {
 	raw, err := policy.DecodeBase64URL(encoded)
 	if err != nil {
@@ -206,6 +216,13 @@ func (h *handler) storeHostKeys(ctx context.Context, q *db.Queries, machineID uu
 	if err != nil || hk.MachineID != machineID.String() {
 		h.log.Warn("host keys rejected", "machine", machineID.String())
 		return errBadReport
+	}
+	if len(m.HostKeys) > 0 {
+		var prev policy.HostKeys
+		if err := json.Unmarshal(m.HostKeys, &prev); err == nil && hk.IssuedAt.Before(prev.IssuedAt.Time) {
+			h.log.Warn("host keys rejected: older than the stored document", "machine", machineID.String())
+			return errBadReport
+		}
 	}
 	stored, err := json.Marshal(hk)
 	if err != nil {

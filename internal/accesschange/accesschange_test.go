@@ -137,8 +137,15 @@ func TestClearedPolicyReductionIsOneClearedItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A reduction accepted after the version is not cleared by it, whatever the times say (S1, PROTOCOL.md 12.20).
+	later, err := accesschange.Record(ctx, st.Queries(), accesschange.Change{
+		Kind: accesschange.KindDisableAdmins, MachineID: machine, ServerTime: made,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	before := countRows(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change'")
-	if err := accesschange.ClearPolicyReductions(ctx, st.Queries(), machine, time.Now()); err != nil {
+	if err := accesschange.ClearPolicyReductions(ctx, st.Queries(), machine, later.Seq); err != nil {
 		t.Fatal(err)
 	}
 	if after := countRows(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change'"); after != before+1 {
@@ -154,6 +161,9 @@ func TestClearedPolicyReductionIsOneClearedItem(t *testing.T) {
 	}
 	if n := countRows(t, st, "SELECT count(*) FROM access_changes WHERE id = $1 AND cleared_at IS NOT NULL", rec.ID); n != 1 {
 		t.Fatalf("the change is not cleared")
+	}
+	if n := countRows(t, st, "SELECT count(*) FROM access_changes WHERE id = $1 AND cleared_at IS NULL", later.ID); n != 1 {
+		t.Fatalf("a reduction accepted after the version was cleared")
 	}
 }
 

@@ -1014,7 +1014,8 @@ Everything below is implemented and covered by tests in this repository (`mise r
   - `GET /machines/{id}/policy/draft` folds active reductions into the next document (services removed, `publicRoute`
     off, `ssh.enabled` off, `portalCert` off, `sharedServer` off, admin tunnel and accounts off, account removed from
     the grantee's map and grants). The draft's `issuedAt` is at least one second after the latest active reduction.
-  - **Clearing.** Accepting a version whose `issuedAt` is after a reduction's `serverTime` clears it. Connect appends a
+  - **Clearing.** Accepting a version clears every reduction Connect accepted before it, by feed order, never by
+    `issuedAt` (12.20). Connect appends a
     feed item `{reductionId, cleared: true}`; the relay stops replaying it. The snapshot lists only active reductions.
   - **Relay.** Active reductions are pushed to an online daemon as `Reduction` and replayed on every `Welcome`
     after the revocations (`catchUp`). The daemon keeps its own overlay (hsulab-cli), which is not in this repository.
@@ -2833,7 +2834,7 @@ shapes described in 8.5, 12.1a and 12.2 and the session-key note in 12.3.10.
   in the caller's transaction. The payload is `changeId`, `changeKind`, `serverTime`, and the fields the kind names
   (`userId`, `grantId`, `keyId`, `target`, `reason`, `revokedAtChainSeq`, `revokedAtHeadHash`, and `keyRevocation` for a
   signed device-key document). The machine is the feed line's `machineId`; the global kinds have none.
-- **Clearing.** `ClearPolicyReductions` (a signed policy issued after a reduction) and `ClearUserDisabled` (the user is
+- **Clearing.** `ClearPolicyReductions` (a policy version accepted after a reduction, 12.20) and `ClearUserDisabled` (the user is
   ACTIVE again) feed one item of the same kind with `cleared: true`. Keys and grants are never cleared: a revoked key never
   becomes active again.
 - **One applier.** The relay's `applyAccessChange` stores the change, sets the admission state it implies, cuts the streams
@@ -2975,3 +2976,32 @@ outbox, `machine_change`, sent by the same outbox loop as `notify` and `machine_
 - **Migration 00043** adds the channel, replaces `connect_note_machine_change`, adds the `access_changes` trigger, and
   drops `machine_changes` and `machine_changes_rev`. Pending hints are dropped, not moved: they are hints, and pages
   refetch on focus.
+
+### 12.20 Policy acceptance split; reductions superseded by acceptance order; grant expiry; host keys (2026-12-09, owner approved)
+
+- **Two steps** (`internal/api/policy.go`).
+  - `verifyAndStorePolicy` checks the envelope against the stored chain and moves the machine to the new version with a
+    compare-and-set. It checks the session signatures, the reset-lock signers and the service limit.
+  - `applyPolicyEffects` does everything the stored version drives, in the same transaction: authority, the grant and
+    service mirror, re-announced routes, Portal's service set, the history, the `policy` feed item, superseded
+    reductions, the audit, and the signing notices.
+  - `acceptPolicy` is the two in order. Behaviour is unchanged.
+- **S1: acceptance order, not `issuedAt`.**
+  - A version clears the policy reductions of its machine whose feed item comes before the version's `policy` feed
+    item (`ClearReductionsAcceptedBefore`, `feed_seq < policySeq`).
+  - The signer-chosen `issuedAt` plays no part, so a version cannot be dated to keep or to clear a reduction.
+  - `createReduction` locks the machine row (`LockMachine`), and a version's compare-and-set takes the same lock. So
+    feed order is commit order between a reduction and a version.
+  - Behaviour change: a version dated before a reduction, but accepted after it, now clears it.
+- **S2: grant expiry.** Verified, with a relay test (`TestExpiredGrantCutsLiveStream`).
+  - The retention job records `grant_expired` every minute (12.15).
+  - The relay ends every open stream on that grant, and sends the machine a grant `Revocation`.
+- **S3: host keys.** connect-api verifies each `host_keys` report itself, against the machine key it pins, as it does a
+  grant notice. The relay's check is not trusted.
+  - A document older (`issuedAt`) than the stored one is refused, so a replay cannot roll the host keys back
+    (`TestHostKeysVerifiedByConnect`).
+- **Wire.**
+  - hsulabd: nothing new on the wire. Its own overlay should follow the relay's cleared `access_change` items.
+    Clearing by its local `issuedAt` rule (12.2 follow-ups) keeps a reduction longer than Connect does, which only
+    errs on the restrictive side.
+  - CLI and dashboard: no change.

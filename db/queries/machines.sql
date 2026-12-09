@@ -1,6 +1,10 @@
 -- name: GetMachine :one
 SELECT * FROM machines WHERE id = @id;
 
+-- name: LockMachine :one
+-- Serializes a reduction with a policy acceptance on the same machine, so feed order is acceptance order (12.20).
+SELECT id FROM machines WHERE id = @id FOR UPDATE;
+
 -- name: GetMachineByName :one
 SELECT * FROM machines WHERE name = @name;
 

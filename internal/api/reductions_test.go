@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 )
 
@@ -40,11 +42,13 @@ func TestReductionsFoldAndClear(t *testing.T) {
 		t.Fatalf("reduction feed items: %d, want 1", feedItems)
 	}
 
-	// Accepting a version issued after the reduction clears it. The draft's issuedAt is already later
-	// than the reduction's server time; a version issued in the same second would not clear it.
+	// Accepting a version clears every reduction Connect accepted before it, by acceptance order. The signer-chosen
+	// issuedAt plays no part: this version is dated before the reduction and still supersedes it (S1, 12.20).
 	version, head, folded := f.draftOf("owner", m)
 	folded.Version = uint64(version)
 	folded.PrevHash = head
+	backdated := policy.NewTimestamp(time.Now().Add(-2 * time.Minute))
+	folded.IssuedAt = backdated
 	f.expect(f.call("POST", "/api/v1/machines/"+m.String()+"/policy", "owner", f.signEd(f.users["owner"], folded)),
 		http.StatusCreated, "upload folded policy")
 	var active int

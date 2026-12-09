@@ -25,10 +25,11 @@ WHERE machine_id = CAST(@machine_id AS uuid) AND cleared_at IS NULL
   AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
 ORDER BY server_time, id;
 
--- name: ClearReductionsSignedBefore :many
--- A policy version issued at @issued_at clears every policy reduction that happened before it (12.1a).
+-- name: ClearReductionsAcceptedBefore :many
+-- A policy version clears every policy reduction of its machine that Connect accepted before it: the reductions whose
+-- feed item comes before the version's (PROTOCOL.md 12.1a, 12.20). The signer-chosen issuedAt plays no part.
 UPDATE access_changes SET cleared_at = now()
-WHERE machine_id = CAST(@machine_id AS uuid) AND cleared_at IS NULL AND server_time < @issued_at
+WHERE machine_id = CAST(@machine_id AS uuid) AND cleared_at IS NULL AND feed_seq < @policy_seq
   AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
 RETURNING *;
 

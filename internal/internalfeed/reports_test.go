@@ -1,6 +1,8 @@
 package internalfeed_test
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -9,6 +11,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -75,5 +80,80 @@ func TestUnknownReportTypeIsRefused(t *testing.T) {
 	postItems(t, srv, map[string]any{"type": "inventory", "machineId": machine.String(), "hash": "short"})
 	if got := inventoryHash(t, st, machine); got != "" {
 		t.Fatalf("refused items wrote the inventory hash %q", got)
+	}
+}
+
+// signedHostKeys builds a canonical host keys document signed by the machine key, as the daemon does.
+func signedHostKeys(t *testing.T, machine uuid.UUID, key ed25519.PrivateKey, issuedAt string, hostKey string) string {
+	t.Helper()
+	raw, err := jcs.Marshal(map[string]any{
+		"type": policy.TypeHostKeys, "machineId": machine.String(), "issuedAt": issuedAt,
+		"hostKeys": []any{map[string]any{"algorithm": "ssh-ed25519", "publicKey": hostKey}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := policy.NewEd25519Key(key.Public().(ed25519.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := policy.SignEd25519(pk, key, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := policy.NewEnvelope(raw, sig).Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return policy.EncodeBase64URL(canonical)
+}
+
+// TestHostKeysVerifiedByConnect: connect-api verifies a host_keys report against the machine key it pins itself, so a
+// document signed by another key is refused even when the relay forwarded it, and an older signed document cannot roll
+// the stored keys back (S3).
+func TestHostKeysVerifiedByConnect(t *testing.T) {
+	st := storetest.Open(t)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := uuid.New()
+	if _, err := st.Pool().Exec(t.Context(),
+		`INSERT INTO machines (id, name, kind, owner_user_id, public_key, key_fingerprint)
+		 VALUES ($1, 'hk1', 'PERSONAL', gen_random_uuid(), $2, encode(sha256($2), 'hex'))`, machine, []byte(pub)); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
+	defer srv.Close()
+	stored := func() string {
+		t.Helper()
+		var keys *string
+		if err := st.Pool().QueryRow(t.Context(), "SELECT host_keys->'hostKeys'->0->>'publicKey' FROM machines WHERE id = $1", machine).Scan(&keys); err != nil {
+			t.Fatal(err)
+		}
+		if keys == nil {
+			return ""
+		}
+		return *keys
+	}
+	item := func(doc string) map[string]any {
+		return map[string]any{"type": "host_keys", "machineId": machine.String(), "signedDocument": doc}
+	}
+
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postItems(t, srv, item(signedHostKeys(t, machine, other, "2026-12-09T10:00:00Z", "AAAAforged")))
+	if got := stored(); got != "" {
+		t.Fatalf("a document signed by another key was stored: %q", got)
+	}
+	postItems(t, srv, item(signedHostKeys(t, machine, priv, "2026-12-09T10:00:00Z", "AAAAnew")))
+	if got := stored(); got != "AAAAnew" {
+		t.Fatalf("stored host key %q, want the signed one", got)
+	}
+	postItems(t, srv, item(signedHostKeys(t, machine, priv, "2026-12-09T09:00:00Z", "AAAAold")))
+	if got := stored(); got != "AAAAnew" {
+		t.Fatalf("an older document rolled the host keys back to %q", got)
 	}
 }
