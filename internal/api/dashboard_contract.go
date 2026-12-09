@@ -87,7 +87,9 @@ func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p princip
 	}
 	out["pendingRequestCount"] = int64(0)
 	if a.canApproveRequests() {
-		n, err := q.CountPendingAccessRequestsForMachine(ctx, m.ID)
+		n, err := q.CountOpenAccessRequestsForMachine(ctx, db.CountOpenAccessRequestsForMachineParams{
+			MachineID: uuid.NullUUID{UUID: m.ID, Valid: true}, Now: pgTimestamp(s.now()),
+		})
 		if err != nil {
 			return internalErr(err)
 		}

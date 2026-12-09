@@ -12,6 +12,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -84,22 +85,27 @@ func (j *Job) ExpireGrants(ctx context.Context) error {
 	})
 }
 
-// ExpireRequests moves overdue pending requests to EXPIRED and tells each requester.
+// ExpireRequests moves every overdue pending decision to EXPIRED (PROTOCOL.md 12.16) and tells the requester of each
+// access request.
 func (j *Job) ExpireRequests(ctx context.Context) error {
 	return j.st.InTx(ctx, func(q *db.Queries) error {
-		rows, err := q.ExpirePendingAccessRequestsReturning(ctx)
+		rows, err := pending.Expire(ctx, q, j.now())
 		if err != nil {
 			return err
 		}
 		for _, r := range rows {
-			data := map[string]any{"requestId": r.ID.String(), "machineId": r.MachineID.String(), "status": "EXPIRED"}
-			if name := notifybridge.MachineName(ctx, q, r.MachineID); name != "" {
+			if r.Kind != pending.KindAccessRequest {
+				continue
+			}
+			machineID := r.MachineID.UUID
+			data := map[string]any{"requestId": r.ID.String(), "machineId": machineID.String(), "status": "EXPIRED"}
+			if name := notifybridge.MachineName(ctx, q, machineID); name != "" {
 				data["machineName"] = name
 			}
 			if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
 				ID:        notifybridge.TopicAccessDecided + ":" + r.ID.String() + ":EXPIRED",
 				Topic:     notifybridge.TopicAccessDecided,
-				Recipient: r.RequesterUserID.String(),
+				Recipient: r.UserID.String(),
 				Data:      data,
 			}); err != nil {
 				return err
@@ -180,7 +186,8 @@ func (j *Job) Sweep(ctx context.Context) error {
 	cutoff := j.now().Add(-Retention)
 	q := j.st.Queries()
 	steps := []func() (int64, error){
-		func() (int64, error) { return q.DeleteFinishedAccessRequestsBefore(ctx, pgTS(cutoff)) },
+		// Decided requests, signing requests, device links and confirmations go 30 days after their decision.
+		func() (int64, error) { return q.DeleteFinishedPendingDecisionsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteFeedItemsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteFinishedGrantsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteClearedAccessChangesBefore(ctx, pgTS(cutoff)) },
@@ -195,10 +202,8 @@ func (j *Job) Sweep(ctx context.Context) error {
 		func() (int64, error) { return q.DeleteMachineSessionsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteMachineSessionsOverCap(ctx, SessionsPerMachine) },
 		func() (int64, error) { return q.DeleteAccountRemovalDocumentsBefore(ctx, pgTS(cutoff)) },
-		// Browser session keys last at most 30 days; their rows go 30 days after expiry, signing requests 30 days
-		// after they were made (PROTOCOL.md 12.3.9).
+		// Browser session keys last at most 30 days; their rows go 30 days after expiry (PROTOCOL.md 12.3.9).
 		func() (int64, error) { return q.DeleteSessionKeysExpiredBefore(ctx, pgTS(cutoff)) },
-		func() (int64, error) { return q.DeleteSigningRequestsCreatedBefore(ctx, pgTS(cutoff)) },
 		// Web terminal keys last at most 8 hours; their rows go 30 days after expiry (PROTOCOL.md 12.8).
 		func() (int64, error) { return q.DeleteTerminalKeysExpiredBefore(ctx, pgTS(cutoff)) },
 	}

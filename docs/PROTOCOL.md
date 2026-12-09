@@ -2867,3 +2867,29 @@ shapes described in 8.5, 12.1a and 12.2 and the session-key note in 12.3.10.
   - The snapshot carries unsigned device-key revocations, as the live feed already did. Before, the snapshot skipped them.
 - **Unchanged.** `api/openapi.yaml` and the Portal and CLI contracts. `POST /machines/{id}/reductions` and its kinds. The
   daemon wire (`controlv1.Revocation` and `Reduction`).
+
+### 12.16 One pending-decision model (2026-12-09, owner approved)
+
+Decision: access requests, signing requests, device-link requests and account confirmations have one lifecycle and are
+one table, `pending_decisions`, with one state machine (`internal/pending`):
+
+- **States.** `Create` makes a `PENDING` row. `Decide` moves a `PENDING` row before its `expires_at` to `APPROVED`,
+  `DENIED` or `CANCELLED`, once. The expiry job (`Expire`, every minute) moves overdue `PENDING` rows of every kind to
+  `EXPIRED`. A denial may open an undo window (`DenyWithUndo`, `UndoDenial`, `FinalizeDenials`; access requests, 10 s).
+  An approved row that is carried out later takes its outcome once (`Settle`; an account confirmation's daemon result).
+- **Rows.** Common columns (`kind`, `user_id`, `machine_id`, `code`, `status`, the decision and undo times) plus `body`
+  (what the kind asks for) and `outcome` (what its decision produced: the grant, the signature and chains, the linked key,
+  the daemon result). Each kind has a typed view in `internal/pending`.
+- **Kept per kind.** Who may decide and how a decision is verified stay in each kind's handler (the signer rule and the
+  signed policy of an approval, the approver's own chain for a signature, the device link's draft, the confirming person).
+- **Not merged.** `machine_authority_changes` (two signed stages and one open change per machine), `machine_enrollments`
+  (a one-time code consumed by the daemon, not a decision), `machine_account_removals` (a daemon job keyed by its signed
+  document) and `action_tokens` (a capability that points at an access request).
+- **HTTP API unchanged.** The wire statuses stay: a signing request reads `SIGNED` for `APPROVED`; a device link reads
+  `linked`; an account confirmation reads `pending`, `approved`, `created`, `failed` or `expired`.
+- **Behaviour changes.** Device-link requests are deleted 30 days after their decision or expiry (before, never). Signing
+  requests are deleted 30 days after their decision (before, 30 days after they were made). An expired row is stored as
+  `EXPIRED` instead of being derived from its time.
+- **Migration 00041.** The rows of `machine_access_requests`, `signing_requests`, `device_link_requests` and
+  `machine_account_confirmations` move into `pending_decisions` (IDs kept, so `action_tokens.request_id` and
+  `machine_grants.request_id` point at the new table), and the four tables are dropped.

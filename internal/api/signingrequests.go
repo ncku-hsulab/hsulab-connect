@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -29,7 +31,7 @@ const (
 )
 
 // signingRequestStatus is the stored status, or EXPIRED for a pending request past its expiry.
-func signingRequestStatus(req db.SigningRequest, now time.Time) string {
+func signingRequestStatus(req pending.SigningRequest, now time.Time) string {
 	if req.Status == "PENDING" && !now.Before(req.ExpiresAt.Time) {
 		return "EXPIRED"
 	}
@@ -37,7 +39,7 @@ func signingRequestStatus(req db.SigningRequest, now time.Time) string {
 }
 
 // signingRequestJSON is the wire shape of a SigningRequest.
-func signingRequestJSON(ctx context.Context, q *db.Queries, req db.SigningRequest, p principal, now time.Time) map[string]any {
+func signingRequestJSON(ctx context.Context, q *db.Queries, req pending.SigningRequest, p principal, now time.Time) map[string]any {
 	out := map[string]any{
 		"id": req.ID.String(), "payload": policy.EncodeBase64URL(req.Payload), "documentKind": req.DocumentKind,
 		"deviceLabel": req.DeviceLabel, "createdAt": req.CreatedAt.Time.UTC(), "expiresAt": req.ExpiresAt.Time.UTC(),
@@ -49,7 +51,7 @@ func signingRequestJSON(ctx context.Context, q *db.Queries, req db.SigningReques
 			out["machineName"] = name
 		}
 	}
-	if req.Status == "SIGNED" {
+	if req.Status == pending.SigningStatusSigned {
 		out["signature"] = json.RawMessage(req.Signature)
 		if len(req.Chains) > 0 {
 			out["chains"] = json.RawMessage(req.Chains)
@@ -113,10 +115,10 @@ func (s *Server) createSigningRequest(w http.ResponseWriter, r *http.Request, p 
 	now := s.now()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockSigningRequests(ctx, p.UserID.String()); err != nil {
+		if err := pending.LockOpen(ctx, q, pending.KindSigningRequest, p.UserID); err != nil {
 			return internalErr(err)
 		}
-		open, err := q.CountOpenSigningRequests(ctx, db.CountOpenSigningRequestsParams{UserID: p.UserID, Now: pgTimestamp(now)})
+		open, err := pending.CountOpen(ctx, q, pending.KindSigningRequest, p.UserID, now)
 		if err != nil {
 			return internalErr(err)
 		}
@@ -129,9 +131,10 @@ func (s *Server) createSigningRequest(w http.ResponseWriter, r *http.Request, p 
 		} else if !noRows(err) {
 			return internalErr(err)
 		}
-		req, err := q.InsertSigningRequest(ctx, db.InsertSigningRequestParams{
-			UserID: p.UserID, RequesterSid: p.SID, DeviceLabel: label, Payload: payload, DocumentKind: kind,
-			MachineID: machineID, ExpiresAt: pgTimestamp(now.Add(signingRequestTTL)),
+		req, err := pending.Create(ctx, q, pending.New{
+			Kind: pending.KindSigningRequest, UserID: p.UserID, MachineID: machineID.UUID, Now: now,
+			ExpiresAt: now.Add(signingRequestTTL),
+			Body:      pending.SigningBody{RequesterSid: p.SID, DeviceLabel: label, Payload: payload, DocumentKind: kind},
 		})
 		if err != nil {
 			return internalErr(err)
@@ -170,33 +173,44 @@ func (s *Server) listSigningRequests(w http.ResponseWriter, r *http.Request, p p
 	ctx := r.Context()
 	q := s.st.Queries()
 	now := s.now()
-	rows, err := q.ListOpenSigningRequests(ctx, db.ListOpenSigningRequestsParams{UserID: p.UserID, Now: pgTimestamp(now)})
+	rows, err := q.ListOpenPendingDecisions(ctx, db.ListOpenPendingDecisionsParams{
+		Kind: pending.KindSigningRequest, UserID: p.UserID, Now: pgTimestamp(now), MaxRows: 20,
+	})
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
 	}
 	items := make([]map[string]any, 0, len(rows))
-	for _, req := range rows {
+	for _, row := range rows {
+		req, err := pending.SigningRequestOf(row)
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
 		items = append(items, signingRequestJSON(ctx, q, req, p, now))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // loadSigningRequest returns the caller's request; another person's request is not found.
-func loadSigningRequest(ctx context.Context, q *db.Queries, r *http.Request, p principal) (db.SigningRequest, error) {
+func loadSigningRequest(ctx context.Context, q *db.Queries, r *http.Request, p principal) (pending.SigningRequest, error) {
 	id, err := pathUUID(r)
 	if err != nil {
-		return db.SigningRequest{}, err
+		return pending.SigningRequest{}, err
 	}
-	req, err := q.GetSigningRequest(ctx, id)
+	row, err := pending.Get(ctx, q, pending.KindSigningRequest, id)
 	if err != nil {
 		if noRows(err) {
-			return db.SigningRequest{}, notFound()
+			return pending.SigningRequest{}, notFound()
 		}
-		return db.SigningRequest{}, internalErr(err)
+		return pending.SigningRequest{}, internalErr(err)
+	}
+	req, err := pending.SigningRequestOf(row)
+	if err != nil {
+		return pending.SigningRequest{}, internalErr(err)
 	}
 	if req.UserID != p.UserID {
-		return db.SigningRequest{}, notFound()
+		return pending.SigningRequest{}, notFound()
 	}
 	return req, nil
 }
@@ -214,7 +228,7 @@ func (s *Server) getSigningRequest(w http.ResponseWriter, r *http.Request, p pri
 }
 
 // pendingOrConflict refuses a request that is no longer open.
-func pendingOrConflict(req db.SigningRequest, now time.Time) error {
+func pendingOrConflict(req pending.SigningRequest, now time.Time) error {
 	switch signingRequestStatus(req, now) {
 	case "PENDING":
 		return nil
@@ -280,15 +294,14 @@ func (s *Server) signSigningRequest(w http.ResponseWriter, r *http.Request, p pr
 		if err != nil {
 			return internalErr(err)
 		}
-		var chainsRaw []byte
+		outcome := pending.SigningOutcome{Signature: sigRaw}
 		if len(body.Chains) > 0 {
-			if chainsRaw, err = json.Marshal(body.Chains); err != nil {
+			if outcome.Chains, err = json.Marshal(body.Chains); err != nil {
 				return internalErr(err)
 			}
 		}
-		signed, err := q.SignSigningRequest(ctx, db.SignSigningRequestParams{ID: req.ID, Signature: sigRaw, Chains: chainsRaw, Now: pgTimestamp(now)})
-		if err != nil {
-			if noRows(err) {
+		if _, err := pending.Decide(ctx, q, pending.KindSigningRequest, req.ID, pending.StatusApproved, p.UserID, outcome, now); err != nil {
+			if errors.Is(err, pending.ErrNotPending) {
 				return conflict("request_not_pending", "the signing request was already answered")
 			}
 			return internalErr(err)
@@ -301,7 +314,7 @@ func (s *Server) signSigningRequest(w http.ResponseWriter, r *http.Request, p pr
 		if err := s.audit(ctx, q, p.UserID, nil, "signing_request.signed", req.ID.String(), map[string]any{"signatureType": sig.Type}); err != nil {
 			return err
 		}
-		out = map[string]any{"id": signed.ID.String(), "status": signed.Status}
+		out = map[string]any{"id": req.ID.String(), "status": pending.SigningStatusSigned}
 		return nil
 	})
 	if err != nil {
@@ -348,9 +361,8 @@ func (s *Server) denySigningRequest(w http.ResponseWriter, r *http.Request, p pr
 		if err := pendingOrConflict(req, now); err != nil {
 			return err
 		}
-		denied, err := q.DenySigningRequest(ctx, db.DenySigningRequestParams{ID: req.ID, Now: pgTimestamp(now)})
-		if err != nil {
-			if noRows(err) {
+		if _, err := pending.Decide(ctx, q, pending.KindSigningRequest, req.ID, pending.StatusDenied, p.UserID, nil, now); err != nil {
+			if errors.Is(err, pending.ErrNotPending) {
 				return conflict("request_not_pending", "the signing request was already answered")
 			}
 			return internalErr(err)
@@ -358,7 +370,7 @@ func (s *Server) denySigningRequest(w http.ResponseWriter, r *http.Request, p pr
 		if err := s.audit(ctx, q, p.UserID, nil, "signing_request.denied", req.ID.String(), nil); err != nil {
 			return err
 		}
-		out = map[string]any{"id": denied.ID.String(), "status": denied.Status}
+		out = map[string]any{"id": req.ID.String(), "status": pending.StatusDenied}
 		return nil
 	})
 	if err != nil {

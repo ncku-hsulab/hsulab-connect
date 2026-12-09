@@ -46,6 +46,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/directory"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/relay"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -902,11 +903,14 @@ func TestRelayEndToEnd(t *testing.T) {
 		q := f.st.Queries()
 		cid := uuid.New()
 		expires := time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second)
-		if err := q.InsertAccountConfirmation(ctx, db.InsertAccountConfirmationParams{
-			ID: cid, MachineID: f.machineA, UserID: ownerA, GrantID: "owner", Account: "alice", Status: "approved",
-			ExpiresAt: pgtype.Timestamptz{Time: expires, Valid: true},
+		if _, err := pending.Create(ctx, q, pending.New{
+			ID: cid, Kind: pending.KindAccountConfirmation, UserID: ownerA, MachineID: f.machineA, Now: time.Now(),
+			ExpiresAt: expires, Body: pending.AccountConfirmationBody{GrantID: "owner", Account: "alice"},
 		}); err != nil {
 			t.Fatalf("insert confirmation: %v", err)
+		}
+		if _, err := pending.Decide(ctx, q, pending.KindAccountConfirmation, cid, pending.StatusApproved, ownerA, nil, time.Now()); err != nil {
+			t.Fatalf("approve confirmation: %v", err)
 		}
 		if _, err := store.AppendFeed(ctx, q, "account_confirm", &f.machineA, map[string]any{
 			"confirmationId": cid.String(), "userId": ownerA.String(), "grantId": "owner", "account": "alice",
@@ -922,7 +926,7 @@ func TestRelayEndToEnd(t *testing.T) {
 			t.Fatalf("send create result: %v", err)
 		}
 		eventually(t, waitFlush, "confirmation result stored", func() bool {
-			return dbText(t, f, `SELECT status FROM machine_account_confirmations WHERE id = $1`, cid) == "created"
+			return dbText(t, f, `SELECT coalesce(outcome->>'result', '') FROM pending_decisions WHERE id = $1`, cid) == "created"
 		})
 	})
 

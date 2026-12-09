@@ -16,10 +16,6 @@ USING machine_account_removals r
 WHERE r.removal_id = t.removal_id
   AND (r.status <> 'queued' OR r.expires_at <= now() OR t.expires_at <= now());
 
--- name: CountPendingAccessRequestsForMachine :one
-SELECT count(*) FROM machine_access_requests
-WHERE machine_id = @machine_id AND status = 'PENDING' AND expires_at > now();
-
 -- name: GetPortalKeyPin :one
 SELECT * FROM machine_portal_key_pins WHERE machine_id = @machine_id;
 

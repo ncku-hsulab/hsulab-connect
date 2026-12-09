@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -38,9 +40,6 @@ const RequestTTL = 24 * time.Hour
 // DefaultRequestDuration is used when the requester does not choose (4 h).
 const DefaultRequestDuration = 4 * time.Hour
 
-// statusCancelled matches the stored enum value (the database CHECK).
-const statusCancelled = "CANCELLED" //nolint:misspell // stored enum value
-
 // Bounds of durationSec in seconds: at least a minute, at most 366 days (Portal's notification range).
 const (
 	minDurationSec = 60
@@ -49,14 +48,14 @@ const (
 
 var accountRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
-func requestJSON(r db.MachineAccessRequest) map[string]any {
+func requestJSON(r pending.AccessRequest) map[string]any {
 	out := map[string]any{
 		"id":              r.ID.String(),
 		"machineId":       r.MachineID.String(),
 		"requesterUserId": r.RequesterUserID.String(),
 		"deviceKeyId":     r.DeviceKeyID.String(),
 		"permissions":     stringsOrEmpty(r.Permissions),
-		"sshAccounts":     stringsOrEmpty(r.SshAccounts),
+		"sshAccounts":     stringsOrEmpty(r.SSHAccounts),
 		"reason":          r.Reason,
 		"status":          r.Status,
 		"expiresAt":       r.ExpiresAt.Time,
@@ -156,7 +155,7 @@ func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p princip
 		return
 	}
 	ctx := r.Context()
-	var out db.MachineAccessRequest
+	var out pending.AccessRequest
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
 		key, err := q.GetDeviceKey(ctx, deviceKeyID)
 		if err != nil || key.UserID != p.UserID || key.RevokedAt.Valid {
@@ -170,26 +169,34 @@ func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p princip
 		if key.Kind == "PASSKEY" || len(key.PublicKey) != ed25519.PublicKeySize {
 			return unprocessable("device_key_unsupported", "requests are made from a CLI or machine device key")
 		}
-		pending, err := q.ListOutgoingAccessRequests(ctx, db.ListOutgoingAccessRequestsParams{RequesterUserID: p.UserID, MaxRows: 200})
+		open, err := q.ListOpenPendingDecisions(ctx, db.ListOpenPendingDecisionsParams{
+			Kind: pending.KindAccessRequest, UserID: p.UserID, Now: pgTimestamp(s.now()), MaxRows: 200,
+		})
 		if err != nil {
 			return internalErr(err)
 		}
-		for _, pr := range pending {
-			if pr.MachineID == machineID && pr.Status == "PENDING" {
+		for _, pr := range open {
+			if pr.MachineID.UUID == machineID {
 				return conflict("request_pending", "a request for this machine is already pending")
 			}
 		}
 		now := s.now()
-		req, err := q.InsertAccessRequest(ctx, db.InsertAccessRequestParams{
-			MachineID:       machineID,
-			RequesterUserID: p.UserID,
-			DeviceKeyID:     deviceKeyID,
-			Permissions:     body.Permissions,
-			SshAccounts:     nilToEmpty(body.SSHAccounts),
-			DurationSec:     duration,
-			Reason:          body.Reason,
-			ExpiresAt:       pgtype.Timestamptz{Time: now.Add(RequestTTL), Valid: true},
+		var dur *int32
+		if duration.Valid {
+			dur = &duration.Int32
+		}
+		row, err := pending.Create(ctx, q, pending.New{
+			Kind: pending.KindAccessRequest, UserID: p.UserID, MachineID: machineID, Now: now,
+			ExpiresAt: now.Add(RequestTTL),
+			Body: pending.AccessBody{
+				DeviceKeyID: deviceKeyID, Permissions: body.Permissions, SSHAccounts: nilToEmpty(body.SSHAccounts),
+				DurationSec: dur, Reason: body.Reason,
+			},
 		})
+		if err != nil {
+			return internalErr(err)
+		}
+		req, err := pending.AccessRequestOf(row)
 		if err != nil {
 			return internalErr(err)
 		}
@@ -261,7 +268,7 @@ func (s *Server) approverUserIDs(ctx context.Context, q *db.Queries, m db.Machin
 }
 
 // notifyApprovers queues one event per approver, each with its own deny action token (D4).
-func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machine, req db.MachineAccessRequest, requester uuid.UUID, device db.UserDeviceKey) error {
+func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machine, req pending.AccessRequest, requester uuid.UUID, device db.UserDeviceKey) error {
 	recipients, err := s.approverUserIDs(ctx, q, m)
 	if err != nil {
 		return err
@@ -299,7 +306,7 @@ func (s *Server) notifyApprovers(ctx context.Context, q *db.Queries, m db.Machin
 	return nil
 }
 
-func durationValue(req db.MachineAccessRequest) any {
+func durationValue(req pending.AccessRequest) any {
 	if !req.DurationSec.Valid {
 		return nil
 	}
@@ -314,19 +321,25 @@ func (s *Server) listRequests(w http.ResponseWriter, r *http.Request, p principa
 	var items []map[string]any
 	switch role {
 	case "outgoing":
-		rows, err := q.ListOutgoingAccessRequests(ctx, db.ListOutgoingAccessRequestsParams{RequesterUserID: p.UserID, MaxRows: 200})
+		rows, err := q.ListPendingDecisionsOf(ctx, db.ListPendingDecisionsOfParams{Kind: pending.KindAccessRequest, UserID: p.UserID, MaxRows: 200})
 		if err != nil {
 			s.fail(w, internalErr(err))
 			return
 		}
-		items = s.requestItems(r, rows)
+		if items, err = s.requestItems(r, rows); err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
 	case "incoming":
 		rows, err := q.ListIncomingAccessRequests(ctx, db.ListIncomingAccessRequestsParams{UserID: p.UserID, IsAdmin: p.Admin, MaxRows: 200})
 		if err != nil {
 			s.fail(w, internalErr(err))
 			return
 		}
-		items = s.requestItems(r, rows)
+		if items, err = s.requestItems(r, rows); err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
 	default:
 		s.fail(w, badRequest("role", "role must be incoming or outgoing"))
 		return
@@ -337,12 +350,41 @@ func (s *Server) listRequests(w http.ResponseWriter, r *http.Request, p principa
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (s *Server) requestItems(r *http.Request, rows []db.MachineAccessRequest) []map[string]any {
-	out := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, s.requestOut(r, row))
+func (s *Server) requestItems(r *http.Request, rows []db.PendingDecision) ([]map[string]any, error) {
+	reqs, err := pending.AccessRequestsOf(rows)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := make([]map[string]any, 0, len(reqs))
+	for _, req := range reqs {
+		out = append(out, s.requestOut(r, req))
+	}
+	return out, nil
+}
+
+// getAccessRequest reads one access request. pending.ErrNotPending is never returned; a missing row is pgx.ErrNoRows.
+func getAccessRequest(ctx context.Context, q *db.Queries, id uuid.UUID) (pending.AccessRequest, error) {
+	row, err := pending.Get(ctx, q, pending.KindAccessRequest, id)
+	if err != nil {
+		return pending.AccessRequest{}, err
+	}
+	return pending.AccessRequestOf(row)
+}
+
+// decidedAccessRequest converts the result of a pending step on an access request. A step that found the request no
+// longer open is the conflict request_not_pending.
+func decidedAccessRequest(row db.PendingDecision, err error) (pending.AccessRequest, error) {
+	if errors.Is(err, pending.ErrNotPending) {
+		return pending.AccessRequest{}, conflict("request_not_pending", "the request was already decided")
+	}
+	if err != nil {
+		return pending.AccessRequest{}, internalErr(err)
+	}
+	req, err := pending.AccessRequestOf(row)
+	if err != nil {
+		return pending.AccessRequest{}, internalErr(err)
+	}
+	return req, nil
 }
 
 // requesterDeviceJSON describes the device key a request names (PROTOCOL.md 12.1a, requesterDevice):
@@ -361,7 +403,7 @@ func requesterDeviceJSON(key db.UserDeviceKey) map[string]any {
 
 // requestOut is the wire shape of an AccessRequest: requestJSON plus the names, requesterDevice and
 // grantEndsAt. The approver binds the grant to the requester's device key.
-func (s *Server) requestOut(r *http.Request, row db.MachineAccessRequest) map[string]any {
+func (s *Server) requestOut(r *http.Request, row pending.AccessRequest) map[string]any {
 	ctx := r.Context()
 	q := s.st.Queries()
 	out := requestJSON(row)
@@ -401,17 +443,17 @@ func (s *Server) requestOut(r *http.Request, row db.MachineAccessRequest) map[st
 }
 
 // loadRequestForDecision reads a request and the machine, and decides whether the caller may approve.
-func (s *Server) loadRequestForDecision(q *db.Queries, r *http.Request, id uuid.UUID) (db.MachineAccessRequest, db.Machine, error) {
-	req, err := q.GetAccessRequest(r.Context(), id)
+func (s *Server) loadRequestForDecision(q *db.Queries, r *http.Request, id uuid.UUID) (pending.AccessRequest, db.Machine, error) {
+	req, err := getAccessRequest(r.Context(), q, id)
 	if err != nil {
 		if noRows(err) {
-			return db.MachineAccessRequest{}, db.Machine{}, notFound()
+			return pending.AccessRequest{}, db.Machine{}, notFound()
 		}
-		return db.MachineAccessRequest{}, db.Machine{}, internalErr(err)
+		return pending.AccessRequest{}, db.Machine{}, internalErr(err)
 	}
 	m, err := q.GetMachine(r.Context(), req.MachineID)
 	if err != nil {
-		return db.MachineAccessRequest{}, db.Machine{}, internalErr(err)
+		return pending.AccessRequest{}, db.Machine{}, internalErr(err)
 	}
 	return req, m, nil
 }
@@ -443,7 +485,7 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		return
 	}
 	ctx := r.Context()
-	var out db.MachineAccessRequest
+	var out pending.AccessRequest
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
 		req, m, err := s.loadRequestForDecision(q, r, id)
 		if err != nil {
@@ -489,15 +531,10 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		if _, err := s.acceptPolicy(ctx, q, p, m.ID, env, map[string]uuid.UUID{gid.String(): req.ID}); err != nil {
 			return err
 		}
-		decided, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
-			ID: req.ID, Status: "APPROVED", DecidedByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
-			GrantID: uuid.NullUUID{UUID: gid, Valid: true},
-		})
+		decided, err := decidedAccessRequest(pending.Decide(ctx, q, pending.KindAccessRequest, req.ID, pending.StatusApproved,
+			p.UserID, pending.AccessOutcome{GrantID: gid}, now))
 		if err != nil {
-			if noRows(err) {
-				return conflict("request_not_pending", "the request was already decided")
-			}
-			return internalErr(err)
+			return err
 		}
 		out = decided
 		if err := s.audit(ctx, q, p.UserID, &m.ID, "request.approved", req.ID.String(), map[string]any{"grantId": gid.String()}); err != nil {
@@ -519,7 +556,7 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 // matchRequestGrant finds the single new grant in doc that answers the request. It must name the
 // requester and the request's device key, carry exactly the requested permissions, use only
 // requested accounts, and expire no later than the requested duration allows.
-func matchRequestGrant(doc policy.MachinePolicy, req db.MachineAccessRequest, keyID string, before map[string]bool, now time.Time) (uuid.UUID, error) {
+func matchRequestGrant(doc policy.MachinePolicy, req pending.AccessRequest, keyID string, before map[string]bool, now time.Time) (uuid.UUID, error) {
 	otherDevice := false
 	for _, g := range doc.Grants {
 		if before[g.ID] {
@@ -538,7 +575,7 @@ func matchRequestGrant(doc policy.MachinePolicy, req db.MachineAccessRequest, ke
 			return uuid.Nil, unprocessable("grant_mismatch", "permissions differ from the request")
 		}
 		for _, acc := range g.SSHAccounts {
-			if !slices.Contains(req.SshAccounts, acc) {
+			if !slices.Contains(req.SSHAccounts, acc) {
 				return uuid.Nil, unprocessable("grant_mismatch", "sshAccounts exceed the request")
 			}
 		}
@@ -577,7 +614,7 @@ func sameSet(a, b []string) bool {
 
 // notifyDecided tells the requester how the request ended. decider is the approver or denier; until
 // is the end of an approved grant (both are optional members of access_decided).
-func (s *Server) notifyDecided(ctx context.Context, q *db.Queries, req db.MachineAccessRequest, status string, decider uuid.NullUUID, until pgtype.Timestamptz) error {
+func (s *Server) notifyDecided(ctx context.Context, q *db.Queries, req pending.AccessRequest, status string, decider uuid.NullUUID, until pgtype.Timestamptz) error {
 	data := map[string]any{"requestId": req.ID.String(), "machineId": req.MachineID.String(), "status": status, "until": nil}
 	if name := notifybridge.MachineName(ctx, q, req.MachineID); name != "" {
 		data["machineName"] = name
@@ -651,7 +688,7 @@ func (s *Server) denyRequest(w http.ResponseWriter, r *http.Request) {
 // decideDeny applies a deny. With an action token the token is consumed in the same transaction.
 func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID, p *principal, jti string, recipient uuid.UUID) {
 	ctx := r.Context()
-	var out db.MachineAccessRequest
+	var out pending.AccessRequest
 	err := s.st.InTx(ctx, func(q *db.Queries) error {
 		var actor uuid.UUID
 		// signerAdmin is the administrator flag of the deciding account, read now (not from the token).
@@ -695,24 +732,12 @@ func (s *Server) decideDeny(w http.ResponseWriter, r *http.Request, id uuid.UUID
 				return unauthorized("token_used", "action token was already used or expired")
 			}
 		}
-		denied, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
-			ID: id, Status: "DENIED", DecidedByID: uuid.NullUUID{UUID: actor, Valid: true},
-		})
+		// The denial opens its undo window; an undo makes the request PENDING again with its own expiresAt.
+		now := s.now()
+		undoUntil := now.Add(DenyUndoWindow)
+		windowed, err := decidedAccessRequest(pending.DenyWithUndo(ctx, q, pending.KindAccessRequest, id, actor, now, undoUntil))
 		if err != nil {
-			if noRows(err) {
-				return conflict("request_not_pending", "the request was already decided")
-			}
-			return internalErr(err)
-		}
-		// The undo window: the previous pending state (with its expiresAt) is recorded for the restore.
-		undoUntil := s.now().Add(DenyUndoWindow)
-		windowed, err := q.SetDenyUndoWindow(ctx, db.SetDenyUndoWindowParams{
-			ID:                denied.ID,
-			UndoUntil:         pgtype.Timestamptz{Time: undoUntil, Valid: true},
-			PreviousExpiresAt: req.ExpiresAt,
-		})
-		if err != nil {
-			return internalErr(err)
+			return err
 		}
 		out = windowed
 		if err := s.audit(ctx, q, actor, &m.ID, "request.denied", id.String(), map[string]any{"undoUntil": undoUntil.UTC().Format(time.RFC3339)}); err != nil {
@@ -735,9 +760,9 @@ func (s *Server) cancelRequest(w http.ResponseWriter, r *http.Request, p princip
 		return
 	}
 	ctx := r.Context()
-	var out db.MachineAccessRequest
+	var out pending.AccessRequest
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		req, err := q.GetAccessRequest(ctx, id)
+		req, err := getAccessRequest(ctx, q, id)
 		if err != nil {
 			if noRows(err) {
 				return notFound()
@@ -750,14 +775,9 @@ func (s *Server) cancelRequest(w http.ResponseWriter, r *http.Request, p princip
 		if req.Status != "PENDING" {
 			return conflict("request_not_pending", "the request was already decided")
 		}
-		c, err := q.DecideAccessRequest(ctx, db.DecideAccessRequestParams{
-			ID: id, Status: statusCancelled, DecidedByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
-		})
+		c, err := decidedAccessRequest(pending.Decide(ctx, q, pending.KindAccessRequest, id, pending.StatusCancelled, p.UserID, nil, s.now()))
 		if err != nil {
-			if noRows(err) {
-				return conflict("request_not_pending", "the request was already decided")
-			}
-			return internalErr(err)
+			return err
 		}
 		out = c
 		if err := s.audit(ctx, q, p.UserID, &req.MachineID, "request.cancelled", id.String(), nil); err != nil {
@@ -774,13 +794,13 @@ func (s *Server) cancelRequest(w http.ResponseWriter, r *http.Request, p princip
 
 // notifyDeniedAfterWindow queues the requester's denial notification for the end of the undo window. It is in the
 // outbox with next_attempt_at set, so it is not sent before then and an undo removes it (PROTOCOL.md 12.1a).
-func (s *Server) notifyDeniedAfterWindow(ctx context.Context, q *db.Queries, req db.MachineAccessRequest, decider uuid.UUID, undoUntil time.Time) error {
+func (s *Server) notifyDeniedAfterWindow(ctx context.Context, q *db.Queries, req pending.AccessRequest, decider uuid.UUID, undoUntil time.Time) error {
 	ev := deniedEvent(ctx, q, req, uuid.NullUUID{UUID: decider, Valid: true}, pgtype.Timestamptz{})
 	return notifybridge.EnqueueAt(ctx, q, ev, undoUntil)
 }
 
 // deniedEvent builds the access_decided notification of a denial. It shares its ID with the delayed send.
-func deniedEvent(ctx context.Context, q *db.Queries, req db.MachineAccessRequest, decider uuid.NullUUID, until pgtype.Timestamptz) notifybridge.Event {
+func deniedEvent(ctx context.Context, q *db.Queries, req pending.AccessRequest, decider uuid.NullUUID, until pgtype.Timestamptz) notifybridge.Event {
 	data := map[string]any{"requestId": req.ID.String(), "machineId": req.MachineID.String(), "status": "DENIED", "until": nil}
 	if name := notifybridge.MachineName(ctx, q, req.MachineID); name != "" {
 		data["machineName"] = name
@@ -809,9 +829,9 @@ func (s *Server) undoDeny(w http.ResponseWriter, r *http.Request, p principal) {
 		return
 	}
 	ctx := r.Context()
-	var out db.MachineAccessRequest
+	var out pending.AccessRequest
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		req, err := q.GetAccessRequest(ctx, id)
+		req, err := getAccessRequest(ctx, q, id)
 		if err != nil {
 			if noRows(err) {
 				return notFound()
@@ -833,20 +853,19 @@ func (s *Server) undoDeny(w http.ResponseWriter, r *http.Request, p principal) {
 			return forbidden("not_the_decider")
 		}
 		now := s.now()
-		if !req.UndoUntil.Valid || !req.UndoUntil.Time.After(now) || req.DecisionFinalAt.Valid {
+		if !req.UndoUntil.Valid || !req.UndoUntil.Time.After(now) || req.FinalAt.Valid {
 			return conflict("undo_expired", "the undo window has ended")
 		}
 		if !req.ExpiresAt.Time.After(now) {
 			return conflict("request_expired", "the request expired; it cannot be restored")
 		}
-		restored, err := q.RestoreDeniedAccessRequest(ctx, db.RestoreDeniedAccessRequestParams{
-			ID: id, UndoneByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
-		})
+		restoredRow, err := pending.UndoDenial(ctx, q, pending.KindAccessRequest, id, p.UserID, now)
+		if errors.Is(err, pending.ErrNotPending) {
+			return conflict("undo_expired", "the undo window has ended")
+		}
+		restored, err := decidedAccessRequest(restoredRow, err)
 		if err != nil {
-			if noRows(err) {
-				return conflict("undo_expired", "the undo window has ended")
-			}
-			return internalErr(err)
+			return err
 		}
 		if _, err := q.DeleteUnsentBridgeOutbox(ctx, deniedNotifyID(id)); err != nil {
 			return internalErr(err)
@@ -866,7 +885,7 @@ func (s *Server) undoDeny(w http.ResponseWriter, r *http.Request, p principal) {
 func (s *Server) FinalizeDenials(ctx context.Context) (int, error) {
 	n := 0
 	err := s.st.InTx(ctx, func(q *db.Queries) error {
-		rows, err := q.FinalizeDeniedRequests(ctx)
+		rows, err := pending.FinalizeDenials(ctx, q, s.now())
 		if err != nil {
 			return internalErr(err)
 		}
@@ -876,7 +895,7 @@ func (s *Server) FinalizeDenials(ctx context.Context) (int, error) {
 			if row.DecidedByID.Valid {
 				actor = row.DecidedByID.UUID
 			}
-			machine := row.MachineID
+			machine := row.MachineID.UUID
 			if err := s.audit(ctx, q, actor, &machine, "request.decision_final", row.ID.String(), map[string]any{"decision": "DENIED"}); err != nil {
 				return err
 			}

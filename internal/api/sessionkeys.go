@@ -12,6 +12,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -369,9 +370,7 @@ func (s *Server) checkSessionSignatures(ctx context.Context, q *db.Queries, p pr
 			return sessionSigners{}, unprocessable(policy.CodeSessionKeyExpired, "the browser key expired; sign in again")
 		}
 		if k.Sid != p.SID {
-			_, err := q.FindSignedRequestForPayload(ctx, db.FindSignedRequestForPayloadParams{
-				UserID: p.UserID, RequesterSid: p.SID, Payload: out.payload, KeyID: sig.KeyID, SignatureValue: sig.Signature,
-			})
+			_, err := pending.FindSigned(ctx, q, p.UserID, p.SID, out.payload, sig.KeyID, sig.Signature)
 			if err != nil {
 				if noRows(err) {
 					return sessionSigners{}, unprocessable("session_key_other_session", "the browser key belongs to another sign-in")

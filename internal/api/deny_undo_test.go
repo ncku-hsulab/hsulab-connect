@@ -125,7 +125,7 @@ func TestDenyUndoRefusedAfterWindow(t *testing.T) {
 	f.expect(f.call("POST", "/api/v1/requests/"+id+"/deny", "admin", nil), http.StatusOK, "deny")
 
 	// The window ends: move it into the past (the same state the clock would produce).
-	if _, err := f.st.Pool().Exec(context.Background(), "UPDATE machine_access_requests SET undo_until = now() - interval '1 second' WHERE id = $1", id); err != nil {
+	if _, err := f.st.Pool().Exec(context.Background(), "UPDATE pending_decisions SET undo_until = now() - interval '1 second' WHERE id = $1", id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.Pool().Exec(context.Background(), "UPDATE bridge_outbox SET next_attempt_at = now() - interval '1 second' WHERE id = $1", "connect.access_decided:"+id+":DENIED"); err != nil {

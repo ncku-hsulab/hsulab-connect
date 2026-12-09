@@ -2,14 +2,16 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -78,7 +80,8 @@ func (s *Server) postAccountConfirmation(w http.ResponseWriter, r *http.Request,
 	}
 	ctx := r.Context()
 	confirmID := uuid.New()
-	expires := s.now().Add(accountConfirmTTL)
+	now := s.now()
+	expires := now.Add(accountConfirmTTL)
 	status := "approved"
 	if body.Pending {
 		status = "pending"
@@ -88,13 +91,17 @@ func (s *Server) postAccountConfirmation(w http.ResponseWriter, r *http.Request,
 		if err != nil {
 			return err
 		}
-		if err := q.InsertAccountConfirmation(ctx, db.InsertAccountConfirmationParams{
-			ID: confirmID, MachineID: id, UserID: p.UserID, GrantID: grantID, Account: body.Account, Status: status,
-			ExpiresAt: pgtype.Timestamptz{Time: expires, Valid: true},
+		if _, err := pending.Create(ctx, q, pending.New{
+			ID: confirmID, Kind: pending.KindAccountConfirmation, UserID: p.UserID, MachineID: id, Now: now,
+			ExpiresAt: expires, Body: pending.AccountConfirmationBody{GrantID: grantID, Account: body.Account},
 		}); err != nil {
 			return internalErr(err)
 		}
 		if status == "approved" {
+			// Confirmed in the same step: the caller is the person the confirmation is for.
+			if _, err := pending.Decide(ctx, q, pending.KindAccountConfirmation, confirmID, pending.StatusApproved, p.UserID, nil, now); err != nil {
+				return internalErr(err)
+			}
 			return s.relayConfirmation(ctx, q, id, confirmID, p.UserID, grantID, body.Account, expires)
 		}
 		return s.audit(ctx, q, p.UserID, &id, "machine.account_confirmation", confirmID.String(), nil)
@@ -142,7 +149,7 @@ func (s *Server) approveAccountConfirmation(w http.ResponseWriter, r *http.Reque
 	ctx := r.Context()
 	var expires time.Time
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		row, err := q.GetAccountConfirmation(ctx, db.GetAccountConfirmationParams{MachineID: id, ID: cid})
+		row, err := getAccountConfirmation(ctx, q, id, cid)
 		if noRows(err) || (err == nil && row.UserID != p.UserID) {
 			return notFound()
 		}
@@ -153,12 +160,12 @@ func (s *Server) approveAccountConfirmation(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return err
 		}
-		n, err := q.ApproveAccountConfirmation(ctx, db.ApproveAccountConfirmationParams{MachineID: id, ID: cid, UserID: p.UserID})
-		if err != nil {
-			return internalErr(err)
-		}
-		if n == 0 {
-			if row.Status == "pending" {
+		// The person approves a pending confirmation within its two minutes.
+		if _, err := pending.Decide(ctx, q, pending.KindAccountConfirmation, cid, pending.StatusApproved, p.UserID, nil, s.now()); err != nil {
+			if !errors.Is(err, pending.ErrNotPending) {
+				return internalErr(err)
+			}
+			if row.Status == "pending" || row.Status == "expired" {
 				return conflict("confirmation_expired", "this confirmation has expired")
 			}
 			return conflict("confirmation_not_pending", "this confirmation is no longer waiting for approval")
@@ -195,7 +202,7 @@ func (s *Server) getAccountConfirmation(w http.ResponseWriter, r *http.Request, 
 		s.fail(w, err)
 		return
 	}
-	row, err := s.st.Queries().GetAccountConfirmation(r.Context(), db.GetAccountConfirmationParams{MachineID: id, ID: cid})
+	row, err := getAccountConfirmation(r.Context(), s.st.Queries(), id, cid)
 	if noRows(err) || (err == nil && row.UserID != p.UserID && !a.canManage()) {
 		s.fail(w, notFound())
 		return
@@ -212,4 +219,16 @@ func (s *Server) getAccountConfirmation(w http.ResponseWriter, r *http.Request, 
 		"id": cid.String(), "account": row.Account, "status": status, "code": textOrNil(row.ResultCode),
 		"expiresAt": row.ExpiresAt.Time.UTC().Format(time.RFC3339), "resultAt": timeOrNil(row.ResultAt),
 	})
+}
+
+// getAccountConfirmation reads the confirmation cid of a machine. One of another machine is not found.
+func getAccountConfirmation(ctx context.Context, q *db.Queries, machineID, cid uuid.UUID) (pending.AccountConfirmation, error) {
+	row, err := pending.Get(ctx, q, pending.KindAccountConfirmation, cid)
+	if err != nil {
+		return pending.AccountConfirmation{}, err
+	}
+	if row.MachineID.UUID != machineID {
+		return pending.AccountConfirmation{}, pgx.ErrNoRows
+	}
+	return pending.AccountConfirmationOf(row)
 }

@@ -152,7 +152,7 @@ func TestRequestLifecycle(t *testing.T) {
 	}
 	mustJSON(t, r.body, &fourth)
 	if _, err := f.st.Pool().Exec(context.Background(),
-		"UPDATE machine_access_requests SET expires_at = now() - interval '1 minute' WHERE id = $1", fourth.ID); err != nil {
+		"UPDATE pending_decisions SET expires_at = now() - interval '1 minute' WHERE id = $1", fourth.ID); err != nil {
 		t.Fatal(err)
 	}
 	r = f.call("POST", "/api/v1/requests/"+fourth.ID+"/approve", "admin", map[string]any{"policy": emptyEnv()})

@@ -12,18 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countPendingAccessRequestsForMachine = `-- name: CountPendingAccessRequestsForMachine :one
-SELECT count(*) FROM machine_access_requests
-WHERE machine_id = $1 AND status = 'PENDING' AND expires_at > now()
-`
-
-func (q *Queries) CountPendingAccessRequestsForMachine(ctx context.Context, machineID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countPendingAccessRequestsForMachine, machineID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const deleteSettledTombstones = `-- name: DeleteSettledTombstones :execrows
 DELETE FROM machine_tombstones t
 USING machine_account_removals r

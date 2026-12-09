@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -143,9 +145,17 @@ func (h *handler) applyReport(r *http.Request, q *db.Queries, it map[string]any)
 		if okBool(it, "ok") {
 			status = "created"
 		}
-		_, err = q.SetAccountConfirmationResult(ctx, db.SetAccountConfirmationResultParams{
-			MachineID: machineID, ID: confirmationID, Status: status, ResultCode: resultCode(str(it, "errorCode")),
+		// Only an approved confirmation of this machine takes a result, once.
+		row, err := pending.Get(ctx, q, pending.KindAccountConfirmation, confirmationID)
+		if err != nil || row.MachineID.UUID != machineID {
+			return nil //nolint:nilerr // an unknown or foreign confirmation is ignored, as before
+		}
+		_, err = pending.Settle(ctx, q, pending.KindAccountConfirmation, confirmationID, pending.AccountConfirmationOutcome{
+			Result: status, Code: str(it, "errorCode"), At: time.Now().UTC(),
 		})
+		if errors.Is(err, pending.ErrNotPending) {
+			return nil
+		}
 		return err
 	case "route_state":
 		return h.storeRouteState(ctx, q, machineID, it)

@@ -12,23 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countOpenSigningRequests = `-- name: CountOpenSigningRequests :one
-SELECT count(*)::integer FROM signing_requests
-WHERE user_id = $1 AND status = 'PENDING' AND expires_at > $2
-`
-
-type CountOpenSigningRequestsParams struct {
-	UserID uuid.UUID
-	Now    pgtype.Timestamptz
-}
-
-func (q *Queries) CountOpenSigningRequests(ctx context.Context, arg CountOpenSigningRequestsParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countOpenSigningRequests, arg.UserID, arg.Now)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const deleteSessionKeysExpiredBefore = `-- name: DeleteSessionKeysExpiredBefore :execrows
 DELETE FROM session_keys WHERE expires_at < $1
 `
@@ -39,94 +22,6 @@ func (q *Queries) DeleteSessionKeysExpiredBefore(ctx context.Context, cutoff pgt
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const deleteSigningRequestsCreatedBefore = `-- name: DeleteSigningRequestsCreatedBefore :execrows
-DELETE FROM signing_requests WHERE created_at < $1
-`
-
-func (q *Queries) DeleteSigningRequestsCreatedBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSigningRequestsCreatedBefore, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const denySigningRequest = `-- name: DenySigningRequest :one
-UPDATE signing_requests SET status = 'DENIED', decided_at = $1
-WHERE id = $2 AND status = 'PENDING' AND expires_at > $1
-RETURNING id, user_id, requester_sid, device_label, payload, document_kind, machine_id, status, signature, chains, created_at, expires_at, decided_at
-`
-
-type DenySigningRequestParams struct {
-	Now pgtype.Timestamptz
-	ID  uuid.UUID
-}
-
-func (q *Queries) DenySigningRequest(ctx context.Context, arg DenySigningRequestParams) (SigningRequest, error) {
-	row := q.db.QueryRow(ctx, denySigningRequest, arg.Now, arg.ID)
-	var i SigningRequest
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.RequesterSid,
-		&i.DeviceLabel,
-		&i.Payload,
-		&i.DocumentKind,
-		&i.MachineID,
-		&i.Status,
-		&i.Signature,
-		&i.Chains,
-		&i.CreatedAt,
-		&i.ExpiresAt,
-		&i.DecidedAt,
-	)
-	return i, err
-}
-
-const findSignedRequestForPayload = `-- name: FindSignedRequestForPayload :one
-SELECT id, user_id, requester_sid, device_label, payload, document_kind, machine_id, status, signature, chains, created_at, expires_at, decided_at FROM signing_requests
-WHERE user_id = $1 AND requester_sid = $2 AND status = 'SIGNED' AND payload = $3
-  AND signature->>'keyId' = $4::text AND signature->>'signature' = $5::text
-ORDER BY decided_at DESC
-LIMIT 1
-`
-
-type FindSignedRequestForPayloadParams struct {
-	UserID         uuid.UUID
-	RequesterSid   string
-	Payload        []byte
-	KeyID          string
-	SignatureValue string
-}
-
-// An approval on another device: the requesting session uploads a signature another session of the same person made.
-func (q *Queries) FindSignedRequestForPayload(ctx context.Context, arg FindSignedRequestForPayloadParams) (SigningRequest, error) {
-	row := q.db.QueryRow(ctx, findSignedRequestForPayload,
-		arg.UserID,
-		arg.RequesterSid,
-		arg.Payload,
-		arg.KeyID,
-		arg.SignatureValue,
-	)
-	var i SigningRequest
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.RequesterSid,
-		&i.DeviceLabel,
-		&i.Payload,
-		&i.DocumentKind,
-		&i.MachineID,
-		&i.Status,
-		&i.Signature,
-		&i.Chains,
-		&i.CreatedAt,
-		&i.ExpiresAt,
-		&i.DecidedAt,
-	)
-	return i, err
 }
 
 const getLiveSessionKeyByKeyID = `-- name: GetLiveSessionKeyByKeyID :one
@@ -223,31 +118,6 @@ func (q *Queries) GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, 
 	return i, err
 }
 
-const getSigningRequest = `-- name: GetSigningRequest :one
-SELECT id, user_id, requester_sid, device_label, payload, document_kind, machine_id, status, signature, chains, created_at, expires_at, decided_at FROM signing_requests WHERE id = $1
-`
-
-func (q *Queries) GetSigningRequest(ctx context.Context, id uuid.UUID) (SigningRequest, error) {
-	row := q.db.QueryRow(ctx, getSigningRequest, id)
-	var i SigningRequest
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.RequesterSid,
-		&i.DeviceLabel,
-		&i.Payload,
-		&i.DocumentKind,
-		&i.MachineID,
-		&i.Status,
-		&i.Signature,
-		&i.Chains,
-		&i.CreatedAt,
-		&i.ExpiresAt,
-		&i.DecidedAt,
-	)
-	return i, err
-}
-
 const insertSessionKey = `-- name: InsertSessionKey :one
 INSERT INTO session_keys (user_id, key_id, public_key, label, sid, passkey_key_id, delegation, issued_at, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -296,97 +166,6 @@ func (q *Queries) InsertSessionKey(ctx context.Context, arg InsertSessionKeyPara
 		&i.RevokeReason,
 	)
 	return i, err
-}
-
-const insertSigningRequest = `-- name: InsertSigningRequest :one
-INSERT INTO signing_requests (user_id, requester_sid, device_label, payload, document_kind, machine_id, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, requester_sid, device_label, payload, document_kind, machine_id, status, signature, chains, created_at, expires_at, decided_at
-`
-
-type InsertSigningRequestParams struct {
-	UserID       uuid.UUID
-	RequesterSid string
-	DeviceLabel  string
-	Payload      []byte
-	DocumentKind string
-	MachineID    uuid.NullUUID
-	ExpiresAt    pgtype.Timestamptz
-}
-
-func (q *Queries) InsertSigningRequest(ctx context.Context, arg InsertSigningRequestParams) (SigningRequest, error) {
-	row := q.db.QueryRow(ctx, insertSigningRequest,
-		arg.UserID,
-		arg.RequesterSid,
-		arg.DeviceLabel,
-		arg.Payload,
-		arg.DocumentKind,
-		arg.MachineID,
-		arg.ExpiresAt,
-	)
-	var i SigningRequest
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.RequesterSid,
-		&i.DeviceLabel,
-		&i.Payload,
-		&i.DocumentKind,
-		&i.MachineID,
-		&i.Status,
-		&i.Signature,
-		&i.Chains,
-		&i.CreatedAt,
-		&i.ExpiresAt,
-		&i.DecidedAt,
-	)
-	return i, err
-}
-
-const listOpenSigningRequests = `-- name: ListOpenSigningRequests :many
-SELECT id, user_id, requester_sid, device_label, payload, document_kind, machine_id, status, signature, chains, created_at, expires_at, decided_at FROM signing_requests
-WHERE user_id = $1 AND status = 'PENDING' AND expires_at > $2
-ORDER BY created_at DESC
-LIMIT 20
-`
-
-type ListOpenSigningRequestsParams struct {
-	UserID uuid.UUID
-	Now    pgtype.Timestamptz
-}
-
-func (q *Queries) ListOpenSigningRequests(ctx context.Context, arg ListOpenSigningRequestsParams) ([]SigningRequest, error) {
-	rows, err := q.db.Query(ctx, listOpenSigningRequests, arg.UserID, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SigningRequest{}
-	for rows.Next() {
-		var i SigningRequest
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.RequesterSid,
-			&i.DeviceLabel,
-			&i.Payload,
-			&i.DocumentKind,
-			&i.MachineID,
-			&i.Status,
-			&i.Signature,
-			&i.Chains,
-			&i.CreatedAt,
-			&i.ExpiresAt,
-			&i.DecidedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listRevokedSessionKeysForUser = `-- name: ListRevokedSessionKeysForUser :many
@@ -473,16 +252,6 @@ func (q *Queries) ListSessionKeysForUser(ctx context.Context, arg ListSessionKey
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockSigningRequests = `-- name: LockSigningRequests :exec
-SELECT pg_advisory_xact_lock(hashtextextended('signing-requests:' || $1::text, 0))
-`
-
-// Serializes the open-request count of one person.
-func (q *Queries) LockSigningRequests(ctx context.Context, userID string) error {
-	_, err := q.db.Exec(ctx, lockSigningRequests, userID)
-	return err
 }
 
 const rebindSessionKey = `-- name: RebindSessionKey :one
@@ -672,45 +441,6 @@ func (q *Queries) SessionKeyWasRevoked(ctx context.Context, arg SessionKeyWasRev
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const signSigningRequest = `-- name: SignSigningRequest :one
-UPDATE signing_requests SET status = 'SIGNED', signature = $1, chains = $2, decided_at = $3
-WHERE id = $4 AND status = 'PENDING' AND expires_at > $3
-RETURNING id, user_id, requester_sid, device_label, payload, document_kind, machine_id, status, signature, chains, created_at, expires_at, decided_at
-`
-
-type SignSigningRequestParams struct {
-	Signature []byte
-	Chains    []byte
-	Now       pgtype.Timestamptz
-	ID        uuid.UUID
-}
-
-func (q *Queries) SignSigningRequest(ctx context.Context, arg SignSigningRequestParams) (SigningRequest, error) {
-	row := q.db.QueryRow(ctx, signSigningRequest,
-		arg.Signature,
-		arg.Chains,
-		arg.Now,
-		arg.ID,
-	)
-	var i SigningRequest
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.RequesterSid,
-		&i.DeviceLabel,
-		&i.Payload,
-		&i.DocumentKind,
-		&i.MachineID,
-		&i.Status,
-		&i.Signature,
-		&i.Chains,
-		&i.CreatedAt,
-		&i.ExpiresAt,
-		&i.DecidedAt,
-	)
-	return i, err
 }
 
 const touchSessionKey = `-- name: TouchSessionKey :exec

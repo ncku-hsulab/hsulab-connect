@@ -117,8 +117,9 @@ func TestTriggersNoteChanges(t *testing.T) {
 
 	key := uuid.New()
 	exec(t, st, "INSERT INTO user_device_keys (id, user_id, kind, public_key, label, chain_seq) VALUES ($1, $2, 'CLI', '\\x01', 'laptop', 0)", key, asker)
-	exec(t, st, `INSERT INTO machine_access_requests (machine_id, requester_user_id, device_key_id, permissions, reason, expires_at)
-		VALUES ($1, $2, $3, '{VIEW}', 'please', now() + interval '1 hour')`, m, asker, key)
+	exec(t, st, `INSERT INTO pending_decisions (kind, machine_id, user_id, body, expires_at)
+		VALUES ('access_request', $1, $2, jsonb_build_object('deviceKeyId', $3::uuid, 'permissions', '["VIEW"]'::jsonb, 'reason', 'please'),
+		        now() + interval '1 hour')`, m, asker, key)
 	if got := pending(t, st)[m]; !slices.Contains(got.UserIds, asker) || !slices.Equal(got.Kinds, []string{"requests"}) {
 		t.Fatalf("request names the requester: %+v", got)
 	}

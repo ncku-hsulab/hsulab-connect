@@ -64,8 +64,9 @@ func TestExpireRequestsNotifiesRequester(t *testing.T) {
 	}
 	var reqID uuid.UUID
 	if err := st.Pool().QueryRow(ctx,
-		`INSERT INTO machine_access_requests (machine_id, requester_user_id, device_key_id, permissions, reason, expires_at)
-		 VALUES ($1, $2, $3, '{VIEW}', 'why', now() - interval '1 minute') RETURNING id`,
+		`INSERT INTO pending_decisions (kind, machine_id, user_id, body, created_at, expires_at)
+		 VALUES ('access_request', $1, $2, jsonb_build_object('deviceKeyId', $3::uuid, 'permissions', '["VIEW"]'::jsonb, 'reason', 'why'),
+		         now() - interval '1 hour', now() - interval '1 minute') RETURNING id`,
 		machine, requester, keyID).Scan(&reqID); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestExpireRequestsNotifiesRequester(t *testing.T) {
 	if err := job.ExpireRequests(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, st, "SELECT count(*) FROM machine_access_requests WHERE id = $1 AND status = 'EXPIRED'", reqID); n != 1 {
+	if n := count(t, st, "SELECT count(*) FROM pending_decisions WHERE id = $1 AND status = 'EXPIRED'", reqID); n != 1 {
 		t.Fatalf("request not expired")
 	}
 	if n := count(t, st, "SELECT count(*) FROM bridge_outbox WHERE id = $1", "connect.access_decided:"+reqID.String()+":EXPIRED"); n != 1 {

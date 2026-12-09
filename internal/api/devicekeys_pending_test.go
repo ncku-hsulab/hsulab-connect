@@ -169,7 +169,7 @@ func TestPendingLinkRefusals(t *testing.T) {
 	f.expectCode(status, body, http.StatusNotFound, "not_found")
 
 	// An expired code is gone.
-	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE device_link_requests SET expires_at = now() - interval '1 minute' WHERE code = replace($1, '-', '')", code); err != nil {
+	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE pending_decisions SET expires_at = now() - interval '1 minute' WHERE code = replace($1, '-', '')", code); err != nil {
 		t.Fatal(err)
 	}
 	if st, d := f.pendingDraft(u, code); st != "EXPIRED" || d != nil {

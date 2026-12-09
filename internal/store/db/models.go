@@ -68,20 +68,6 @@ type BridgeOutbox struct {
 	Seq           pgtype.Int8
 }
 
-type DeviceLinkRequest struct {
-	Code         string
-	UserID       uuid.UUID
-	PublicKey    []byte
-	NoiseKey     []byte
-	Label        string
-	CreatedAt    pgtype.Timestamptz
-	ExpiresAt    pgtype.Timestamptz
-	LinkedAt     pgtype.Timestamptz
-	LinkedKeyID  uuid.NullUUID
-	Kind         string
-	CredentialID []byte
-}
-
 type DirectoryMachineRoute struct {
 	RouteID   uuid.UUID
 	MachineID uuid.UUID
@@ -190,42 +176,6 @@ type Machine struct {
 	DirectoryKid         pgtype.Text
 	SshdStatus           []byte
 	SshdStatusAt         pgtype.Timestamptz
-}
-
-type MachineAccessRequest struct {
-	ID                    uuid.UUID
-	MachineID             uuid.UUID
-	RequesterUserID       uuid.UUID
-	DeviceKeyID           uuid.UUID
-	Permissions           []string
-	SshAccounts           []string
-	DurationSec           pgtype.Int4
-	Reason                string
-	Status                string
-	ExpiresAt             pgtype.Timestamptz
-	DecidedByID           uuid.NullUUID
-	DecidedAt             pgtype.Timestamptz
-	GrantID               uuid.NullUUID
-	CreatedAt             pgtype.Timestamptz
-	UndoUntil             pgtype.Timestamptz
-	UndoPreviousStatus    pgtype.Text
-	UndoPreviousExpiresAt pgtype.Timestamptz
-	UndoneAt              pgtype.Timestamptz
-	UndoneByID            uuid.NullUUID
-	DecisionFinalAt       pgtype.Timestamptz
-}
-
-type MachineAccountConfirmation struct {
-	ID         uuid.UUID
-	MachineID  uuid.UUID
-	UserID     uuid.UUID
-	GrantID    string
-	Account    string
-	Status     string
-	ResultCode pgtype.Text
-	ExpiresAt  pgtype.Timestamptz
-	CreatedAt  pgtype.Timestamptz
-	ResultAt   pgtype.Timestamptz
 }
 
 type MachineAccountRemoval struct {
@@ -388,6 +338,25 @@ type MachineTombstone struct {
 	CreatedAt   pgtype.Timestamptz
 }
 
+type PendingDecision struct {
+	ID          uuid.UUID
+	Kind        string
+	UserID      uuid.UUID
+	MachineID   uuid.NullUUID
+	Code        pgtype.Text
+	Status      string
+	Body        []byte
+	Outcome     []byte
+	DecidedByID uuid.NullUUID
+	CreatedAt   pgtype.Timestamptz
+	ExpiresAt   pgtype.Timestamptz
+	DecidedAt   pgtype.Timestamptz
+	UndoUntil   pgtype.Timestamptz
+	UndoneAt    pgtype.Timestamptz
+	UndoneByID  uuid.NullUUID
+	FinalAt     pgtype.Timestamptz
+}
+
 type RelayHeartbeat struct {
 	ID     int16
 	SeenAt pgtype.Timestamptz
@@ -408,22 +377,6 @@ type SessionKey struct {
 	LastUsedAt   pgtype.Timestamptz
 	RevokedAt    pgtype.Timestamptz
 	RevokeReason pgtype.Text
-}
-
-type SigningRequest struct {
-	ID           uuid.UUID
-	UserID       uuid.UUID
-	RequesterSid string
-	DeviceLabel  string
-	Payload      []byte
-	DocumentKind string
-	MachineID    uuid.NullUUID
-	Status       string
-	Signature    []byte
-	Chains       []byte
-	CreatedAt    pgtype.Timestamptz
-	ExpiresAt    pgtype.Timestamptz
-	DecidedAt    pgtype.Timestamptz
 }
 
 type SshCaKey struct {

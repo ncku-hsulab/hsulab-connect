@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
+	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -69,11 +71,11 @@ func normalizePendingCode(raw string) (string, bool) {
 	return code, true
 }
 
-func pendingStatus(req db.DeviceLinkRequest, now time.Time) string {
+func pendingStatus(req pending.DeviceLink, now time.Time) string {
 	switch {
 	case req.LinkedAt.Valid:
 		return pendingStatusLinked
-	case !req.ExpiresAt.Time.After(now):
+	case req.Status != pending.StatusPending || !req.ExpiresAt.Time.After(now):
 		return pendingStatusExpired
 	}
 	return pendingStatusPending
@@ -82,7 +84,7 @@ func pendingStatus(req db.DeviceLinkRequest, now time.Time) string {
 // expectedLinkPayload is the canonical device link that the signer must sign for req under the current chain: the
 // chain head and chainSeq come from rows, and the new key, label and Noise key come from the request. An empty
 // chain is linked at chainSeq 1 with an empty prevHash, after the passkey root.
-func expectedLinkPayload(userID string, rows []db.UserDeviceKey, req db.DeviceLinkRequest) ([]byte, error) {
+func expectedLinkPayload(userID string, rows []db.UserDeviceKey, req pending.DeviceLink) ([]byte, error) {
 	seq := uint64(len(rows))
 	prev := ""
 	if len(rows) == 0 {
@@ -176,9 +178,7 @@ func (s *Server) createPendingLink(w http.ResponseWriter, r *http.Request, p pri
 		s.fail(w, conflict("first_use_root", "this account has no passkey: run `hsulab auth login` to start the chain with this computer"))
 		return
 	}
-	s.insertPendingLink(w, r, db.InsertDeviceLinkRequestParams{
-		UserID: p.UserID, PublicKey: pub, NoiseKey: noise, Label: body.Label, Kind: pendingKindCLI,
-	})
+	s.insertPendingLink(w, r, p, pending.DeviceLinkBody{LinkKind: pendingKindCLI, PublicKey: pub, NoiseKey: noise, Label: body.Label})
 }
 
 // createPendingPasskeyLink creates a pending link that adds one of the caller's registered passkeys to a chain that
@@ -221,24 +221,24 @@ func (s *Server) createPendingPasskeyLink(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	s.insertPendingLink(w, r, db.InsertDeviceLinkRequestParams{
-		UserID: p.UserID, PublicKey: cose, Label: label, Kind: pendingKindPasskey, CredentialID: cid,
-	})
+	s.insertPendingLink(w, r, p, pending.DeviceLinkBody{LinkKind: pendingKindPasskey, PublicKey: cose, Label: label, CredentialID: cid})
 }
 
-// insertPendingLink stores a new request under a fresh code (arg.Code and arg.ExpiresAt are set here) and answers 201.
-func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, arg db.InsertDeviceLinkRequestParams) {
-	expires := s.now().Add(pendingLinkTTL)
-	arg.ExpiresAt = pgTimestamp(expires)
-	var created db.DeviceLinkRequest
+// insertPendingLink stores a new device link under a fresh code and answers 201.
+func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, p principal, body pending.DeviceLinkBody) {
+	now := s.now()
+	expires := now.Add(pendingLinkTTL)
+	var code string
 	for attempt := 0; ; attempt++ {
-		code, err := newPendingCode()
+		var err error
+		code, err = newPendingCode()
 		if err != nil {
 			s.fail(w, internalErr(err))
 			return
 		}
-		arg.Code = code
-		created, err = s.st.Queries().InsertDeviceLinkRequest(r.Context(), arg)
+		_, err = pending.Create(r.Context(), s.st.Queries(), pending.New{
+			Kind: pending.KindDeviceLink, UserID: p.UserID, Code: code, Body: body, Now: now, ExpiresAt: expires,
+		})
 		if err == nil {
 			break
 		}
@@ -248,8 +248,8 @@ func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, arg d
 		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"code":      displayPendingCode(created.Code),
-		"words":     wordlist.Fingerprint(arg.PublicKey),
+		"code":      displayPendingCode(code),
+		"words":     wordlist.Fingerprint(body.PublicKey),
 		"expiresAt": expires,
 	})
 }
@@ -258,13 +258,20 @@ func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, arg d
 // continue a CLI sign-in on the same page: the CLI asks for a code right after its tokens arrive, and the page that
 // approved the sign-in picks up the request for the key the CLI sent (signing UX, 2026-12-03).
 func (s *Server) listPendingLinks(w http.ResponseWriter, r *http.Request, p principal) {
-	rows, err := s.st.Queries().ListPendingDeviceLinkRequests(r.Context(), p.UserID)
+	rows, err := s.st.Queries().ListOpenPendingDecisions(r.Context(), db.ListOpenPendingDecisionsParams{
+		Kind: pending.KindDeviceLink, UserID: p.UserID, Now: pgTimestamp(s.now()), MaxRows: 20,
+	})
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
 	}
 	items := make([]map[string]any, 0, len(rows))
-	for _, req := range rows {
+	for _, row := range rows {
+		req, err := pending.DeviceLinkOf(row)
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
 		items = append(items, map[string]any{
 			"code":      displayPendingCode(req.Code),
 			"kind":      req.Kind,
@@ -278,20 +285,20 @@ func (s *Server) listPendingLinks(w http.ResponseWriter, r *http.Request, p prin
 }
 
 // loadPendingLink returns the request for code when the caller owns it. Other people's codes look absent.
-func (s *Server) loadPendingLink(ctx context.Context, p principal, rawCode string) (db.DeviceLinkRequest, error) {
+func (s *Server) loadPendingLink(ctx context.Context, p principal, rawCode string) (pending.DeviceLink, error) {
 	code, ok := normalizePendingCode(rawCode)
 	if !ok {
-		return db.DeviceLinkRequest{}, notFound()
+		return pending.DeviceLink{}, notFound()
 	}
-	req, err := s.st.Queries().GetDeviceLinkRequest(ctx, code)
+	req, err := pending.GetDeviceLink(ctx, s.st.Queries(), code)
 	if err != nil {
 		if noRows(err) {
-			return db.DeviceLinkRequest{}, notFound()
+			return pending.DeviceLink{}, notFound()
 		}
-		return db.DeviceLinkRequest{}, internalErr(err)
+		return pending.DeviceLink{}, internalErr(err)
 	}
 	if req.UserID != p.UserID {
-		return db.DeviceLinkRequest{}, notFound()
+		return pending.DeviceLink{}, notFound()
 	}
 	return req, nil
 }
@@ -389,7 +396,7 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 		if !ok {
 			return notFound()
 		}
-		req, err := q.GetDeviceLinkRequest(ctx, code)
+		req, err := pending.GetDeviceLink(ctx, q, code)
 		if err != nil {
 			if noRows(err) {
 				return notFound()
@@ -448,14 +455,13 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 				return err
 			}
 		}
-		n, err := q.MarkDeviceLinkRequestLinked(ctx, db.MarkDeviceLinkRequestLinkedParams{
-			Code: code, LinkedKeyID: uuid.NullUUID{UUID: key.ID, Valid: true},
-		})
-		if err != nil {
+		// Single use: only a pending, unexpired request is linked, and only once.
+		if _, err := pending.Decide(ctx, q, pending.KindDeviceLink, req.ID, pending.StatusApproved, p.UserID,
+			pending.DeviceLinkOutcome{LinkedKeyID: key.ID}, s.now()); err != nil {
+			if errors.Is(err, pending.ErrNotPending) {
+				return conflict("request_used", "this code was already used")
+			}
 			return internalErr(err)
-		}
-		if n != 1 {
-			return conflict("request_used", "this code was already used")
 		}
 		out = deviceKeyJSON(key)
 		return nil
@@ -491,7 +497,7 @@ func decodePasskeyRoot(root passkeyRootBody) (cid, pub []byte, err error) {
 
 // storeChainLink verifies env as the next link of a chain that exists and stores its CLI key. It runs inside
 // the caller's transaction, with the chain locked.
-func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope, req db.DeviceLinkRequest) (db.UserDeviceKey, error) {
+func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope, req pending.DeviceLink) (db.UserDeviceKey, error) {
 	chain, err := s.chainOf(ctx, rows, p.UserID.String())
 	if err != nil {
 		return db.UserDeviceKey{}, err

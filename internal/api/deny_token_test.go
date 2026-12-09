@@ -40,7 +40,7 @@ func TestDenyTokenRefusedAfterSignerRemoved(t *testing.T) {
 	r = f.callWith("POST", "/api/v1/requests/"+req.ID+"/deny", "", map[string]any{"actionToken": token}, nil)
 	expectProblem(t, r, http.StatusForbidden, "not_a_signer")
 	var status string
-	if err := f.st.Pool().QueryRow(t.Context(), "SELECT status FROM machine_access_requests WHERE id = $1", req.ID).Scan(&status); err != nil {
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT status FROM pending_decisions WHERE id = $1", req.ID).Scan(&status); err != nil {
 		t.Fatal(err)
 	}
 	if status != "PENDING" {
