@@ -29,6 +29,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/machinereport"
+
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
 
@@ -649,4 +654,82 @@ func waitDeviceKnown(t *testing.T, r *testRelay, keyID string) {
 		_, _, ok := r.dir.identifyDevice(keyID)
 		return ok
 	})
+}
+
+// reportSeq spreads the sequences of one millisecond (JCS keeps numbers below 2^53).
+var reportSeq atomic.Uint64
+
+// signReport is a daemon's signed hsulab.machine-report/1 frame of kind (protocol v0.11.3): the body is
+// {"protobuf": base64 of the legacy control message}, signed with the machine key.
+func signReport(key ed25519.PrivateKey, machineID, kind string, msg proto.Message) (*controlv1.Envelope, error) {
+	raw, err := proto.Marshal(msg)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(map[string]string{"protobuf": base64.StdEncoding.EncodeToString(raw)})
+	if err != nil {
+		return nil, err
+	}
+	pub := key.Public().(ed25519.PublicKey)
+	seq := uint64(time.Now().UnixMilli())*1000 + reportSeq.Add(1)%1000
+	env, err := policy.SignMachineReport(policy.MachineReport{
+		MachineID: machineID, Kind: kind, Seq: seq, IssuedAt: policy.NewTimestamp(time.Now()), Body: body,
+	}, policy.PinnedKey{ID: policy.KeyIDFor(pub), Type: policy.KeyTypeEd25519, Public: pub}, key)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := env.Canonical()
+	if err != nil {
+		return nil, err
+	}
+	return &controlv1.Envelope{Body: &controlv1.Envelope_MachineReport{MachineReport: canonical}}, nil
+}
+
+// mustSignReport is signReport for a test: it fails the test on an error.
+func mustSignReport(t *testing.T, key ed25519.PrivateKey, machineID, kind string, msg proto.Message) *controlv1.Envelope {
+	t.Helper()
+	env, err := signReport(key, machineID, kind, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+// reportItem reads a relay upload: a machine_report item is decoded back to the item of its kind, as Connect stores it.
+// Other items are returned as they are.
+func reportItem(it map[string]any) (map[string]any, bool) {
+	if it["type"] != "machine_report" {
+		return it, true
+	}
+	s, _ := it["reportBase64"].(string)
+	raw, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, false
+	}
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return nil, false
+	}
+	payload, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return nil, false
+	}
+	var rep policy.MachineReport
+	if err := json.Unmarshal(payload, &rep); err != nil {
+		return nil, false
+	}
+	item, err := machinereport.Item(rep.Kind, rep.MachineID, machinereport.ReportTime(rep.IssuedAt.Time), rep.Body)
+	if err != nil || item == nil {
+		return nil, false
+	}
+	// As the fake feed received it: a JSON round trip, so the nested values have the generic JSON types.
+	wire, err := json.Marshal(item)
+	if err != nil {
+		return nil, false
+	}
+	var out map[string]any
+	if err := json.Unmarshal(wire, &out); err != nil {
+		return nil, false
+	}
+	return out, true
 }

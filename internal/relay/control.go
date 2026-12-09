@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"math"
 	"time"
@@ -278,56 +277,19 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 	switch body := env.GetBody().(type) {
 	case *controlv1.Envelope_Ack:
 		r.hub.setAckedRevision(c.machineID, body.Ack.GetSeq())
-	case *controlv1.Envelope_Inventory:
-		r.handleInventory(c, body.Inventory)
-	case *controlv1.Envelope_Metrics:
-		r.metrics.samples.Inc()
-		r.meta.ingest(c.machineID, sampleFromProto(body.Metrics), time.Now())
-	case *controlv1.Envelope_LocalAccounts:
-		r.reportLocalAccounts(c.machineID, body.LocalAccounts)
-	case *controlv1.Envelope_RouteState:
-		r.reportRouteState(c.machineID, body.RouteState)
-	case *controlv1.Envelope_DirectoryStatus:
-		r.reportDirectoryStatus(c.machineID, body.DirectoryStatus)
 	case *controlv1.Envelope_HostKeys:
 		r.handleHostKeys(c, body.HostKeys)
-	case *controlv1.Envelope_SshdStatus:
-		r.reportSshdStatus(c.machineID, body.SshdStatus)
-	case *controlv1.Envelope_CommandResult:
-		r.hub.finishCommand(c.machineID, body.CommandResult.GetId())
-		r.uplink.report(map[string]any{
-			"type": "command_result", "machineId": c.machineID, "commandId": body.CommandResult.GetId(),
-			"ok": body.CommandResult.GetOk(), "errorCode": body.CommandResult.GetErrorCode(), "at": nowString(),
-		})
-	case *controlv1.Envelope_PolicyResult:
-		r.metrics.policyResults.Inc(boolLabel(body.PolicyResult.GetOk()))
-		r.uplink.report(map[string]any{
-			"type": "policy_result", "machineId": c.machineID, "version": body.PolicyResult.GetVersion(),
-			"ok": body.PolicyResult.GetOk(), "errorCode": body.PolicyResult.GetErrorCode(), "at": nowString(),
-		})
 	case *controlv1.Envelope_MachineReport:
-		// A signed report: the bytes are forwarded verbatim (base64, so no JSON re-encoding changes them). Connect verifies
-		// the signature against the pinned machine key.
-		r.uplink.report(map[string]any{
-			"type": "machine_report", "machineId": c.machineID,
-			"reportBase64": base64.StdEncoding.EncodeToString(body.MachineReport),
-		})
+		r.handleMachineReport(c, body.MachineReport)
+	case *controlv1.Envelope_Inventory, *controlv1.Envelope_Metrics, *controlv1.Envelope_LocalAccounts,
+		*controlv1.Envelope_RouteState, *controlv1.Envelope_DirectoryStatus, *controlv1.Envelope_SshdStatus,
+		*controlv1.Envelope_CommandResult, *controlv1.Envelope_PolicyResult, *controlv1.Envelope_AccountRemovalResult,
+		*controlv1.Envelope_AccountCreateResult:
+		// A report is only accepted as a signed machine_report (M-5); the unsigned frame is refused.
+		r.metrics.refused.Inc("unsigned_report")
+		r.log.Warn("unsigned report frame refused", "machine", c.machineID)
 	case *controlv1.Envelope_GrantNoticeOut:
 		r.handleGrantNotice(c, body.GrantNoticeOut)
-	case *controlv1.Envelope_AccountRemovalResult:
-		// Any result is terminal: the daemon has either removed the accounts or refused the document.
-		res := body.AccountRemovalResult
-		r.dir.dropPendingRemoval(c.machineID, res.GetRemovalId())
-		r.uplink.report(map[string]any{
-			"type": "account_removal_result", "machineId": c.machineID, "removalId": res.GetRemovalId(),
-			"ok": res.GetOk(), "errorCode": res.GetCode(), "at": nowString(),
-		})
-	case *controlv1.Envelope_AccountCreateResult:
-		res := body.AccountCreateResult
-		r.uplink.report(map[string]any{
-			"type": "account_create_result", "machineId": c.machineID, "confirmationId": res.GetConfirmationId(),
-			"ok": res.GetOk(), "errorCode": res.GetCode(), "at": nowString(),
-		})
 	case *controlv1.Envelope_AccessViewRequest:
 		if view := r.dir.accessViewOf(c.userID); view != nil {
 			return c.send(&controlv1.Envelope{Body: &controlv1.Envelope_AccessView{AccessView: view}})

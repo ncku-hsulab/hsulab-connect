@@ -34,8 +34,9 @@ func waitReport(t *testing.T, r *testRelay, typ string, match func(map[string]an
 			if json.Unmarshal(body, &items) != nil {
 				continue
 			}
-			for _, it := range items {
-				if it["type"] == typ && match(it) {
+			for _, raw := range items {
+				it, ok := reportItem(raw)
+				if ok && it["type"] == typ && match(it) {
 					found = it
 					return true
 				}
@@ -55,12 +56,12 @@ func TestLocalAccountsReportedAsFullList(t *testing.T) {
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-acct-000000"))
 
 	home := uint64(4096)
-	dm.send(t, &controlv1.Envelope{Body: &controlv1.Envelope_LocalAccounts{LocalAccounts: &controlv1.LocalAccounts{
+	dm.send(t, mustSignReport(t, mach.key, mid, "local_accounts", &controlv1.LocalAccounts{
 		Accounts: []*controlv1.LocalAccount{
 			{Username: "alice", ForUserId: ownerA, CreatedAt: timestamppb.New(time.Unix(1700000000, 0)), HomeBytes: &home, Groups: []string{"hsulab"}},
 			{Username: "bob", ForUserId: ownerB, CreatedAt: timestamppb.New(time.Unix(1700000060, 0))},
 		},
-	}}})
+	}))
 	item := waitReport(t, r, "local_accounts", func(it map[string]any) bool {
 		accs, ok := it["accounts"].([]any)
 		return it["machineId"] == mid && ok && len(accs) == 2
@@ -82,7 +83,7 @@ func TestLocalAccountsReportedAsFullList(t *testing.T) {
 		t.Fatalf("bob groups = %v, want an empty array", bob["groups"])
 	}
 
-	dm.send(t, &controlv1.Envelope{Body: &controlv1.Envelope_LocalAccounts{LocalAccounts: &controlv1.LocalAccounts{}}})
+	dm.send(t, mustSignReport(t, mach.key, mid, "local_accounts", &controlv1.LocalAccounts{}))
 	waitReport(t, r, "local_accounts", func(it map[string]any) bool {
 		accs, ok := it["accounts"].([]any)
 		return it["machineId"] == mid && ok && len(accs) == 0
@@ -96,10 +97,10 @@ func TestSshdStatusForwarded(t *testing.T) {
 	mid := uuidOf(42)
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-sshd-000000"))
 
-	dm.send(t, &controlv1.Envelope{Body: &controlv1.Envelope_SshdStatus{SshdStatus: &controlv1.SshdStatus{
+	dm.send(t, mustSignReport(t, mach.key, mid, "sshd_status", &controlv1.SshdStatus{
 		Listening: false, HostKeys: true,
 		Accounts: []*controlv1.SshAccountPresence{{Username: "alice", Exists: true}, {Username: "bob"}, {Username: "daemon", Exists: true, System: true}},
-	}}})
+	}))
 	item := waitReport(t, r, "sshd_status", func(it map[string]any) bool { return it["machineId"] == mid })
 	if item["listening"] != false || item["hostKeys"] != true {
 		t.Fatalf("flags = %v", item)

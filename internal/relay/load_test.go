@@ -192,9 +192,11 @@ func runFakeDaemon(r *testRelay, key ed25519.PrivateKey, machineID string, welco
 	defer tick.Stop()
 	for k := range 10 {
 		<-tick.C
-		if err := writeFrame(ctrl, &controlv1.Envelope{Body: &controlv1.Envelope_Metrics{Metrics: &controlv1.Metrics{
-			CpuPercent: float64(k), MemoryUsedBytes: uint64(k) << 20,
-		}}}); err != nil {
+		env, err := signReport(key, machineID, "metrics", &controlv1.Metrics{CpuPercent: float64(k), MemoryUsedBytes: uint64(k) << 20})
+		if err != nil {
+			return sess, err
+		}
+		if err := writeFrame(ctrl, env); err != nil {
 			return sess, err
 		}
 		frames.Add(1)

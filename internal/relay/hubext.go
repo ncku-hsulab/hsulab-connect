@@ -74,18 +74,6 @@ func (h *hub) setAckedRevision(machineID string, seq uint64) {
 	}
 }
 
-// setInventoryHash stores the hash of the last inventory. It reports whether the hash changed.
-func (h *hub) setInventoryHash(machineID, hash string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	ms := h.machineLocked(machineID)
-	if ms.inventoryHash == hash {
-		return false
-	}
-	ms.inventoryHash = hash
-	return true
-}
-
 // drained reports whether a control carrier that was replaced by a migration has no streams left.
 func (h *hub) drained(c *carrier) bool {
 	h.mu.Lock()

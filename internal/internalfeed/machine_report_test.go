@@ -15,9 +15,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
+	"github.com/ncku-hsulab/hsulab-connect/internal/machinereport"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
@@ -36,17 +39,48 @@ func machineWithKey(t *testing.T, st *store.Store, name string) (uuid.UUID, ed25
 	return id, priv
 }
 
-// signedFrame is one relay item carrying a signed hsulab.machine-report/1 document (the relay forwards its bytes).
-func signedFrame(t *testing.T, machine uuid.UUID, priv ed25519.PrivateKey, kind string, seq uint64, body map[string]any) map[string]any {
+// protoBody is the protocol v0.11.3 body of a kind: the legacy control message, built from the JSON fields the tests write
+// (protojson names), and carried as {"protobuf": base64 std}.
+func protoBody(t *testing.T, kind string, fields map[string]any) json.RawMessage {
 	t.Helper()
-	raw, err := json.Marshal(body)
+	msg, err := machinereport.Message(kind)
 	if err != nil {
 		t.Fatal(err)
 	}
+	fieldsJSON, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(fieldsJSON, msg); err != nil {
+		t.Fatalf("%s fields: %v", kind, err)
+	}
+	raw, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]string{"protobuf": base64.StdEncoding.EncodeToString(raw)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// signedFrame is one relay item carrying a signed hsulab.machine-report/1 document (the relay forwards its bytes).
+func signedFrame(t *testing.T, machine uuid.UUID, priv ed25519.PrivateKey, kind string, seq uint64, fields map[string]any) map[string]any {
+	t.Helper()
 	pub := priv.Public().(ed25519.PublicKey)
 	key := policy.PinnedKey{ID: policy.KeyIDFor(pub), Type: policy.KeyTypeEd25519, Public: pub}
+	// A fixture's "at" is the time of the report (its signed issuedAt).
+	issued := time.Now()
+	if at, ok := fields["at"].(string); ok {
+		parsed, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issued = parsed
+	}
 	env, err := policy.SignMachineReport(policy.MachineReport{
-		MachineID: machine.String(), Kind: kind, Seq: seq, IssuedAt: policy.NewTimestamp(time.Now()), Body: raw,
+		MachineID: machine.String(), Kind: kind, Seq: seq, IssuedAt: policy.NewTimestamp(issued), Body: protoBody(t, kind, fields),
 	}, key, priv)
 	if err != nil {
 		t.Fatal(err)

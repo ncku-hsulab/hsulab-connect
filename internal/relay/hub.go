@@ -174,15 +174,14 @@ func (c *carrier) close() {
 // machineSession is the single logical path of one machine (PROTOCOL.md section 8.3). Carriers
 // that share pathID are additional carriers. The active carrier owns the control stream.
 type machineSession struct {
-	id            string
-	pathID        string
-	active        *carrier
-	carriers      map[*carrier]struct{}
-	online        bool
-	transport     transport.Kind
-	ackedRev      uint64
-	inventoryHash string
-	commands      []pendingCommand
+	id        string
+	pathID    string
+	active    *carrier
+	carriers  map[*carrier]struct{}
+	online    bool
+	transport transport.Kind
+	ackedRev  uint64
+	commands  []pendingCommand
 }
 
 // pendingCommand is a command waiting for CommandResult.
@@ -301,13 +300,8 @@ func (h *hub) activateLocked(ms *machineSession, c *carrier, res *attachResult) 
 	ms.active = c
 	res.activated = true
 	h.setPresenceLocked(ms, true, c.kind, c.hello.GetAddrs())
-	// What the daemon said about itself: its version and OS, and the policy version it holds, which
-	// is the applied state after a restart or a policy accepted while the uplink was down.
-	h.r.uplink.report(map[string]any{
-		"type": "daemon_hello", "machineId": ms.id, "at": nowString(),
-		"daemonVersion": c.hello.GetDaemonVersion(), "os": c.hello.GetOs(),
-		"policyVersion": c.hello.GetPolicyVersion(),
-	})
+	// The daemon's own account of itself (version, OS, applied policy) is a signed daemon_hello machine report: the relay no
+	// longer synthesizes an unsigned copy from the hello (M-5, protocol v0.11.2).
 }
 
 // setPresenceLocked records a presence transition and queues it for connect-api.

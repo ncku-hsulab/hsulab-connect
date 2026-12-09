@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"testing"
+
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // TestPresenceHeartbeatWithoutTransitions: with nothing changing, every flush still posts an empty
@@ -37,7 +39,9 @@ func TestDaemonHelloReported(t *testing.T) {
 	r := startRelay(t, nil)
 	mach := newClientIdentity(t, 0x74, r.pki.roots)
 	mid := uuidOf(42)
-	setupMachine(t, r, mach, mid, ownerA, []byte("path-hello-00000"))
+	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-hello-00000"))
+	// The daemon's own account of itself is a signed daemon_hello report (protocol v0.11.3); the relay forwards it.
+	dm.send(t, mustSignReport(t, mach.key, mid, "daemon_hello", &controlv1.Hello{DaemonVersion: "v0.1.18", Os: "darwin", PolicyVersion: 1}))
 	item := waitReport(t, r, "daemon_hello", func(it map[string]any) bool { return it["machineId"] == mid })
 	if _, ok := item["daemonVersion"]; !ok {
 		t.Fatalf("daemonVersion missing: %v", item)

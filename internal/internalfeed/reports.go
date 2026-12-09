@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/machinereport"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -48,6 +49,11 @@ func (h *handler) reports(w http.ResponseWriter, r *http.Request) {
 		case "machine_report":
 			apply = h.applyMachineReport
 		case "host_keys":
+		case "session":
+			// The relay's own record of a spliced pipe, not a daemon frame: it is written by the relay, so no machine signs it.
+		case "grant_notice":
+			// The notice carries the machine's own signature (grant_notice_out): verified against the pinned key here too.
+			apply = h.applyGrantNotice
 		default:
 			h.log.Warn("unsigned report refused", "type", str(it, "type"))
 			continue
@@ -340,11 +346,54 @@ func (h *handler) applyMachineReport(r *http.Request, q *db.Queries, it map[stri
 		// A replayed or reordered report: the machine's last accepted sequence is not below this one.
 		return errBadReport
 	}
-	var body map[string]any
-	if err := json.Unmarshal(rep.Body, &body); err != nil || body == nil {
+	// The body is {"protobuf": ...} (protocol v0.11.3): decoded into the legacy message of its kind and turned into the
+	// item that the report is stored from. A kind with no effect here (metrics) is accepted and stored nothing.
+	item, err := machinereport.Item(rep.Kind, machineID.String(), machinereport.ReportTime(rep.IssuedAt.Time), rep.Body)
+	if err != nil {
 		return errBadReport
 	}
-	body["type"] = rep.Kind
-	body["machineId"] = machineID.String()
-	return h.applyReport(r, q, body)
+	if item == nil {
+		return nil
+	}
+	// The item has the JSON types of a report received over HTTP (applyReport reads it that way).
+	wire, err := json.Marshal(item)
+	if err != nil {
+		return errBadReport
+	}
+	var typed map[string]any
+	if err := json.Unmarshal(wire, &typed); err != nil {
+		return errBadReport
+	}
+	return h.applyReport(r, q, typed)
+}
+
+// applyGrantNotice verifies a grant notice against the machine key pinned in the database (its own machine signature, as
+// the relay checks it) and then logs it as the report it is.
+func (h *handler) applyGrantNotice(r *http.Request, q *db.Queries, it map[string]any) error {
+	ctx := r.Context()
+	machineID, err := uuid.Parse(str(it, "machineId"))
+	if err != nil {
+		return errBadReport
+	}
+	raw, err := policy.DecodeBase64URL(str(it, "notice"))
+	if err != nil {
+		return errBadReport
+	}
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return errBadReport
+	}
+	m, err := q.GetMachine(ctx, machineID)
+	if store.IsNoRows(err) {
+		return errBadReport
+	}
+	if err != nil {
+		return err
+	}
+	pinned := policy.PinnedKey{ID: policy.KeyIDFor(m.PublicKey), Type: policy.KeyTypeEd25519, Public: m.PublicKey}
+	notice, err := policy.AcceptGrantNotice(env, pinned, policy.Verifier{})
+	if err != nil || notice.MachineID != machineID.String() {
+		return errBadReport
+	}
+	return h.applyReport(r, q, it)
 }
