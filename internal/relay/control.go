@@ -264,7 +264,12 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 	case *controlv1.Envelope_Pong:
 		return nil
 	case *controlv1.Envelope_Hello:
-		return errProtocol
+		// After the handshake a daemon's Hello is its startup report (PROTOCOL.md 8.9). A CLI may not send one.
+		if c.client == clientCLI {
+			return errProtocol
+		}
+		r.handleReport(c, env)
+		return nil
 	}
 	if c.client == clientCLI {
 		// CLI sessions only open data streams and keep the control stream alive.
@@ -275,15 +280,11 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 		r.hub.setAckedRevision(c.machineID, body.Ack.GetSeq())
 	case *controlv1.Envelope_HostKeys:
 		r.handleHostKeys(c, body.HostKeys)
-	case *controlv1.Envelope_MachineReport:
-		r.handleMachineReport(c, body.MachineReport)
 	case *controlv1.Envelope_Inventory, *controlv1.Envelope_Metrics, *controlv1.Envelope_LocalAccounts,
 		*controlv1.Envelope_RouteState, *controlv1.Envelope_DirectoryStatus, *controlv1.Envelope_SshdStatus,
 		*controlv1.Envelope_CommandResult, *controlv1.Envelope_PolicyResult, *controlv1.Envelope_AccountRemovalResult,
 		*controlv1.Envelope_AccountCreateResult:
-		// A report is only accepted as a signed machine_report (M-5); the unsigned frame is refused.
-		r.metrics.refused.Inc("unsigned_report")
-		r.log.Warn("unsigned report frame refused", "machine", c.machineID)
+		r.handleReport(c, env)
 	case *controlv1.Envelope_GrantNoticeOut:
 		r.handleGrantNotice(c, body.GrantNoticeOut)
 	case *controlv1.Envelope_AccessViewRequest:

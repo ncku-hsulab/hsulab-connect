@@ -12,8 +12,6 @@ import (
 )
 
 type Querier interface {
-	// Accepts a signed machine report only above the last accepted sequence (replays and reordering are refused).
-	AdvanceMachineReportSeq(ctx context.Context, arg AdvanceMachineReportSeqParams) (int64, error)
 	// The person approves a pending confirmation within its two minutes. Zero rows: not pending, not theirs, or expired.
 	ApproveAccountConfirmation(ctx context.Context, arg ApproveAccountConfirmationParams) (int64, error)
 	// Stores a signed hsulab.key-revocation/1 document for a revocation that has none (legacy, directory, reset). The reason is

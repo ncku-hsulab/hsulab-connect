@@ -19,7 +19,7 @@ func TestSshdStatusStored(t *testing.T) {
 	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
 	defer srv.Close()
 	post := func(body string) int {
-		resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/reports", signedBody(t, st, body))
+		resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/reports", body)
 		if err != nil {
 			t.Fatal(err)
 		}

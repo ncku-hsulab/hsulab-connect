@@ -24,7 +24,7 @@ func TestRouteStateReplacesHealth(t *testing.T) {
 	first, second := uuid.NewString(), uuid.NewString()
 	post := func(body string) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/internal/reports", strings.NewReader(signedBody(t, st, body)))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/internal/reports", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -175,16 +175,17 @@ func TestPresenceTransportSwitchAndLastSeen(t *testing.T) {
 // marks the held policy version applied when it is the current one.
 func TestDaemonHelloStoresVersionAndApplied(t *testing.T) {
 	st := storetest.Open(t)
-	machine, priv := machineWithKey(t, st, "gpu1")
+	machine := storetest.SeedMachine(t, st, "gpu1")
 	if _, err := st.Pool().Exec(t.Context(), "UPDATE machines SET policy_version = 2, policy_envelope = '{}' WHERE id = $1", machine); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
 	defer srv.Close()
-	// daemon_hello is a signed hsulab.machine-report/1 kind (protocol v0.11.2): it stores the daemon's version and applied policy.
-	frame := signedFrame(t, machine, priv, "daemon_hello", nextSeq(), map[string]any{
-		"daemonVersion": "v0.1.18", "os": "darwin", "policyVersion": 2, "at": "2026-12-05T19:03:20Z",
-	})
+	// daemon_hello is the relay's item for a daemon's Hello report (PROTOCOL.md 8.9): it stores the version and applied policy.
+	frame := map[string]any{
+		"type": "daemon_hello", "machineId": machine.String(), "at": "2026-12-05T19:03:20Z",
+		"daemonVersion": "v0.1.18", "os": "darwin", "policyVersion": 2,
+	}
 	raw, err := json.Marshal([]map[string]any{frame})
 	if err != nil {
 		t.Fatal(err)

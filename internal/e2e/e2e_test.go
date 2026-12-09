@@ -14,7 +14,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -32,7 +31,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -796,7 +794,7 @@ func TestRelayEndToEnd(t *testing.T) {
 			return f.daemonA.count(isCommand(cmdID)) > commands
 		})
 
-		if err := f.daemonA.write(f.signedReport(t, "command_result", &controlv1.CommandResult{Id: cmdID, Ok: true})); err != nil {
+		if err := f.daemonA.write(f.reportFrame(t, &controlv1.CommandResult{Id: cmdID, Ok: true})); err != nil {
 			t.Fatalf("send command result: %v", err)
 		}
 		// The relay reports command_result on its 10 s uplink flush.
@@ -898,7 +896,7 @@ func TestRelayEndToEnd(t *testing.T) {
 		eventually(t, waitShort, "welcome after drop", func() bool { return f.daemonA.count(isWelcome) > welcomes })
 		eventually(t, waitShort, "removal replayed", func() bool { return f.daemonA.count(isAccountRemoval) > seen })
 
-		if err := f.daemonA.write(f.signedReport(t, "account_removal_result", &controlv1.AccountRemovalResult{RemovalId: rid.String(), Ok: true})); err != nil {
+		if err := f.daemonA.write(f.reportFrame(t, &controlv1.AccountRemovalResult{RemovalId: rid.String(), Ok: true})); err != nil {
 			t.Fatalf("send result: %v", err)
 		}
 		eventually(t, waitFlush, "removal result stored", func() bool {
@@ -927,7 +925,7 @@ func TestRelayEndToEnd(t *testing.T) {
 			c := e.GetAccountCreateConfirm()
 			return c != nil && c.GetConfirmationId() == cid.String() && c.GetAccount() == "alice"
 		})
-		if err := f.daemonA.write(f.signedReport(t, "account_create_result", &controlv1.AccountCreateResult{ConfirmationId: cid.String(), Ok: true})); err != nil {
+		if err := f.daemonA.write(f.reportFrame(t, &controlv1.AccountCreateResult{ConfirmationId: cid.String(), Ok: true})); err != nil {
 			t.Fatalf("send create result: %v", err)
 		}
 		eventually(t, waitFlush, "confirmation result stored", func() bool {
@@ -1022,33 +1020,18 @@ func dbText(t *testing.T, f *fixture, query string, args ...any) string {
 	return out.String
 }
 
-// signedReport is machine A's signed hsulab.machine-report/1 frame of kind (M-5, protocol v0.11.3): the body is
-// {"protobuf": base64 of the legacy control message}. The relay verifies it and forwards the canonical bytes verbatim.
-func (f *fixture) signedReport(t *testing.T, kind string, msg proto.Message) *controlv1.Envelope {
+// reportFrame is a plain report frame of machine A (PROTOCOL.md 8.9). The machine connection authenticates it; the frame
+// has no signature.
+func (f *fixture) reportFrame(t *testing.T, msg proto.Message) *controlv1.Envelope {
 	t.Helper()
-	raw, err := proto.Marshal(msg)
-	if err != nil {
-		t.Fatal(err)
+	switch m := msg.(type) {
+	case *controlv1.CommandResult:
+		return &controlv1.Envelope{Body: &controlv1.Envelope_CommandResult{CommandResult: m}}
+	case *controlv1.AccountRemovalResult:
+		return &controlv1.Envelope{Body: &controlv1.Envelope_AccountRemovalResult{AccountRemovalResult: m}}
+	case *controlv1.AccountCreateResult:
+		return &controlv1.Envelope{Body: &controlv1.Envelope_AccountCreateResult{AccountCreateResult: m}}
 	}
-	body, err := json.Marshal(map[string]string{"protobuf": base64.StdEncoding.EncodeToString(raw)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub := f.keyA.Public().(ed25519.PublicKey)
-	key := policy.PinnedKey{ID: policy.KeyIDFor(pub), Type: policy.KeyTypeEd25519, Public: pub}
-	// Sequences are the millisecond clock times 1000 (JCS keeps numbers below 2^53) and rise with every call.
-	seq := uint64(time.Now().UnixMilli())*1000 + e2eReportCounter.Add(1)%1000
-	env, err := policy.SignMachineReport(policy.MachineReport{
-		MachineID: f.machineA.String(), Kind: kind, Seq: seq, IssuedAt: policy.NewTimestamp(time.Now()), Body: body,
-	}, key, f.keyA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	canonical, err := env.Canonical()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &controlv1.Envelope{Body: &controlv1.Envelope_MachineReport{MachineReport: canonical}}
+	t.Fatalf("%T is not a report frame", msg)
+	return nil
 }
-
-var e2eReportCounter atomic.Uint64

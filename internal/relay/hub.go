@@ -300,8 +300,8 @@ func (h *hub) activateLocked(ms *machineSession, c *carrier, res *attachResult) 
 	ms.active = c
 	res.activated = true
 	h.setPresenceLocked(ms, true, c.kind, c.hello.GetAddrs())
-	// The daemon's own account of itself (version, OS, applied policy) is a signed daemon_hello machine report: the relay no
-	// longer synthesizes an unsigned copy from the hello (M-5, protocol v0.11.2).
+	// The daemon reports its own version, OS and applied policy with a Hello report after Welcome (PROTOCOL.md 8.9).
+	// The relay does not synthesize an item from the handshake Hello.
 }
 
 // setPresenceLocked records a presence transition and queues it for connect-api.

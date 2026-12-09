@@ -403,7 +403,7 @@ Internal to the `hsulab-connect` namespace. Connect runs as `connect-api` and th
 | metrics pull | Connect → relay | `GET /internal/machines/{id}/metrics?range=24h` and a live SSE mode that sets `MetricsMode` on the control stream. `GET /machines/{id}/live` sends the latest stored sample, then proxies `GET /internal/machines/{id}/metrics/live`, so watching switches the daemon to 2 s samples (2026-12-06). |
 | directory proof | relay → Connect | `GET /internal/directory-proof` → `{body, signature, kid, jwks}`: the last verified Portal P1 envelope and P2 set, forwarded to daemons as `DirectoryProof` and `PortalKeys` (12.1a). |
 
-Reports (`POST /internal/reports`) include `daemon_hello` `{daemonVersion, os, policyVersion}`, sent when a daemon carrier becomes active: Connect stores the version and OS and marks `policyVersion` applied when it is the current version (2026-12-06). A `policy` feed item for version 1 carries the signed enrollment approval bundle; the relay reads its `genesis` as the policy.
+Reports (`POST /internal/reports`) are typed items the relay builds from the plain report frames of a daemon (section 8.9, protocol v0.15.0). They include `daemon_hello` `{daemonVersion, os, policyVersion}`, sent when a daemon carrier becomes active: Connect stores the version and OS and marks `policyVersion` applied when it is the current version (2026-12-06). A `policy` feed item for version 1 carries the signed enrollment approval bundle; the relay reads its `genesis` as the policy.
 
 The relay can read public material and report presence. It cannot create grants or change policy.
 A feed item that is not a signed document is still checked by the target machine.
@@ -468,8 +468,9 @@ A feed item that is not a signed document is still checked by the target machine
   `Envelope` (`hsulab-connect-protocol/proto/hsulab/connect/v1/control.proto`). Maximum frame size: 1 MiB (proposal).
 - Sequence: client `Hello` → relay `Welcome` (relay clock, LAN candidates, stream ceiling). Then the
   relay sends the revocations after `Hello.revocations_seen`, the current `Policy`, and any
-  `RouteAttach`. The client sends `Inventory` (on change), `HostKeys` (on change), `RouteState`
-  (on change) and `Metrics` (60 s, or 2 s when `MetricsMode` says so).
+  `RouteAttach`. The daemon sends its report frames (section 8.9): `Hello` as its startup report after
+  `Welcome`, `Inventory` (on change), `HostKeys` (on change), `RouteState` (on change), `Metrics` (60 s, or 2 s
+  when `MetricsMode` says so), and the results and states listed in 8.9.
   `GpuUsage.utilization_percent` is `optional` (2026-12-06): a GPU that cannot report it (a vGPU
   answering `[N/A]`) still sends its memory used, and the metrics JSON leaves `utilizationPercent` out.
 - `Metrics` (protocol v0.4.1, approved 2026-12-06, additive) also carries the load average
@@ -541,6 +542,58 @@ design keys are Ed25519 (Q4).
 - At most `MaxConcurrentStreamsPerMachine` (4,096) data streams per machine. This is a safety ceiling,
   not a quota.
 - A stream that fails its header or the target check is closed without data.
+
+### 8.9 Machine reports (protocol v0.15.0)
+
+A machine report is a plain control frame: one `Envelope` body on the daemon's control stream, with no signature
+and no sequence number. The machine connection authenticates it. The signed `hsulab.machine-report/1` document
+is removed (section 12.14).
+
+| Frame (`Envelope` body) | Relay effect | Connect item `type` |
+|---|---|---|
+| `hello` (`Hello`, sent after `Welcome`) | none | `daemon_hello` `{daemonVersion ← daemon_version, os, policyVersion ← policy_version}` |
+| `inventory` (`Inventory`) | none | `inventory` (stored when `hash` changes) |
+| `metrics` (`Metrics`) | sample into the relay's 24 h ring and live view | none (not uploaded) |
+| `route_state` (`RouteState`) | none | `route_state` `{routes: [{routeId, health}]}` |
+| `command_result` (`CommandResult`) | clears the pending command | `command_result` `{commandId ← id, ok, errorCode}` |
+| `policy_result` (`PolicyResult`) | counts the result | `policy_result` `{version, ok, errorCode}` |
+| `local_accounts` (`LocalAccounts`) | none | `local_accounts` `{accounts}` |
+| `account_removal_result` (`AccountRemovalResult`) | terminal for `removalId` | `account_removal_result` `{removalId, ok, errorCode ← code}` |
+| `account_create_result` (`AccountCreateResult`) | none | `account_create_result` `{confirmationId, ok, errorCode ← code}` |
+| `directory_status` (`DirectoryStatus`) | none | `directory_status` `{trusted, kid}` |
+| `sshd_status` (`SshdStatus`) | none | `sshd_status` `{listening, hostKeys, accounts, loginAccounts, loginAccountsReported}` |
+
+`host_keys` and `grant_notice_out` keep their own machine signatures (sections 3 and 7). `metrics` is not uploaded.
+The handshake `Hello` (the first frame) is not a report; only a later `Hello` is. The relay's items carry `machineId`
+from the connection and `at` from the relay's clock.
+
+- **Authentication.** A report is accepted only from a daemon carrier whose mTLS key identifies a machine
+  (`hub.attach`). The relay sets `machineId` from that carrier. A `Hello` report whose `machine_id` is not the
+  carrier's machine is refused (`report_machine_mismatch`). A CLI carrier gets no report effects (its report frames
+  are ignored, and a CLI `Hello` is a protocol error), and a carrier without a machine identity is refused
+  (`report_no_machine_identity`). Nothing in a payload chooses the machine.
+- **Trust after the relay.** Connect no longer checks a report's authenticity itself. It accepts the typed items
+  only on the internal `POST /internal/reports` endpoint, which only the relay calls over the internal mTLS. So a
+  compromised relay could forge these items (for example a `command_result`, or an `account_removal_result`), as it
+  can already forge presence. Only `host_keys` and `grant_notice` keep a machine signature that Connect verifies.
+- **Idempotency and ordering.** The relay posts reports through one FIFO uplink queue with one flusher. A failed
+  batch goes back to the front, so the items of one relay process reach Connect in the order the relay received
+  them. Every stored kind replaces state or is a terminal result, so a repeated delivery changes nothing. No
+  sequence number is needed (`machines.report_seq` is removed by migration `00039`).
+- **Removed names.** `hsulab.machine-report/1`, `policy.SignMachineReport`, `policy.VerifyMachineReport`,
+  `policy.MachineReport`, `policy.TypeMachineReport`, `Envelope.machine_report` (field 38, reserved), the refusal
+  codes `machine_report_invalid`, `machine_report_unknown_machine` and `unsigned_report`, the Go package
+  `internal/machinereport`, and the `report_seq` column.
+- **Kinds with no plain frame.** `session` is written by the relay itself when a pipe is spliced (section 8.7 and
+  the relay's own record), not by the daemon, so it has no frame and is kept as it is. `audit` is not a report
+  kind: audit events go to `POST /internal/audit`. Nothing is removed for either.
+- **Daemon requirements** (`hsulab-cli`). Send a `Hello` report after `Welcome` on each activation with
+  `machine_id`, `daemon_version`, `os` and `policy_version`. Send each other frame in the table as its own
+  `Envelope` body with the message's own fields. Do not sign them and do not add a sequence. Keep sending `HostKeys`
+  and `GrantNoticeOut` as before.
+- **Behaviour change.** An older daemon that still sends the signed `machine_report` (field 38) decodes as an empty
+  `Envelope`. The relay treats that as a protocol error and closes the control stream, so such a daemon must be
+  updated with this release.
 
 ## 9. Limits
 
@@ -2743,3 +2796,23 @@ before this change) is no longer verifiable. Migration 00038 keeps those rows re
 not deliver them to daemons and the daemon does not apply an unsigned device-key position. Options: attach a v0.14.0 document
 to each such key (the revoked user's other device, or an administrator's Passkey, signs at the stored position), or add a
 server reduction kind for device keys. Until one is chosen, daemons that never received the revocation do not enforce it.
+
+### 12.14 Plain machine reports (protocol v0.15.0, owner approved 2026-12-09)
+
+Decision: a machine report is a plain control frame, not a signed `hsulab.machine-report/1` document (section 8.9).
+The machine connection authenticates it. The relay decodes the frame, applies its own effects, and forwards a typed
+item to Connect. Connect stores the decoded fields as before.
+
+- `hsulab.machine-report/1`, its `Envelope.machine_report` field (38, reserved), the `internal/machinereport` package
+  and the `report_seq` column (migration `00039_drop_machine_report_seq`) are removed. The signed sequence is not
+  replaced: the uplink queue's FIFO order and the idempotent kinds carry the ordering (section 8.9).
+- The relay sets `machineId` from the mTLS-bound daemon carrier, and refuses a `Hello` report whose `machine_id`
+  differs. No payload chooses the machine.
+- Connect trusts the relay for report items (the internal endpoint). A compromised relay can forge them, as it can forge
+  presence. This follows from plain frames and is flagged for the owner to confirm. `host_keys` and `grant_notice` keep their signatures.
+- `session` stays a relay-written item (no daemon frame). `audit` is not a report kind.
+- Connect's internal `POST /internal/reports` accepts the typed kinds in `applyReport`. It no longer refuses them as
+  unsigned. `host_keys` and `grant_notice` keep their own signatures.
+- Behaviour change: an older daemon that sends `machine_report` is disconnected by the relay until it is updated.
+  Daemons must move with this release.
+- The external HTTP API (`api/openapi.yaml`) and the Portal and CLI contracts do not change.

@@ -280,7 +280,3 @@ SET kind = $2,
     updated_at = now()
 WHERE id = $1
 RETURNING *;
-
--- name: AdvanceMachineReportSeq :execrows
--- Accepts a signed machine report only above the last accepted sequence (replays and reordering are refused).
-UPDATE machines SET report_seq = @report_seq WHERE id = @id AND report_seq < @report_seq;

@@ -617,7 +617,7 @@ func TestMetricsLiveModeAndRange(t *testing.T) {
 	mid := uuidOf(15)
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-met-0000000"))
 
-	dm.send(t, mustSignReport(t, mach.key, mid, "metrics", &controlv1.Metrics{CpuPercent: 3.5, MemoryUsedBytes: 1024}))
+	dm.send(t, reportFrame(t, &controlv1.Metrics{CpuPercent: 3.5, MemoryUsedBytes: 1024}))
 	waitFor(t, 3*time.Second, "first sample stored", func() bool {
 		return len(r.meta.rangeSamples(mid, time.Hour)) == 1
 	})
@@ -639,7 +639,7 @@ func TestMetricsLiveModeAndRange(t *testing.T) {
 	if dm.in.wait(3*time.Second, live) == nil {
 		t.Fatal("daemon was not switched to 2 s samples")
 	}
-	dm.send(t, mustSignReport(t, mach.key, mid, "metrics", &controlv1.Metrics{CpuPercent: 42.5}))
+	dm.send(t, reportFrame(t, &controlv1.Metrics{CpuPercent: 42.5}))
 	buf := bufio.NewReader(resp.Body)
 	line, err := buf.ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "data: ") || !strings.Contains(line, `"cpuPercent":42.5`) {
@@ -669,7 +669,7 @@ func TestCommandDeliveryAndAck(t *testing.T) {
 		t.Fatalf("command not delivered: %v", cmd)
 	}
 	waitFor(t, 3*time.Second, "command pending", func() bool { return len(r.hub.pendingCommands(mid)) == 1 })
-	dm.send(t, mustSignReport(t, mach.key, mid, "command_result", &controlv1.CommandResult{Id: "cmd-1", Ok: true}))
+	dm.send(t, reportFrame(t, &controlv1.CommandResult{Id: "cmd-1", Ok: true}))
 	waitFor(t, 3*time.Second, "command finished", func() bool { return len(r.hub.pendingCommands(mid)) == 0 })
 }
 

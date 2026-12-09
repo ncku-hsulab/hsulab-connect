@@ -35,9 +35,8 @@ func waitReport(t *testing.T, r *testRelay, typ string, match func(map[string]an
 				continue
 			}
 			for _, raw := range items {
-				it, ok := reportItem(raw)
-				if ok && it["type"] == typ && match(it) {
-					found = it
+				if raw["type"] == typ && match(raw) {
+					found = raw
 					return true
 				}
 			}
@@ -56,7 +55,7 @@ func TestLocalAccountsReportedAsFullList(t *testing.T) {
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-acct-000000"))
 
 	home := uint64(4096)
-	dm.send(t, mustSignReport(t, mach.key, mid, "local_accounts", &controlv1.LocalAccounts{
+	dm.send(t, reportFrame(t, &controlv1.LocalAccounts{
 		Accounts: []*controlv1.LocalAccount{
 			{Username: "alice", ForUserId: ownerA, CreatedAt: timestamppb.New(time.Unix(1700000000, 0)), HomeBytes: &home, Groups: []string{"hsulab"}},
 			{Username: "bob", ForUserId: ownerB, CreatedAt: timestamppb.New(time.Unix(1700000060, 0))},
@@ -83,7 +82,7 @@ func TestLocalAccountsReportedAsFullList(t *testing.T) {
 		t.Fatalf("bob groups = %v, want an empty array", bob["groups"])
 	}
 
-	dm.send(t, mustSignReport(t, mach.key, mid, "local_accounts", &controlv1.LocalAccounts{}))
+	dm.send(t, reportFrame(t, &controlv1.LocalAccounts{}))
 	waitReport(t, r, "local_accounts", func(it map[string]any) bool {
 		accs, ok := it["accounts"].([]any)
 		return it["machineId"] == mid && ok && len(accs) == 0
@@ -97,7 +96,7 @@ func TestSshdStatusForwarded(t *testing.T) {
 	mid := uuidOf(42)
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-sshd-000000"))
 
-	dm.send(t, mustSignReport(t, mach.key, mid, "sshd_status", &controlv1.SshdStatus{
+	dm.send(t, reportFrame(t, &controlv1.SshdStatus{
 		Listening: false, HostKeys: true,
 		Accounts: []*controlv1.SshAccountPresence{{Username: "alice", Exists: true}, {Username: "bob"}, {Username: "daemon", Exists: true, System: true}},
 	}))

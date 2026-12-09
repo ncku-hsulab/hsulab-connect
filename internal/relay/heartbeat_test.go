@@ -40,8 +40,8 @@ func TestDaemonHelloReported(t *testing.T) {
 	mach := newClientIdentity(t, 0x74, r.pki.roots)
 	mid := uuidOf(42)
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-hello-00000"))
-	// The daemon's own account of itself is a signed daemon_hello report (protocol v0.11.3); the relay forwards it.
-	dm.send(t, mustSignReport(t, mach.key, mid, "daemon_hello", &controlv1.Hello{DaemonVersion: "v0.1.18", Os: "darwin", PolicyVersion: 1}))
+	// The daemon's own account of itself is its Hello report after Welcome (PROTOCOL.md 8.9); the relay forwards it.
+	dm.send(t, reportFrame(t, &controlv1.Hello{MachineId: mid, DaemonVersion: "v0.1.18", Os: "darwin", PolicyVersion: 1}))
 	item := waitReport(t, r, "daemon_hello", func(it map[string]any) bool { return it["machineId"] == mid })
 	if _, ok := item["daemonVersion"]; !ok {
 		t.Fatalf("daemonVersion missing: %v", item)

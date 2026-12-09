@@ -177,7 +177,7 @@ func TestPendingCommandSurvivesReconnectUntilResult(t *testing.T) {
 	if second.in.wait(3*time.Second, isCmd) == nil {
 		t.Fatal("pending command not redelivered after reconnect")
 	}
-	second.send(t, mustSignReport(t, mach.key, mid, "command_result", &controlv1.CommandResult{Id: "cmd-offline", Ok: true}))
+	second.send(t, reportFrame(t, &controlv1.CommandResult{Id: "cmd-offline", Ok: true}))
 	waitFor(t, 3*time.Second, "command cleared", func() bool { return len(r.hub.pendingCommands(mid)) == 0 })
 
 	third := connect("path-cmd-third000")

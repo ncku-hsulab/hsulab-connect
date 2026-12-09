@@ -172,7 +172,6 @@ type Machine struct {
 	DirectoryKid         pgtype.Text
 	SshdStatus           []byte
 	SshdStatusAt         pgtype.Timestamptz
-	ReportSeq            int64
 }
 
 type MachineAccessRequest struct {
