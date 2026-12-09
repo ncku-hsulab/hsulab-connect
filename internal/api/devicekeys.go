@@ -491,7 +491,7 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		Documents []json.RawMessage `json:"documents"`
 	}
 	// The body is optional for the options, but documents are required for any revocation.
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
 		s.fail(w, badRequest("body_read", "the body could not be read"))
 		return
@@ -571,6 +571,10 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	if err != nil {
 		return nil, err
 	}
+	history, err := s.rosterHistoryForRevocation(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	var pins []policy.SignerChain
 	if root, ok := chainRootKeyID(rows); ok {
 		pins = []policy.SignerChain{{UserID: userID.String(), RootKeyID: root}}
@@ -585,7 +589,7 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", "document: "+err.Error())
 		}
-		doc, err := s.policyVerifier().VerifyKeyRevocation(env, roster, pins)
+		doc, err := s.policyVerifier().VerifyKeyRevocation(env, roster, history, pins)
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", err.Error())
 		}

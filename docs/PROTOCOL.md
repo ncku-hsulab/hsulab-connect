@@ -1097,7 +1097,12 @@ Migration `00007_contract_additions.sql`. `mise run check` passes with the test 
   notices come from the existing `grant_ended` job. MACHINE keys are not revoked (see decisions).
 - **Draft chains.** `GET /machines/{id}/policy/draft` attaches `chains: [{links}]`, the caller's whole chain, when the
   caller's root is a pinned signer. A chain longer than `policy.MaxChainLinks` (32 in protocol v0.11.4, 1024 from v0.12.0)
-fails with `422 chain_too_long` instead of omitting the proof.
+fails with `422 chain_too_long` instead of omitting the proof. Protocol v0.12.0 sets the limit to 1024 links.
+
+Size limits (Connect, from v0.12.0): an envelope carries at most 8 chain proofs of 1024 links, about 8 MiB of links at
+roughly 1 KiB per link. API request bodies are capped at 16 MiB (`maxBodyBytes`), and relay control frames
+(policy, revocations, admin roster) at 16 MiB (`maxFrameBytes`). The daemon's frame reader must accept the same bound
+(a cross-repo change in hsulab-cli and the protocol client, not yet made).
 - **Account removal** `POST /machines/{id}/account-removals` (owner or administrator): the body is a signed
   `hsulab.account-removal/1` envelope, verified against the machine's current signers. Single use by the SHA-256 of its
   payload (`machine_account_removals`; 409 `removal_replayed`). Forwarded as feed item `account_removal {envelope}`.

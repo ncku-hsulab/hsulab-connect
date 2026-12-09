@@ -113,8 +113,12 @@ func (s *Server) submitUnsignedRevocation(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
+		history, err := s.rosterHistoryForRevocation(ctx, tx)
+		if err != nil {
+			return err
+		}
 		pins := []policy.SignerChain{{UserID: rec.UserID.String(), RootKeyID: rec.RootKeyID}}
-		doc, err := s.policyVerifier().VerifyKeyRevocation(env, roster, pins)
+		doc, err := s.policyVerifier().VerifyKeyRevocation(env, roster, history, pins)
 		if err != nil {
 			return unprocessable("revocation_document_invalid", err.Error())
 		}

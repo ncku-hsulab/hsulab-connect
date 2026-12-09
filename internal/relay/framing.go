@@ -8,11 +8,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// maxFrameBytes bounds one length-prefixed protobuf frame (PROTOCOL.md section 8.3).
-const maxFrameBytes = 1 << 20
+// maxFrameBytes bounds one length-prefixed protobuf frame (PROTOCOL.md section 8.3). Policy, revocation and roster frames
+// carry signed envelopes with up to 8 chain proofs of 1024 links, so the bound matches the API body limit (16 MiB).
+const maxFrameBytes = 16 << 20
 
 // errFrameTooLarge is returned for frames above maxFrameBytes.
-var errFrameTooLarge = errors.New("relay: frame exceeds 1 MiB")
+var errFrameTooLarge = errors.New("relay: frame exceeds 16 MiB")
 
 // writeFrame writes one uint32 big-endian length followed by the protobuf bytes, in a single
 // Write call so that frames never interleave on a shared stream.

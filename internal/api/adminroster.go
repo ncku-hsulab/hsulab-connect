@@ -60,11 +60,17 @@ func rejectRoster(cur *db.AdminRosterVersion, err error) error {
 		return rosterVersionConflict(cur, err)
 	}
 	code := policy.CodeOf(err)
+	if code == policy.CodeRosterAdminUnsignable {
+		return unprocessable(code, rosterAdminUnsignableMessage)
+	}
 	if code == "" {
 		code = "document_invalid"
 	}
 	return unprocessable(code, err.Error())
 }
+
+// rosterAdminUnsignableMessage is shown when a listed administrator has no Passkey chain proof.
+const rosterAdminUnsignableMessage = "名單上每位管理員都需要 Passkey。"
 
 // rosterStateOf decodes a stored version into the verifier's state and its document.
 func rosterStateOf(row db.AdminRosterVersion) (policy.RosterState, error) {
@@ -365,7 +371,7 @@ func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, viewer 
 			s.fail(w, err)
 			return
 		}
-		waiting, err = s.pendingRosterView(ctx, q, &viewer)
+		waiting, err = s.pendingRosterView(ctx, q)
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -503,15 +509,99 @@ func (s *Server) draftAdminRoster(w http.ResponseWriter, r *http.Request, p prin
 		// The review shows these as the revoked keys (「已撤銷的金鑰」). The version must keep every one.
 		"revokedSigners": doc.RevokedSigners,
 	}
-	proof, ok, err := s.signerChainProof(ctx, p, signers)
+	// Every listed administrator of the new version, and every signer of the previous one, needs a chain proof in the
+	// envelope (protocol v0.12.0: checkAdminsSignable, and signer attribution). The draft carries all of them.
+	proofs, err := s.rosterProofs(ctx, q, append(slices.Clone(admins), signers...))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if ok {
-		out["chains"] = []policy.ChainProof{proof}
-	}
+	out["chains"] = proofs
 	writeJSON(w, http.StatusOK, out)
+}
+
+// rosterProofs returns one chain proof per distinct user of users, each replayed from the user's stored chain. The
+// chain must be rooted at the chainRootKeyId the roster names for that user. A roster envelope carries at most
+// policy.MaxChainProofs proofs, so more distinct users than that cannot be signed and are refused.
+func (s *Server) rosterProofs(ctx context.Context, q *db.Queries, users []policy.SignerChain) ([]policy.ChainProof, error) {
+	seen := map[string]bool{}
+	out := []policy.ChainProof{}
+	for _, u := range users {
+		if seen[u.UserID] {
+			continue
+		}
+		seen[u.UserID] = true
+		if len(seen) > policy.MaxChainProofs {
+			return nil, unprocessable("roster_too_many_admins", fmt.Sprintf("a roster change may name at most %d administrators and signers, each with a chain proof", policy.MaxChainProofs))
+		}
+		id, err := uuid.Parse(u.UserID)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		rows, err := q.ListDeviceKeysForUser(ctx, id)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		root, ok := chainRootKeyID(rows)
+		if !ok || root != u.RootKeyID {
+			return nil, unprocessable("roster_admin_unsignable", rosterAdminUnsignableMessage)
+		}
+		if len(rows) > policy.MaxChainLinks {
+			return nil, unprocessable("chain_too_long", fmt.Sprintf("a device chain holds at most %d links; this one has %d", policy.MaxChainLinks, len(rows)))
+		}
+		links := make([]policy.Envelope, 0, len(rows))
+		for _, k := range rows {
+			env, err := policy.DecodeEnvelope(k.LinkEnvelope)
+			if err != nil {
+				return nil, internalErr(err)
+			}
+			links = append(links, env)
+		}
+		out = append(out, policy.ChainProof{Links: links})
+	}
+	return out, nil
+}
+
+// rosterHistory replays the stored roster from its pinned genesis: element n is version n+1. Revocations that name an
+// earlier version are checked against that version's administrators (protocol v0.12.0 VerifyKeyRevocation).
+func (s *Server) rosterHistory(ctx context.Context, q *db.Queries) ([]policy.RosterState, error) {
+	rows, err := q.ListAdminRosterVersions(ctx)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	envs := make([]policy.Envelope, 0, len(rows))
+	for _, row := range rows {
+		env, err := policy.DecodeEnvelope(row.Envelope)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		envs = append(envs, env)
+	}
+	// The pin is the deployment's genesis, or else the first stored version, as adminroster.Trust takes it.
+	pin := s.rosterGenesisPin()
+	if pin == "" {
+		pin = rows[0].Hash
+	}
+	history, err := s.policyVerifier().ResolveRosterHistory(pin, envs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", adminroster.ErrUnverified, err)
+	}
+	return history, nil
+}
+
+// rosterHistoryForRevocation is rosterHistory for a device-key revocation. A stored roster that does not verify leaves
+// the history unknown: the revocation is then checked against the current roster only, so an administrator document
+// that names an earlier version is refused (fail closed), while the user's own self-path revocation still applies.
+func (s *Server) rosterHistoryForRevocation(ctx context.Context, q *db.Queries) ([]policy.RosterState, error) {
+	history, err := s.rosterHistory(ctx, q)
+	if errors.Is(err, adminroster.ErrUnverified) {
+		s.log.Warn("admin roster does not verify; revocation checked against the current version only", "code", "admin_roster_unverified")
+		return nil, nil
+	}
+	return history, err
 }
 
 // decodeStrictJSON decodes one JSON object and refuses unknown fields and trailing data.
@@ -859,7 +949,7 @@ func (s *Server) storePendingRoster(ctx context.Context, q *db.Queries, p princi
 			return err
 		}
 	}
-	view, err := s.pendingRosterView(ctx, q, nil)
+	view, err := s.pendingRosterView(ctx, q)
 	if err != nil {
 		return err
 	}
@@ -873,7 +963,7 @@ func (s *Server) storePendingRoster(ctx context.Context, q *db.Queries, p princi
 
 // pendingRosterView is the pending version a co-signer signs: its payload, the document it states, the administrators who
 // have signed so far, and how many are required. Nil when no version waits (or it expired).
-func (s *Server) pendingRosterView(ctx context.Context, q *db.Queries, viewer *principal) (map[string]any, error) {
+func (s *Server) pendingRosterView(ctx context.Context, q *db.Queries) (map[string]any, error) {
 	pend, err := q.GetAdminRosterPending(ctx)
 	if noRows(err) {
 		return nil, nil
@@ -911,20 +1001,17 @@ func (s *Server) pendingRosterView(ctx context.Context, q *db.Queries, viewer *p
 		"version": pend.Version, "payload": env.Payload, "document": json.RawMessage(payload),
 		"signers": signers, "required": policy.RequiredRosterSigners(st), "expiresAt": pend.ExpiresAt.Time,
 	}
-	// A roster administrator who views the pending version gets their own chain proof, to co-sign with it.
-	if viewer != nil {
-		for _, a := range st.Admins {
-			if a.UserID == viewer.UserID.String() {
-				proof, ok, err := s.signerChainProof(ctx, *viewer, st.Admins)
-				if err != nil {
-					return nil, err
-				}
-				if ok {
-					view["chains"] = []policy.ChainProof{proof}
-				}
-			}
-		}
+	// A co-signer signs the same envelope the submitter did, so the pending view carries the chain proofs of every listed
+	// administrator of the pending version and of every signer of the current one (see draftAdminRoster).
+	var doc policy.AdminRoster
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		return nil, internalErr(err)
 	}
+	proofs, err := s.rosterProofs(ctx, q, append(slices.Clone(doc.Admins), st.Admins...))
+	if err != nil {
+		return nil, err
+	}
+	view["chains"] = proofs
 	return view, nil
 }
 

@@ -36,8 +36,11 @@ import (
 // APIPrefix is the path prefix of every operation.
 const APIPrefix = "/api/v1"
 
-// maxBodyBytes caps request bodies. Signed documents are far smaller than this.
-const maxBodyBytes = 1 << 20
+// maxBodyBytes caps request bodies. The largest signed document is a roster or revocation envelope with up to
+// policy.MaxChainProofs (8) chain proofs of policy.MaxChainLinks (1024) links each. A link is at most about 1 KiB of JSON
+// (base64url payload and signatures), so the chains add up to about 8 MiB; 16 MiB leaves room for the envelope itself.
+// Every other body is far smaller, and the limit is applied only after authentication.
+const maxBodyBytes = 16 << 20
 
 // Config holds the deployment values the API needs. Validation happens in the command.
 type Config struct {
