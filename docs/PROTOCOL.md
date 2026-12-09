@@ -3231,3 +3231,57 @@ Each limit has a regression test. None changes a message format.
 - **Reconnect spread.** The retry hint of `not_ready` and `shutdown` Goodbyes is random per carrier: 1 s plus up to
   4 ms per carrier turned away (at least 4 s, at most 30 s). While the relay is not ready, the refusals since it
   started stand for the fleet. hsulabd honors hints up to 30 s (it capped them at 5 s).
+
+### 12.28 Administrator SSH and root on personal machines (2026-12-10, owner approved; protocol v0.20.0)
+
+A personal machine's owner can let every current Portal administrator log in over Connect SSH, and decide separately
+whether root is allowed. Ownership stays with the owner, and nothing opens without the owner's signature.
+
+- **Four controls, existing fields** (`policy.AdminAccessOf`, one mapping for CLI, Connect and Portal):
+
+  | Control | Field |
+  |---|---|
+  | SSH 登入 | `ssh.enabled` |
+  | 允許 Portal 管理員 SSH | `adminsAllowed.sshAccounts` without root (on when the list has any account) |
+  | 允許管理員以 root 登入 | `root` in `adminsAllowed.sshAccounts` |
+  | 允許管理員連到已發布服務 | `adminsAllowed.tunnel` |
+
+  Each control changes its own field (`policy.SetAdminAccounts`, `SetAdminRoot`, `SetAdminForward`). Turning one on is a
+  high-risk signed version; turning one off is a signed version too (a session key may sign it), so the daemon's
+  `PolicyResult` confirms it. The unsigned `disable_admins` reduction stays as the switch that turns all three off at
+  once. Closing root on a list that holds only root leaves it empty: administrators then have no account, and no other
+  account takes its place.
+- **Connect.**
+  - `adminLogin` no longer needs a lab machine: a trusted administrator (strong session, Passkey chain) gets
+    `adminsAllowed.sshAccounts` under the `admin` pseudo-grant wherever the signed policy lists them. Old policies read as
+    signed: lab machines `["root"]`, personal `[]`. Production had no personal machine with administrator accounts when this
+    shipped.
+  - `POST /ssh/certificates` takes an optional `account`. The certificate then carries only that account, from the first
+    source that allows it (owner, the caller's grants, the administrators), and the key ID names that source. Without
+    it, the answer is the one older clients got (`legacyLogin`).
+  - `MachineDetail.sshLogins` lists every source with its accounts. `adminAccess` reads the four controls and the
+    daemon's `rootLogin`. `sshd.rootLogin` is the daemon's report.
+  - Certificates and their sources are audited as before (`ssh.certificate`, with `source`). Session reports carry the
+    tunnel's account, and `GET /machines/{id}/activity` lists it beside `grantId` (`admin` for an administrator's login).
+  - `admin_removed` is a global access change, recorded and cleared in one transaction, for a trusted administrator who
+    stays ACTIVE but is no longer one (migration 00047). The relay ends the person's `admin` streams on every machine and
+    pushes the directory proof to the online daemons. Their grant and owner streams stay.
+- **Relay.** It copies `StreamHeader.ssh_account` to the target (the prologue binds it) and sets `Welcome.ssh_account`.
+  It reports the account in session reports.
+- **hsulabd (hsulab-cli).**
+  - A tunnel records its account, and the principals helper accepts only that login name.
+  - Rechecks keep a bound tunnel exactly while `(grant, account)` is allowed. Closing root ends `(admin, root)` tunnels
+    only, closing administrator SSH ends `admin` tunnels only, and an individual grant is never touched by either.
+  - An unbound tunnel (a client before v0.20.0) is closed when any account its source allowed at open is taken away
+    (conservative).
+  - `SshdStatus.root_login` reports `sshd -T` `permitrootlogin` for root. Portal offers root only when it is `allowed`.
+    hsulabd never changes sshd for it.
+- **Not supported.**
+  - Administrator access has no expiry (`adminsAllowed` has no `expiresAt`); it lasts until it is turned off.
+  - An unsigned reduction is not acknowledged by the daemon, so clients show it as sent, not applied.
+  - `rootLogin` reads sshd's effective configuration, not a test login: PAM or account rules outside `sshd -T` can
+    still refuse root.
+- **Tests.**
+  - `internal/api/personal_admin_test.go`
+  - `internal/directory/admin_removed_test.go`
+  - `internal/relay/access_change_test.go` (`TestAdminRemovedCutsOnlyAdminStreams`, `TestTargetHeaderKeepsSSHAccount`)

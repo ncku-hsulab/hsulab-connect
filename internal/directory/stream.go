@@ -423,6 +423,10 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		if err != nil {
 			return err
 		}
+		trustedBefore, err := c.admins(ctx, q)
+		if err != nil {
+			return err
+		}
 		if err := c.replaceAll(ctx, q, snap); err != nil {
 			return err
 		}
@@ -469,6 +473,22 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 			} else if n > 0 {
 				c.log.Info("terminal keys revoked: administrator rights reduced", "user", id.String(), "keys", n)
 			}
+		}
+		// A trusted administrator who is still ACTIVE but no longer trusted loses every administrator login at once
+		// (PROTOCOL.md 12.28): admin_removed cuts their "admin" streams at the relay and pushes this proof to the
+		// daemons. Their own grants stay. A user who left ACTIVE is cut entirely by user_disabled below.
+		removed := make([]uuid.UUID, 0)
+		for id := range trustedBefore {
+			if keep[id.String()] && !activeAdmin[id] {
+				removed = append(removed, id)
+			}
+		}
+		sort.Slice(removed, func(i, j int) bool { return removed[i].String() < removed[j].String() })
+		for _, id := range removed {
+			if err := accesschange.AdminRemoved(ctx, q, id); err != nil {
+				return err
+			}
+			c.log.Info("administrator removed: admin logins end", "user", id.String())
 		}
 		// A generation older than the stored one means Portal no longer knows Connect's state (unknown
 		// generation). Portal then rebuilds its routes from the full service set of every machine (P5).

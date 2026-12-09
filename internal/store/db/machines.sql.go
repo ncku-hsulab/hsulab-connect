@@ -731,7 +731,7 @@ func (q *Queries) ListMachineServicesForMachines(ctx context.Context, machineIds
 }
 
 const listMachineSessions = `-- name: ListMachineSessions :many
-SELECT id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out, reported_at FROM machine_sessions
+SELECT id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out, reported_at, account FROM machine_sessions
 WHERE machine_id = $1
   AND ($2::text = '' OR kind = $2::text)
   AND ($3::boolean = false OR (started_at, id) < ($4::timestamptz, $5::uuid))
@@ -778,6 +778,7 @@ func (q *Queries) ListMachineSessions(ctx context.Context, arg ListMachineSessio
 			&i.BytesIn,
 			&i.BytesOut,
 			&i.ReportedAt,
+			&i.Account,
 		); err != nil {
 			return nil, err
 		}
@@ -1614,8 +1615,8 @@ func (q *Queries) UpsertLocalAccount(ctx context.Context, arg UpsertLocalAccount
 }
 
 const upsertMachineSession = `-- name: UpsertMachineSession :exec
-INSERT INTO machine_sessions (id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO machine_sessions (id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out, account)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (id) DO UPDATE SET ended_at = EXCLUDED.ended_at, bytes_in = EXCLUDED.bytes_in,
     bytes_out = EXCLUDED.bytes_out, reported_at = now()
 `
@@ -1632,6 +1633,7 @@ type UpsertMachineSessionParams struct {
 	EndedAt     pgtype.Timestamptz
 	BytesIn     int64
 	BytesOut    int64
+	Account     pgtype.Text
 }
 
 func (q *Queries) UpsertMachineSession(ctx context.Context, arg UpsertMachineSessionParams) error {
@@ -1647,6 +1649,7 @@ func (q *Queries) UpsertMachineSession(ctx context.Context, arg UpsertMachineSes
 		arg.EndedAt,
 		arg.BytesIn,
 		arg.BytesOut,
+		arg.Account,
 	)
 	return err
 }

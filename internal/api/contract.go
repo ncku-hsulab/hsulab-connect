@@ -145,7 +145,9 @@ func (s *Server) machineExtras(ctx context.Context, a access, out map[string]any
 	return nil
 }
 
-// callerGrantID is the caller's applicable grant: "owner", the caller's active grant, or "admin".
+// callerGrantID is the caller's applicable grant for clients before v0.20.0 (sshLogins names every source): "owner",
+// "admin" on a lab machine, the caller's active SSH grant, "admin" where the signed policy lets administrators log
+// in, any other active grant, and finally "admin" for an administrator who sees the machine.
 func (s *Server) callerGrantID(a access) any {
 	if a.owner {
 		return "owner"
@@ -160,6 +162,9 @@ func (s *Server) callerGrantID(a access) any {
 		if granteeMatches(a.caller, g) && grantActive(g, now) && slices.Contains(g.Permissions, permSSH) {
 			return g.ID.String()
 		}
+	}
+	if a.admin && policyAdminLogins(a.machine.PolicyEnvelope) {
+		return "admin"
 	}
 	for _, g := range a.grants {
 		if granteeMatches(a.caller, g) && grantActive(g, now) {
@@ -359,7 +364,7 @@ func (s *Server) listMachineActivity(w http.ResponseWriter, r *http.Request, p p
 		items = append(items, map[string]any{
 			"id": sess.ID.String(), "at": sess.StartedAt.Time, "kind": sess.Kind, "person": person,
 			"service": textOrNil(sess.Service), "device": textOrNil(sess.DeviceKeyID), "deviceLabel": deviceLabel,
-			"grantId": textOrNil(sess.GrantID), "durationSec": dur, "bytesIn": sess.BytesIn, "bytesOut": sess.BytesOut,
+			"grantId": textOrNil(sess.GrantID), "account": textOrNil(sess.Account), "durationSec": dur, "bytesIn": sess.BytesIn, "bytesOut": sess.BytesOut,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next": next})

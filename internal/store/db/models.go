@@ -299,6 +299,7 @@ type MachineSession struct {
 	BytesIn     int64
 	BytesOut    int64
 	ReportedAt  pgtype.Timestamptz
+	Account     pgtype.Text
 }
 
 type MachineTombstone struct {

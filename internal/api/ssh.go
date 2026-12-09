@@ -22,6 +22,8 @@ type sshLogin struct {
 	GrantID string
 	// SameName is true when the account map does not name the caller and Accounts is the same-name default.
 	SameName bool
+	// Source is owner, grant or admin (loginSources).
+	Source string
 }
 
 // principalsFor computes the local accounts a caller may log in as: the accountMap of the signed
@@ -105,14 +107,16 @@ func dedupe(in []string) []string {
 // it only stops a runaway client from signing without end.
 const SSHCertificatesPerHour = 600
 
-// createSSHCertificate handles POST /ssh/certificates: an 8 hour user certificate whose principals
-// come from the signed policy and the caller's grant. Administrators get nothing without a grant, except
-// on a lab machine, where they get the policy's adminsAllowed.sshAccounts under the "admin" pseudo-grant.
+// createSSHCertificate handles POST /ssh/certificates: a one-hour user certificate whose principals come from the
+// signed policy and one source of the caller's access (loginSources). Administrators get the policy's
+// adminsAllowed.sshAccounts under the "admin" pseudo-grant on any machine whose signers allowed it (PROTOCOL.md 12.28).
+// With account, the certificate carries that one account from the first source that allows it.
 func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		MachineID   string `json:"machineId"`
 		PublicKey   string `json:"publicKey"`
 		DeviceKeyID string `json:"deviceKeyId"`
+		Account     string `json:"account"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		s.fail(w, err)
@@ -129,7 +133,7 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 	}
 	ctx := r.Context()
 	q := s.st.Queries()
-	m, login, err := s.sshLoginFor(ctx, q, p, machineID)
+	m, login, err := s.sshLoginFor(ctx, q, p, machineID, body.Account)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -165,7 +169,7 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		s.fail(w, unprocessable("public_key", err.Error()))
 		return
 	}
-	if err := s.audit(ctx, q, p.UserID, &m.ID, "ssh.certificate", grantID, map[string]any{"principals": accounts}); err != nil {
+	if err := s.audit(ctx, q, p.UserID, &m.ID, "ssh.certificate", grantID, map[string]any{"principals": accounts, "source": login.Source}); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -177,10 +181,11 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 	})
 }
 
-// sshLoginFor decides what the caller may log in as on machineID with a Portal certificate: the owner's or a
-// grant's accounts, or on a lab machine the administrators' accounts (12.7). POST /ssh/certificates and
-// POST /terminal-keys share it, so a browser terminal never reaches a machine the CLI could not.
-func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID) (db.Machine, sshLogin, error) {
+// sshLoginFor decides what the caller may log in as on machineID with a Portal certificate: the owner's, a grant's,
+// or the administrators' accounts (loginSources). account names the one account the certificate is for; empty keeps
+// the answer of clients before v0.20.0 (legacyLogin). POST /ssh/certificates and POST /terminal-keys share it, so a
+// browser terminal never reaches a machine the CLI could not.
+func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, account string) (db.Machine, sshLogin, error) {
 	m, err := q.GetMachine(ctx, machineID)
 	if err != nil {
 		if noRows(err) {
@@ -193,7 +198,7 @@ func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, ma
 		return db.Machine{}, sshLogin{}, internalErr(err)
 	}
 	a := decideAccess(p, m, grants, s.now())
-	if !a.owner && !a.hasPerm(permSSH) && !a.labAdmin() {
+	if !a.owner && !a.hasPerm(permSSH) && !a.admin {
 		return db.Machine{}, sshLogin{}, forbidden("ssh_not_granted")
 	}
 	_, doc, err := s.currentState(ctx, q, m, grants)
@@ -205,16 +210,82 @@ func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, ma
 	if !doc.SSH.PortalCert || !doc.SSH.Enabled {
 		return db.Machine{}, sshLogin{}, conflict("portal_cert_not_offered", "Portal-certificate login is not offered on this machine")
 	}
-	login := principalsFor(p, doc, grants, a.owner, s.now())
-	if admin, ok := adminLogin(a, doc); ok {
-		login = admin
-	} else if !a.owner && !a.hasPerm(permSSH) {
+	sources := loginSources(a, doc, s.now())
+	if len(sources) == 0 {
 		return db.Machine{}, sshLogin{}, forbidden("ssh_not_granted")
 	}
+	if account != "" {
+		login, ok := loginForAccount(sources, account)
+		if !ok {
+			return db.Machine{}, sshLogin{}, forbidden("ssh_account_not_granted")
+		}
+		return m, login, nil
+	}
+	login := legacyLogin(a, sources)
 	if len(login.Accounts) == 0 {
 		return db.Machine{}, sshLogin{}, unprocessable("no_principals", "no local account is allowed for this caller")
 	}
 	return m, login, nil
+}
+
+// Sources of an SSH login (PROTOCOL.md 12.28). Every login comes from exactly one: the machine's owner, the caller's
+// own user or role grants, or the administrators' adminsAllowed. A certificate names its source in its key ID
+// (owner, the grant ID, or admin), and hsulabd accepts it only through a tunnel opened for that same source, so taking
+// one source away never ends a login that came through another.
+const (
+	sourceOwner = "owner"
+	sourceGrant = "grant"
+	sourceAdmin = "admin"
+)
+
+// loginSources lists the caller's sources on a machine with their accounts, in order of precedence: owner, grant,
+// admin. The owner's own machine lists only the owner. An administrator gets the admin source only when the signed
+// policy lets administrators log in (adminLogin): a role in Portal alone opens nothing.
+func loginSources(a access, doc policy.MachinePolicy, now time.Time) []sshLogin {
+	var out []sshLogin
+	if a.owner {
+		login := principalsFor(a.caller, doc, a.grants, true, now)
+		login.Source = sourceOwner
+		return append(out, login)
+	}
+	if a.hasPerm(permSSH) {
+		login := principalsFor(a.caller, doc, a.grants, false, now)
+		login.Source = sourceGrant
+		out = append(out, login)
+	}
+	if admin, ok := adminLogin(a, doc); ok {
+		out = append(out, admin)
+	}
+	return out
+}
+
+// loginForAccount picks the first source that allows account and narrows it to that one account.
+func loginForAccount(sources []sshLogin, account string) (sshLogin, bool) {
+	for _, src := range sources {
+		if slices.Contains(src.Accounts, account) {
+			src.Accounts = []string{account}
+			return src, true
+		}
+	}
+	return sshLogin{}, false
+}
+
+// legacyLogin is the answer for a request without an account (clients before v0.20.0): on a lab machine the
+// administrators' login wins, as before; otherwise the first source that has any account, in precedence order.
+func legacyLogin(a access, sources []sshLogin) sshLogin {
+	if a.machine.Kind == kindLab {
+		for _, src := range sources {
+			if src.Source == sourceAdmin {
+				return src
+			}
+		}
+	}
+	for _, src := range sources {
+		if len(src.Accounts) > 0 {
+			return src
+		}
+	}
+	return sources[0]
 }
 
 // terminalSourceAddress is the source-address critical option of terminal certificates: loopback, both families.

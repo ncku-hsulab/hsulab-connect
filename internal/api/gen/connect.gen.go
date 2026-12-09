@@ -428,6 +428,27 @@ func (e EnrollmentStatus) Valid() bool {
 	}
 }
 
+// Defines values for EnrollmentApprovalAdminAccessRootLogin.
+const (
+	EnrollmentApprovalAdminAccessRootLoginAllowed     EnrollmentApprovalAdminAccessRootLogin = "allowed"
+	EnrollmentApprovalAdminAccessRootLoginLessThannil EnrollmentApprovalAdminAccessRootLogin = "<nil>"
+	EnrollmentApprovalAdminAccessRootLoginRefused     EnrollmentApprovalAdminAccessRootLogin = "refused"
+)
+
+// Valid indicates whether the value is a known member of the EnrollmentApprovalAdminAccessRootLogin enum.
+func (e EnrollmentApprovalAdminAccessRootLogin) Valid() bool {
+	switch e {
+	case EnrollmentApprovalAdminAccessRootLoginAllowed:
+		return true
+	case EnrollmentApprovalAdminAccessRootLoginLessThannil:
+		return true
+	case EnrollmentApprovalAdminAccessRootLoginRefused:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EnrollmentApprovalAuthorityType.
 const (
 	EnrollmentApprovalAuthorityTypeLab  EnrollmentApprovalAuthorityType = "lab"
@@ -530,6 +551,27 @@ func (e EnrollmentApprovalRouteHealthHealth) Valid() bool {
 	case EnrollmentApprovalRouteHealthHealthSERVICEDOWN:
 		return true
 	case EnrollmentApprovalRouteHealthHealthUNSPECIFIED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EnrollmentApprovalSshLoginsSource.
+const (
+	EnrollmentApprovalSshLoginsSourceAdmin EnrollmentApprovalSshLoginsSource = "admin"
+	EnrollmentApprovalSshLoginsSourceGrant EnrollmentApprovalSshLoginsSource = "grant"
+	EnrollmentApprovalSshLoginsSourceOwner EnrollmentApprovalSshLoginsSource = "owner"
+)
+
+// Valid indicates whether the value is a known member of the EnrollmentApprovalSshLoginsSource enum.
+func (e EnrollmentApprovalSshLoginsSource) Valid() bool {
+	switch e {
+	case EnrollmentApprovalSshLoginsSourceAdmin:
+		return true
+	case EnrollmentApprovalSshLoginsSourceGrant:
+		return true
+	case EnrollmentApprovalSshLoginsSourceOwner:
 		return true
 	default:
 		return false
@@ -734,6 +776,27 @@ func (e MachineTransport) Valid() bool {
 	}
 }
 
+// Defines values for MachineByNameAdminAccessRootLogin.
+const (
+	MachineByNameAdminAccessRootLoginAllowed     MachineByNameAdminAccessRootLogin = "allowed"
+	MachineByNameAdminAccessRootLoginLessThannil MachineByNameAdminAccessRootLogin = "<nil>"
+	MachineByNameAdminAccessRootLoginRefused     MachineByNameAdminAccessRootLogin = "refused"
+)
+
+// Valid indicates whether the value is a known member of the MachineByNameAdminAccessRootLogin enum.
+func (e MachineByNameAdminAccessRootLogin) Valid() bool {
+	switch e {
+	case MachineByNameAdminAccessRootLoginAllowed:
+		return true
+	case MachineByNameAdminAccessRootLoginLessThannil:
+		return true
+	case MachineByNameAdminAccessRootLoginRefused:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MachineByNameAuthorityType.
 const (
 	MachineByNameAuthorityTypeLab  MachineByNameAuthorityType = "lab"
@@ -842,6 +905,27 @@ func (e MachineByNameRouteHealthHealth) Valid() bool {
 	}
 }
 
+// Defines values for MachineByNameSshLoginsSource.
+const (
+	MachineByNameSshLoginsSourceAdmin MachineByNameSshLoginsSource = "admin"
+	MachineByNameSshLoginsSourceGrant MachineByNameSshLoginsSource = "grant"
+	MachineByNameSshLoginsSourceOwner MachineByNameSshLoginsSource = "owner"
+)
+
+// Valid indicates whether the value is a known member of the MachineByNameSshLoginsSource enum.
+func (e MachineByNameSshLoginsSource) Valid() bool {
+	switch e {
+	case MachineByNameSshLoginsSourceAdmin:
+		return true
+	case MachineByNameSshLoginsSourceGrant:
+		return true
+	case MachineByNameSshLoginsSourceOwner:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MachineByNameTransport.
 const (
 	MachineByNameTransportLessThannil MachineByNameTransport = "<nil>"
@@ -881,6 +965,27 @@ func (e MachineCommandKind) Valid() bool {
 	case MachineCommandKindRestart:
 		return true
 	case MachineCommandKindUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MachineDetailAdminAccessRootLogin.
+const (
+	MachineDetailAdminAccessRootLoginAllowed     MachineDetailAdminAccessRootLogin = "allowed"
+	MachineDetailAdminAccessRootLoginLessThannil MachineDetailAdminAccessRootLogin = "<nil>"
+	MachineDetailAdminAccessRootLoginRefused     MachineDetailAdminAccessRootLogin = "refused"
+)
+
+// Valid indicates whether the value is a known member of the MachineDetailAdminAccessRootLogin enum.
+func (e MachineDetailAdminAccessRootLogin) Valid() bool {
+	switch e {
+	case MachineDetailAdminAccessRootLoginAllowed:
+		return true
+	case MachineDetailAdminAccessRootLoginLessThannil:
+		return true
+	case MachineDetailAdminAccessRootLoginRefused:
 		return true
 	default:
 		return false
@@ -989,6 +1094,27 @@ func (e MachineDetailRouteHealthHealth) Valid() bool {
 	case MachineDetailRouteHealthHealthSERVICEDOWN:
 		return true
 	case MachineDetailRouteHealthHealthUNSPECIFIED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MachineDetailSshLoginsSource.
+const (
+	MachineDetailSshLoginsSourceAdmin MachineDetailSshLoginsSource = "admin"
+	MachineDetailSshLoginsSourceGrant MachineDetailSshLoginsSource = "grant"
+	MachineDetailSshLoginsSourceOwner MachineDetailSshLoginsSource = "owner"
+)
+
+// Valid indicates whether the value is a known member of the MachineDetailSshLoginsSource enum.
+func (e MachineDetailSshLoginsSource) Valid() bool {
+	switch e {
+	case MachineDetailSshLoginsSourceAdmin:
+		return true
+	case MachineDetailSshLoginsSourceGrant:
+		return true
+	case MachineDetailSshLoginsSourceOwner:
 		return true
 	default:
 		return false
@@ -1181,6 +1307,27 @@ func (e SigningRequestDecisionStatus) Valid() bool {
 	case SigningRequestDecisionStatusDENIED:
 		return true
 	case SigningRequestDecisionStatusSIGNED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SshdStatusRootLogin.
+const (
+	SshdStatusRootLoginAllowed     SshdStatusRootLogin = "allowed"
+	SshdStatusRootLoginLessThannil SshdStatusRootLogin = "<nil>"
+	SshdStatusRootLoginRefused     SshdStatusRootLogin = "refused"
+)
+
+// Valid indicates whether the value is a known member of the SshdStatusRootLogin enum.
+func (e SshdStatusRootLogin) Valid() bool {
+	switch e {
+	case SshdStatusRootLoginAllowed:
+		return true
+	case SshdStatusRootLoginLessThannil:
+		return true
+	case SshdStatusRootLoginRefused:
 		return true
 	default:
 		return false
@@ -1622,6 +1769,8 @@ type AccountRemovalStatusStatus string
 
 // ActivitySession defines model for ActivitySession.
 type ActivitySession struct {
+	// Account SSH only: the local account the tunnel was bound to. Null for other kinds and for tunnels from clients before v0.20.0.
+	Account  *string   `json:"account"`
 	At       time.Time `json:"at"`
 	BytesIn  int       `json:"bytesIn"`
 	BytesOut int       `json:"bytesOut"`
@@ -1631,12 +1780,14 @@ type ActivitySession struct {
 	DeviceLabel *string `json:"deviceLabel"`
 
 	// DurationSec Null while the session is open.
-	DurationSec *int                `json:"durationSec"`
-	GrantId     *openapi_types.UUID `json:"grantId"`
-	Id          openapi_types.UUID  `json:"id"`
-	Kind        string              `json:"kind"`
-	Person      string              `json:"person"`
-	Service     *string             `json:"service"`
+	DurationSec *int `json:"durationSec"`
+
+	// GrantId The source the session came through: owner, admin (an administrator's login, PROTOCOL.md 12.28) or a grant ID.
+	GrantId *string            `json:"grantId"`
+	Id      openapi_types.UUID `json:"id"`
+	Kind    string             `json:"kind"`
+	Person  string             `json:"person"`
+	Service *string            `json:"service"`
 }
 
 // ApproveEnrollmentRequest defines model for ApproveEnrollmentRequest.
@@ -1991,9 +2142,19 @@ type EnrollmentStatus string
 
 // EnrollmentApproval defines model for EnrollmentApproval.
 type EnrollmentApproval struct {
-	Addresses            []string `json:"addresses"`
-	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
-	Arch                 *string  `json:"arch"`
+	Addresses []string `json:"addresses"`
+
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+	AdminAccess *struct {
+		Accounts   []string                                `json:"accounts"`
+		Forward    bool                                    `json:"forward"`
+		PortalCert bool                                    `json:"portalCert"`
+		Root       bool                                    `json:"root"`
+		RootLogin  *EnrollmentApprovalAdminAccessRootLogin `json:"rootLogin"`
+		SshEnabled bool                                    `json:"sshEnabled"`
+	} `json:"adminAccess"`
+	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
+	Arch                 *string `json:"arch"`
 
 	// Authority Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b).
 	Authority *struct {
@@ -2092,10 +2253,21 @@ type EnrollmentApproval struct {
 	// SshLogin The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
 	SshLogin *SshLogin `json:"sshLogin"`
 
+	// SshLogins Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators' accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
+	SshLogins *[]struct {
+		Accounts        []string                          `json:"accounts"`
+		GrantId         string                            `json:"grantId"`
+		SameNameDefault bool                              `json:"sameNameDefault"`
+		Source          EnrollmentApprovalSshLoginsSource `json:"source"`
+	} `json:"sshLogins,omitempty"`
+
 	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
 	Sshd      *SshdStatus                  `json:"sshd"`
 	Transport *EnrollmentApprovalTransport `json:"transport"`
 }
+
+// EnrollmentApprovalAdminAccessRootLogin defines model for EnrollmentApproval.AdminAccess.RootLogin.
+type EnrollmentApprovalAdminAccessRootLogin string
 
 // EnrollmentApprovalAuthorityType defines model for EnrollmentApproval.Authority.Type.
 type EnrollmentApprovalAuthorityType string
@@ -2111,6 +2283,9 @@ type EnrollmentApprovalPermissions string
 
 // EnrollmentApprovalRouteHealthHealth defines model for EnrollmentApproval.RouteHealth.Health.
 type EnrollmentApprovalRouteHealthHealth string
+
+// EnrollmentApprovalSshLoginsSource defines model for EnrollmentApproval.SshLogins.Source.
+type EnrollmentApprovalSshLoginsSource string
 
 // EnrollmentApprovalTransport defines model for EnrollmentApproval.Transport.
 type EnrollmentApprovalTransport string
@@ -2331,9 +2506,19 @@ type MachineAccount struct {
 
 // MachineByName The MachineDetail of the matched machine (the same view as GET /machines/{id}), plus redirectedFrom.
 type MachineByName struct {
-	Addresses            []string `json:"addresses"`
-	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
-	Arch                 *string  `json:"arch"`
+	Addresses []string `json:"addresses"`
+
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+	AdminAccess *struct {
+		Accounts   []string                           `json:"accounts"`
+		Forward    bool                               `json:"forward"`
+		PortalCert bool                               `json:"portalCert"`
+		Root       bool                               `json:"root"`
+		RootLogin  *MachineByNameAdminAccessRootLogin `json:"rootLogin"`
+		SshEnabled bool                               `json:"sshEnabled"`
+	} `json:"adminAccess"`
+	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
+	Arch                 *string `json:"arch"`
 
 	// Authority Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b).
 	Authority *struct {
@@ -2428,10 +2613,21 @@ type MachineByName struct {
 	// SshLogin The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
 	SshLogin *SshLogin `json:"sshLogin"`
 
+	// SshLogins Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators' accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
+	SshLogins *[]struct {
+		Accounts        []string                     `json:"accounts"`
+		GrantId         string                       `json:"grantId"`
+		SameNameDefault bool                         `json:"sameNameDefault"`
+		Source          MachineByNameSshLoginsSource `json:"source"`
+	} `json:"sshLogins,omitempty"`
+
 	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
 	Sshd      *SshdStatus             `json:"sshd"`
 	Transport *MachineByNameTransport `json:"transport"`
 }
+
+// MachineByNameAdminAccessRootLogin defines model for MachineByName.AdminAccess.RootLogin.
+type MachineByNameAdminAccessRootLogin string
 
 // MachineByNameAuthorityType defines model for MachineByName.Authority.Type.
 type MachineByNameAuthorityType string
@@ -2447,6 +2643,9 @@ type MachineByNamePermissions string
 
 // MachineByNameRouteHealthHealth defines model for MachineByName.RouteHealth.Health.
 type MachineByNameRouteHealthHealth string
+
+// MachineByNameSshLoginsSource defines model for MachineByName.SshLogins.Source.
+type MachineByNameSshLoginsSource string
 
 // MachineByNameTransport defines model for MachineByName.Transport.
 type MachineByNameTransport string
@@ -2471,9 +2670,19 @@ type MachineCommandAccepted struct {
 
 // MachineDetail defines model for MachineDetail.
 type MachineDetail struct {
-	Addresses            []string `json:"addresses"`
-	AppliedPolicyVersion *int64   `json:"appliedPolicyVersion"`
-	Arch                 *string  `json:"arch"`
+	Addresses []string `json:"addresses"`
+
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+	AdminAccess *struct {
+		Accounts   []string                           `json:"accounts"`
+		Forward    bool                               `json:"forward"`
+		PortalCert bool                               `json:"portalCert"`
+		Root       bool                               `json:"root"`
+		RootLogin  *MachineDetailAdminAccessRootLogin `json:"rootLogin"`
+		SshEnabled bool                               `json:"sshEnabled"`
+	} `json:"adminAccess"`
+	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
+	Arch                 *string `json:"arch"`
 
 	// Authority Who controls the machine now: a user (PERSONAL) or the lab (LAB). Null in limited views (PROTOCOL.md 12.1b).
 	Authority *struct {
@@ -2565,10 +2774,21 @@ type MachineDetail struct {
 	// SshLogin The local accounts the caller's Portal SSH certificate would carry (POST /ssh/certificates principals), or null when the caller has no SSH access. Present in limited views too (PROTOCOL.md 12.5).
 	SshLogin *SshLogin `json:"sshLogin"`
 
+	// SshLogins Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators' accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
+	SshLogins *[]struct {
+		Accounts        []string                     `json:"accounts"`
+		GrantId         string                       `json:"grantId"`
+		SameNameDefault bool                         `json:"sameNameDefault"`
+		Source          MachineDetailSshLoginsSource `json:"source"`
+	} `json:"sshLogins,omitempty"`
+
 	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
 	Sshd      *SshdStatus             `json:"sshd"`
 	Transport *MachineDetailTransport `json:"transport"`
 }
+
+// MachineDetailAdminAccessRootLogin defines model for MachineDetail.AdminAccess.RootLogin.
+type MachineDetailAdminAccessRootLogin string
 
 // MachineDetailAuthorityType defines model for MachineDetail.Authority.Type.
 type MachineDetailAuthorityType string
@@ -2584,6 +2804,9 @@ type MachineDetailPermissions string
 
 // MachineDetailRouteHealthHealth defines model for MachineDetail.RouteHealth.Health.
 type MachineDetailRouteHealthHealth string
+
+// MachineDetailSshLoginsSource defines model for MachineDetail.SshLogins.Source.
+type MachineDetailSshLoginsSource string
 
 // MachineDetailTransport defines model for MachineDetail.Transport.
 type MachineDetailTransport string
@@ -2994,6 +3217,9 @@ type SshCertificate struct {
 
 // SshCertificateRequest defines model for SshCertificateRequest.
 type SshCertificateRequest struct {
+	// Account The one local account the certificate is for (PROTOCOL.md 12.28). The certificate then carries only it, from the first source that allows it: owner, the caller's grants, the administrators' accounts. The key ID names that source. 403 `ssh_account_not_granted` when no source allows it. Without it, the answer of clients before v0.20.0: the first source with any account (administrators first on a lab machine).
+	Account *string `json:"account,omitempty"`
+
 	// DeviceKeyId A device key or a terminal key (`TerminalKeyRegistered.id`).
 	DeviceKeyId openapi_types.UUID `json:"deviceKeyId"`
 	MachineId   openapi_types.UUID `json:"machineId"`
@@ -3032,7 +3258,13 @@ type SshdStatus struct {
 	// LoginAccounts The machine's ordinary login accounts (usernames only, sorted, at most 200), for choosing an account in the sheet. Null when the daemon did not list them (an older daemon) or the caller does not manage the machine: the owner, a signer of its policy, and an administrator of a lab machine. A convenience, never an authorization.
 	LoginAccounts *[]string  `json:"loginAccounts"`
 	ReportedAt    *time.Time `json:"reportedAt"`
+
+	// RootLogin Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when the daemon did not report it (older than v0.20.0, or sshd -T failed). hsulabd never changes it.
+	RootLogin *SshdStatusRootLogin `json:"rootLogin"`
 }
+
+// SshdStatusRootLogin Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when the daemon did not report it (older than v0.20.0, or sshd -T failed). hsulabd never changes it.
+type SshdStatusRootLogin string
 
 // TerminalKeyRegistered defines model for TerminalKeyRegistered.
 type TerminalKeyRegistered struct {

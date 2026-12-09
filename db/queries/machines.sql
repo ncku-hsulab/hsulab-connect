@@ -188,8 +188,8 @@ ON CONFLICT (user_id, machine_id, service) DO UPDATE SET enabled = EXCLUDED.enab
 SELECT * FROM user_service_mounts WHERE user_id = @user_id;
 
 -- name: UpsertMachineSession :exec
-INSERT INTO machine_sessions (id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out)
-VALUES (@id, @machine_id, @user_id, @device_key_id, @grant_id, @kind, @service, @started_at, @ended_at, @bytes_in, @bytes_out)
+INSERT INTO machine_sessions (id, machine_id, user_id, device_key_id, grant_id, kind, service, started_at, ended_at, bytes_in, bytes_out, account)
+VALUES (@id, @machine_id, @user_id, @device_key_id, @grant_id, @kind, @service, @started_at, @ended_at, @bytes_in, @bytes_out, @account)
 ON CONFLICT (id) DO UPDATE SET ended_at = EXCLUDED.ended_at, bytes_in = EXCLUDED.bytes_in,
     bytes_out = EXCLUDED.bytes_out, reported_at = now();
 

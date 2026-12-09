@@ -20,13 +20,14 @@ import (
 )
 
 // listedPermissions are the permissions a machine view shows the caller (the "permissions" field). Decisions never
-// read this list; they use a.perms and adminLogin. A current administrator whose lab machine offers admin logins
-// is shown SSH, because clients that gate SSH on this list (CLI v0.1.23) would otherwise refuse them (PROTOCOL.md 12.7).
+// read this list; they use a.perms and adminLogin. A current administrator on a machine that offers admin logins (a
+// lab machine, or a personal machine whose owner signed it) is shown SSH, because clients that gate SSH on this list
+// (CLI v0.1.23) would otherwise refuse them (PROTOCOL.md 12.7, 12.28).
 //
 // adminLogins is whether the current version lets administrators log in (adminLogin, read from the policy).
 func listedPermissions(a access, adminLogins bool) []string {
 	out := append([]string{}, a.perms...)
-	if a.labAdmin() && adminLogins && !slices.Contains(out, permSSH) {
+	if a.admin && adminLogins && !slices.Contains(out, permSSH) {
 		out = append(out, permSSH)
 	}
 	return out
@@ -202,8 +203,10 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 	out["authority"] = nil
 	out["pendingAuthorityChange"] = nil
 	// SSH readiness is shown to anyone who may log in, a limited view included (PROTOCOL.md 12.5).
-	login, logins := sshLoginJSON(a, s.now())
+	login, logins, sources := sshLoginJSON(a, s.now())
 	out["sshLogin"] = login
+	out["sshLogins"] = sources
+	out["adminAccess"] = adminAccessJSON(a)
 	out["sshd"] = nil
 	if a.full || login != nil {
 		out["sshd"] = sshdJSON(a, logins)

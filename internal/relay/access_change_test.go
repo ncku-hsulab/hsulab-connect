@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 )
 
@@ -24,6 +25,7 @@ func changeFixtures(mid, grantA, grantB, user string) map[string]changeFixture {
 		accesschange.KindGrantRevoked:         {true, map[string]any{"grantId": grantA}},
 		accesschange.KindGrantExpired:         {true, map[string]any{"grantId": grantB}},
 		accesschange.KindUserDisabled:         {false, map[string]any{"userId": user}},
+		accesschange.KindAdminRemoved:         {false, map[string]any{"userId": user}},
 		accesschange.KindMachineRemoved:       {true, nil},
 		accesschange.KindDisableSSH:           {true, nil},
 		accesschange.KindDisablePortalCert:    {true, nil},
@@ -215,5 +217,38 @@ func TestWelcomeReplayCoversKeysGrantsAndReductions(t *testing.T) {
 		if !isPolicyChange(rd.kind) {
 			t.Fatalf("reduction replay carries %s", rd.kind)
 		}
+	}
+}
+
+// TestAdminRemovedCutsOnlyAdminStreams (PROTOCOL.md 12.28): a former administrator's streams under the "admin"
+// pseudo-grant end on every machine; the same person's grant and owner streams, and other administrators, stay.
+func TestAdminRemovedCutsOnlyAdminStreams(t *testing.T) {
+	match := adminPipesOf("u1")
+	for _, tc := range []struct {
+		p    *pipe
+		want bool
+	}{
+		{&pipe{userID: "u1", grantID: "admin", machineID: "m1"}, true},
+		{&pipe{userID: "u1", grantID: "admin", machineID: "m2", kind: controlv1.StreamHeader_KIND_FORWARD}, true},
+		{&pipe{userID: "u1", grantID: uuidOf(50), machineID: "m1"}, false},
+		{&pipe{userID: "u1", grantID: "owner", machineID: "m1"}, false},
+		{&pipe{userID: "u2", grantID: "admin", machineID: "m1"}, false},
+	} {
+		if got := match(tc.p); got != tc.want {
+			t.Fatalf("pipe %s/%s: cut %v, want %v", tc.p.userID, tc.p.grantID, got, tc.want)
+		}
+	}
+}
+
+// TestTargetHeaderKeepsSSHAccount: the relay passes the SSH login account to the target unchanged, so the prologue the
+// client bound matches (PROTOCOL.md 12.28), and it still replaces the requester and drops the target machine.
+func TestTargetHeaderKeepsSSHAccount(t *testing.T) {
+	h := &controlv1.StreamHeader{
+		Kind: controlv1.StreamHeader_KIND_SSH, Port: 22, GrantId: "admin", SshAccount: "root", TargetMachineId: "m1",
+		Requester: &controlv1.Requester{UserId: "forged", DeviceKeyId: "forged"},
+	}
+	got := targetHeader(h, "u1", "k1")
+	if got.GetSshAccount() != "root" || got.GetTargetMachineId() != "" || got.GetRequester().GetUserId() != "u1" || got.GetGrantId() != "admin" {
+		t.Fatalf("target header %v", got)
 	}
 }

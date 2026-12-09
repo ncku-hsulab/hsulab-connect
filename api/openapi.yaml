@@ -2085,8 +2085,10 @@ paths:
       operationId: createSshCertificate
       summary: "Sign the caller's SSH public key for one machine (8 hours)."
       description: |
-        Principals are the local accounts allowed by the machine's signed policy and the caller's
-        grant. The key ID is `userId:grantId:deviceKeyId`. The server refuses when the machine has
+        Principals are the local accounts allowed by the machine's signed policy and one source of the caller's
+        access: owner, the caller's grants, or the administrators' `adminsAllowed.sshAccounts` where the policy's
+        signers allowed them, on a lab or a personal machine (PROTOCOL.md 12.28). The key ID is
+        `userId:grantId:deviceKeyId`, with grantId `owner`, `admin` or the grant ID. The server refuses when the machine has
         Portal-certificate login disabled. `deviceKeyId` is required: the row ID of an active CLI or Passkey
         device key of the caller, or of a live terminal key of the caller for this machine (PROTOCOL.md 12.8). The
         certificate is bound to that key: hsulabd accepts it only through a tunnel that key opened (12.22). Without
@@ -2525,6 +2527,37 @@ components:
               oneOf:
                 - type: "null"
                 - {$ref: "#/components/schemas/SshLogin"}
+            sshLogins:
+              description: >-
+                Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the
+                caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators'
+                accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
+              type: array
+              items:
+                type: object
+                required: [source, grantId, accounts, sameNameDefault]
+                properties:
+                  source: {type: string, enum: [owner, grant, admin]}
+                  grantId: {type: string}
+                  accounts: {type: array, items: {type: string}}
+                  sameNameDefault: {type: boolean}
+            adminAccess:
+              description: >-
+                The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and
+                before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list;
+                forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the
+                daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+              oneOf:
+                - type: "null"
+                - type: object
+                  required: [sshEnabled, portalCert, accounts, root, forward, rootLogin]
+                  properties:
+                    sshEnabled: {type: boolean}
+                    portalCert: {type: boolean}
+                    accounts: {type: array, items: {type: string}}
+                    root: {type: boolean}
+                    forward: {type: boolean}
+                    rootLogin: {type: [string, "null"], enum: [allowed, refused, null]}
             sshd:
               description: >-
                 The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in
@@ -2644,6 +2677,12 @@ components:
             sheet. Null when the daemon did not list them (an older daemon) or the caller does not manage the machine:
             the owner, a signer of its policy, and an administrator of a lab machine. A convenience, never an authorization.
           items: {type: string}
+        rootLogin:
+          type: [string, "null"]
+          enum: [allowed, refused, null]
+          description: >-
+            Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when
+            the daemon did not report it (older than v0.20.0, or sshd -T failed). hsulabd never changes it.
         reportedAt: {type: [string, "null"], format: date-time}
 
     MachinePolicySummary:
@@ -2965,7 +3004,8 @@ components:
         service: {type: [string, "null"]}
         device: {type: [string, "null"]}
         deviceLabel: {type: [string, "null"], description: "Label of the device that the session used."}
-        grantId: {type: [string, "null"], format: uuid}
+        grantId: {type: [string, "null"], description: "The source the session came through: owner, admin (an administrator's login, PROTOCOL.md 12.28) or a grant ID."}
+        account: {type: [string, "null"], description: "SSH only: the local account the tunnel was bound to. Null for other kinds and for tunnels from clients before v0.20.0."}
         durationSec: {type: [integer, "null"], minimum: 0, description: "Null while the session is open."}
         bytesIn: {type: integer, minimum: 0}
         bytesOut: {type: integer, minimum: 0}
@@ -3589,6 +3629,14 @@ components:
           type: string
           description: OpenSSH public key line (ed25519 or ecdsa-sha2-nistp256).
         deviceKeyId: {type: string, format: uuid, description: "A device key or a terminal key (`TerminalKeyRegistered.id`)."}
+        account:
+          type: string
+          maxLength: 32
+          description: >-
+            The one local account the certificate is for (PROTOCOL.md 12.28). The certificate then carries only it, from the
+            first source that allows it: owner, the caller's grants, the administrators' accounts. The key ID names that
+            source. 403 `ssh_account_not_granted` when no source allows it. Without it, the answer of clients before
+            v0.20.0: the first source with any account (administrators first on a lab machine).
 
     SshCertificate:
       type: object

@@ -45,6 +45,7 @@ func changeCases(machine, grantee uuid.UUID) map[string]accesschange.Change {
 		accesschange.KindGrantRevoked:   {MachineID: machine, GrantID: uuid.New()},
 		accesschange.KindGrantExpired:   {MachineID: machine, GrantID: uuid.New()},
 		accesschange.KindUserDisabled:   {UserID: grantee},
+		accesschange.KindAdminRemoved:   {UserID: grantee},
 		accesschange.KindMachineRemoved: {MachineID: machine},
 
 		accesschange.KindDisableSSH:           {MachineID: machine},
