@@ -3,6 +3,7 @@ package adminroster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/google/uuid"
@@ -24,6 +25,12 @@ type KeyRecord struct {
 	Envelope []byte
 	// Unsigned is the reason an unsigned revocation has no envelope (legacy, directory, reset). Empty when signed.
 	Unsigned string
+	// RowID is the revoked key's row, which a signed document is attached to.
+	RowID uuid.UUID
+	// RootKeyID is the chain root of the revoked key's generation, and Links the chain proof of that generation (every
+	// row's link envelope, in chain order). An administrator signs the document with these as its chain proof (C-1).
+	RootKeyID string
+	Links     []policy.Envelope
 }
 
 // LoadRevokedKeys returns every revoked key of every chain (carried-over rows are not revocations), in user and chain order.
@@ -60,9 +67,22 @@ func LoadRevokedKeys(ctx context.Context, q *db.Queries) ([]KeyRecord, error) {
 		if err != nil {
 			return nil, err
 		}
+		root, ok := chainRoot(chain)
+		if !ok {
+			return nil, errors.New("a revoked key's generation has no root")
+		}
+		links := make([]policy.Envelope, 0, len(chain))
+		for _, r := range chain {
+			env, err := policy.DecodeEnvelope(r.LinkEnvelope)
+			if err != nil {
+				return nil, err
+			}
+			links = append(links, env)
+		}
 		out = append(out, KeyRecord{
 			UserID: k.UserID, KeyID: policy.KeyIDFor(k.PublicKey), ChainSeq: uint64(seq), //nolint:gosec // chain positions are small counters
 			HeadHash: head, Envelope: k.RevocationEnvelope, Unsigned: k.RevocationUnsignedReason.String,
+			RowID: k.ID, RootKeyID: root, Links: links,
 		})
 	}
 	return out, nil
@@ -164,4 +184,14 @@ func compareKeyIDs(a, b string) int {
 		return 1
 	}
 	return 0
+}
+
+// chainRoot returns the key ID of the chain's root row (chain position 0), or false when the rows have none.
+func chainRoot(rows []db.UserDeviceKey) (string, bool) {
+	for _, k := range rows {
+		if k.ChainSeq == 0 {
+			return policy.KeyIDFor(k.PublicKey), true
+		}
+	}
+	return "", false
 }

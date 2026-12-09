@@ -215,17 +215,23 @@ func (t *Trust) TrustedPins(ctx context.Context, q *db.Queries) ([]policy.Signer
 	if err != nil {
 		return nil, err
 	}
+	return rootMatchedPins(pins, doc), nil
+}
+
+// rootMatchedPins keeps the pins whose root is the root the roster names for that user (H-7). A pin for a user the roster
+// does not name, or whose root differs from the named one, is dropped.
+func rootMatchedPins(pins []policy.SignerChain, doc policy.AdminRoster) []policy.SignerChain {
 	named := map[string]string{}
 	for _, a := range doc.Admins {
 		named[a.UserID] = a.RootKeyID
 	}
-	out := pins[:0]
+	out := make([]policy.SignerChain, 0, len(pins))
 	for _, p := range pins {
 		if named[p.UserID] == p.RootKeyID {
 			out = append(out, p)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // TrustedAdmins returns the users the verified roster trusts as administrators: the candidates whose pins pass Pins. It

@@ -334,18 +334,14 @@ func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, viewer 
 		return
 	}
 	pending := adminroster.PendingRevokedSigners(listed, history, records)
-	// Unsigned revocations (legacy rows, and any system path before C-2): listed with the preview data an administrator
-	// needs to sign a document for them. They are not delivered to daemons or Portal until signed.
-	unsigned := []map[string]any{}
-	for _, rec := range records {
-		if rec.Envelope != nil {
-			continue
-		}
-		unsigned = append(unsigned, map[string]any{
-			"userId": rec.UserID.String(), "keyId": rec.KeyID, "revokedAtChainSeq": rec.ChainSeq,
-			"revokedAtHeadHash": rec.HeadHash, "reason": rec.Unsigned,
-		})
+	// Unsigned revocations (legacy rows, and any system path before C-2): listed with the document template and the chain
+	// proofs an administrator needs to sign one. They are not delivered to daemons or Portal until signed.
+	rosterNow, err := s.currentRosterOrZero(ctx, s.st.Queries())
+	if err != nil {
+		s.fail(w, err)
+		return
 	}
+	unsigned := s.unsignedRevocationsView(ctx, records, rosterNow, &viewer)
 	waiting, err := s.pendingRosterView(ctx, s.st.Queries(), &viewer)
 	if err != nil {
 		s.fail(w, err)

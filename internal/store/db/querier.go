@@ -12,8 +12,13 @@ import (
 )
 
 type Querier interface {
+	// Accepts a signed machine report only above the last accepted sequence (replays and reordering are refused).
+	AdvanceMachineReportSeq(ctx context.Context, arg AdvanceMachineReportSeqParams) (int64, error)
 	// The person approves a pending confirmation within its two minutes. Zero rows: not pending, not theirs, or expired.
 	ApproveAccountConfirmation(ctx context.Context, arg ApproveAccountConfirmationParams) (int64, error)
+	// Stores a signed hsulab.key-revocation/1 document for a revocation that has none (legacy, directory, reset). The reason is
+	// cleared: the row is then a signed revocation.
+	AttachRevocationDocument(ctx context.Context, arg AttachRevocationDocumentParams) (int64, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no feed item announces it, and the key stays trusted through its new row.
 	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
@@ -193,6 +198,9 @@ type Querier interface {
 	// The live chain keys among key_hashes (hex SHA-256 of the public key) that belong to automation accounts
 	// (directory_users.automation). An upload they signed queues connect.automation_signed (PROTOCOL.md 6, P3).
 	ListAutomationSignerKeys(ctx context.Context, keyHashes []string) ([]ListAutomationSignerKeysRow, error)
+	// Each user's current chain root: the root row of the newest chain generation. Pushed to Portal (chainRoots), which signs
+	// it into the directory snapshot; a daemon accepts a chain only when its root is this one (restrictive filter).
+	ListCurrentChainRoots(ctx context.Context) ([]ListCurrentChainRootsRow, error)
 	// The live chain: the newest generation only. Older generations were replaced by a chain reset.
 	ListDeviceKeysForUser(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error)
 	ListDeviceKeysForUserAllGenerations(ctx context.Context, userID uuid.UUID) ([]UserDeviceKey, error)

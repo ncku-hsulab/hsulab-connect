@@ -2252,6 +2252,58 @@ paths:
               schema: {$ref: "#/components/schemas/Problem"}
         default: {$ref: "#/components/responses/Error"}
 
+  /admin-roster/unsigned-revocations/{keyId}:
+    post:
+      tags: [admin-roster]
+      operationId: submitUnsignedRevocation
+      summary: "Attach a signed key-revocation document to a revocation that has none (administrators only)."
+      description: |
+        Body is `{"document": Envelope}`: a hsulab.key-revocation/1 document for the key `keyId`, signed as an administrator
+        revocation (a current administrator's Passkey) with the chain proofs listed by GET /admin-roster
+        (`unsignedRevocations[].chains`). Connect verifies it with VerifyKeyRevocation against the current roster and the
+        revoked user's generation pin, and checks the user, key and chain position against the stored row. The signed
+        document then replaces the unsigned reason, so the revocation is delivered to daemons and Portal.
+      parameters:
+        - {name: keyId, in: path, required: true, schema: {type: string}}
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document]
+              properties:
+                document: {$ref: "#/components/schemas/Envelope"}
+      responses:
+        "201":
+          description: The document is attached.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyId, signed]
+                properties:
+                  keyId: {type: string}
+                  signed: {type: boolean, enum: [true]}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: "`revocation_already_signed`, or a roster trust state that cannot be used now."
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "422":
+          description: "`revocation_document_invalid` or `revocation_position_mismatch`."
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        default: {$ref: "#/components/responses/Error"}
+
   /join-tokens:
     get:
       tags: [join-tokens]
@@ -3087,6 +3139,8 @@ components:
               revokedAtChainSeq: {type: integer, minimum: 0}
               revokedAtHeadHash: {type: string}
               reason: {type: string, enum: [legacy, directory, reset, carried]}
+              document: {type: object, description: "Document template at this row's position (hsulab.key-revocation/1 payload fields, IssuedAt set to now). Sign it, then submit the envelope."}
+              chains: {type: array, description: "Chain proofs for the envelope: the revoked key's generation, and the caller's own chain when the caller is a roster administrator.", items: {$ref: "#/components/schemas/ChainProof"}}
 
     AdminRosterPending:
       type: object

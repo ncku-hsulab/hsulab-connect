@@ -51,6 +51,23 @@ SET revoked_at = now(),
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
 
+-- name: AttachRevocationDocument :execrows
+-- Stores a signed hsulab.key-revocation/1 document for a revocation that has none (legacy, directory, reset). The reason is
+-- cleared: the row is then a signed revocation.
+UPDATE user_device_keys
+SET revocation_envelope = @revocation_envelope,
+    revocation_unsigned_reason = NULL
+WHERE id = @id AND revoked_at IS NOT NULL AND revocation_envelope IS NULL;
+
+-- name: ListCurrentChainRoots :many
+-- Each user's current chain root: the root row of the newest chain generation. Pushed to Portal (chainRoots), which signs
+-- it into the directory snapshot; a daemon accepts a chain only when its root is this one (restrictive filter).
+SELECT k.user_id, k.public_key, k.chain_generation
+FROM user_device_keys k
+WHERE k.chain_seq = 0
+  AND k.chain_generation = (SELECT max(g.chain_generation) FROM user_device_keys g WHERE g.user_id = k.user_id)
+ORDER BY k.user_id;
+
 -- name: ListRevokedDeviceKeys :many
 -- Revoked device keys (carried-over rows are not revocations, see CarryDeviceKey), in chain order per user.
 SELECT * FROM user_device_keys

@@ -12,6 +12,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const attachRevocationDocument = `-- name: AttachRevocationDocument :execrows
+UPDATE user_device_keys
+SET revocation_envelope = $1,
+    revocation_unsigned_reason = NULL
+WHERE id = $2 AND revoked_at IS NOT NULL AND revocation_envelope IS NULL
+`
+
+type AttachRevocationDocumentParams struct {
+	RevocationEnvelope []byte
+	ID                 uuid.UUID
+}
+
+// Stores a signed hsulab.key-revocation/1 document for a revocation that has none (legacy, directory, reset). The reason is
+// cleared: the row is then a signed revocation.
+func (q *Queries) AttachRevocationDocument(ctx context.Context, arg AttachRevocationDocumentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, attachRevocationDocument, arg.RevocationEnvelope, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const carryDeviceKey = `-- name: CarryDeviceKey :one
 UPDATE user_device_keys
 SET revoked_at = now(),
@@ -631,6 +653,42 @@ func (q *Queries) ListAutomationSignerKeys(ctx context.Context, keyHashes []stri
 	for rows.Next() {
 		var i ListAutomationSignerKeysRow
 		if err := rows.Scan(&i.UserID, &i.Label, &i.KeyHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCurrentChainRoots = `-- name: ListCurrentChainRoots :many
+SELECT k.user_id, k.public_key, k.chain_generation
+FROM user_device_keys k
+WHERE k.chain_seq = 0
+  AND k.chain_generation = (SELECT max(g.chain_generation) FROM user_device_keys g WHERE g.user_id = k.user_id)
+ORDER BY k.user_id
+`
+
+type ListCurrentChainRootsRow struct {
+	UserID          uuid.UUID
+	PublicKey       []byte
+	ChainGeneration int32
+}
+
+// Each user's current chain root: the root row of the newest chain generation. Pushed to Portal (chainRoots), which signs
+// it into the directory snapshot; a daemon accepts a chain only when its root is this one (restrictive filter).
+func (q *Queries) ListCurrentChainRoots(ctx context.Context) ([]ListCurrentChainRootsRow, error) {
+	rows, err := q.db.Query(ctx, listCurrentChainRoots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCurrentChainRootsRow{}
+	for rows.Next() {
+		var i ListCurrentChainRootsRow
+		if err := rows.Scan(&i.UserID, &i.PublicKey, &i.ChainGeneration); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

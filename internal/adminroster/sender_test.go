@@ -55,7 +55,7 @@ func TestFlushSendsWholeChainAscending(t *testing.T) {
 	if wait := s.Flush(ctx); wait != 0 {
 		t.Fatalf("wait %v after a delivered chain", wait)
 	}
-	if len(portal.paths) != 2 || portal.paths[0] != "/api/v1/connect-bridge/admin-roster" || portal.paths[1] != adminroster.RevocationPath {
+	if len(portal.paths) != 3 || portal.paths[0] != "/api/v1/connect-bridge/admin-roster" || portal.paths[1] != adminroster.RevocationPath || portal.paths[2] != adminroster.ChainRootsPath {
 		t.Fatalf("posts %v", portal.paths)
 	}
 	var rev adminroster.RevocationBody
@@ -84,8 +84,8 @@ func TestNothingStoredSendsNothing(t *testing.T) {
 		t.Fatalf("wait %v with no roster", wait)
 	}
 	// With nothing stored the revocation body is still the full set: an empty one. Portal treats the set as authoritative.
-	if len(portal.paths) != 1 || portal.paths[0] != adminroster.RevocationPath {
-		t.Fatalf("posts %v with no roster stored, want one revocation post", portal.paths)
+	if len(portal.paths) != 2 || portal.paths[0] != adminroster.RevocationPath || portal.paths[1] != adminroster.ChainRootsPath {
+		t.Fatalf("posts %v with no roster stored, want the revocation and chain-root sets", portal.paths)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestRefusedCredentialPausesAndRetries(t *testing.T) {
 	}
 	clock = clock.Add(2 * time.Minute)
 	portal.status = http.StatusOK
-	if wait := s.Flush(ctx); wait != 0 || len(portal.paths) != 4 {
+	if wait := s.Flush(ctx); wait != 0 || len(portal.paths) != 5 {
 		t.Fatalf("delivery after a 400 was not retried: wait %v posts %d", wait, len(portal.paths))
 	}
 }
@@ -143,7 +143,7 @@ func TestSenderNeverPushesAnUnverifiableChain(t *testing.T) {
 			t.Fatalf("an unverifiable roster chain was pushed: %v", portal.paths)
 		}
 	}
-	if len(portal.paths) != 1 || portal.paths[0] != adminroster.RevocationPath {
-		t.Fatalf("posts %v, want the revocation set only", portal.paths)
+	if len(portal.paths) != 2 || portal.paths[0] != adminroster.RevocationPath || portal.paths[1] != adminroster.ChainRootsPath {
+		t.Fatalf("posts %v, want the revocation and chain-root sets only", portal.paths)
 	}
 }

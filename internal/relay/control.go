@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"math"
 	"time"
@@ -303,6 +304,13 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 		r.uplink.report(map[string]any{
 			"type": "policy_result", "machineId": c.machineID, "version": body.PolicyResult.GetVersion(),
 			"ok": body.PolicyResult.GetOk(), "errorCode": body.PolicyResult.GetErrorCode(), "at": nowString(),
+		})
+	case *controlv1.Envelope_MachineReport:
+		// A signed report: the bytes are forwarded verbatim (base64, so no JSON re-encoding changes them). Connect verifies
+		// the signature against the pinned machine key.
+		r.uplink.report(map[string]any{
+			"type": "machine_report", "machineId": c.machineID,
+			"reportBase64": base64.StdEncoding.EncodeToString(body.MachineReport),
 		})
 	case *controlv1.Envelope_GrantNoticeOut:
 		r.handleGrantNotice(c, body.GrantNoticeOut)

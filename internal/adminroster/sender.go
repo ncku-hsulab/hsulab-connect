@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
@@ -118,9 +119,34 @@ func (s *Sender) Run(ctx context.Context) {
 //	{"revocations": [RevocationItem...]}
 const RevocationPath = "/api/v1/connect-bridge/revocations"
 
-// RevocationBody is the request body of RevocationPath: every revoked device key, in user and chain order.
+// ChainRootsPath is Portal's bridge endpoint for each user's current chain root (roster:write). Connect sends the full set
+// on every flush, separately from the revocations; a chain reset or enrollment wakes the sender at once. Portal signs the
+// roots into the directory snapshot, and a daemon accepts a policy signer or chain proof only when its root is the user's
+// current one (a restrictive filter: a root reset denies the old generation).
+//
+// Request: POST ChainRootsPath with the bridge credential, body ChainRootsBody:
+//
+//	{"chainRoots": [ChainRootItem...]}
+//
+// Portal answers 409 for the whole batch when a generation is lower than one it holds, or another root holds the same
+// generation; the sender then waits and retries like any refusal.
+const ChainRootsPath = "/api/v1/connect-bridge/chain-roots"
+
+// RevocationBody is the request body of RevocationPath: every signed revoked device key, in user and chain order.
 type RevocationBody struct {
 	Revocations []RevocationItem `json:"revocations"`
+}
+
+// ChainRootsBody is the request body of ChainRootsPath: every user's current chain root.
+type ChainRootsBody struct {
+	ChainRoots []ChainRootItem `json:"chainRoots"`
+}
+
+// ChainRootItem is one user's current chain root: rootKeyId is the key ID of its root row, generation the chain generation.
+type ChainRootItem struct {
+	UserID     string `json:"userId"`
+	RootKeyID  string `json:"rootKeyId"`
+	Generation int32  `json:"generation"`
 }
 
 // RevocationItem is one revoked device key. ChainSeq and HeadHash are its position (the chain length, and the head at that
@@ -193,6 +219,25 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 		return s.retry(now, 0)
 	}
 	if wait, ok := s.deliver(ctx, now, RevocationPath, raw, "revocations", len(rev.Revocations)); !ok {
+		return wait
+	}
+	roots, err := s.st.Queries().ListCurrentChainRoots(ctx)
+	if err != nil {
+		s.log.Warn("chain root read failed", "error", err.Error())
+		return s.retry(now, 0)
+	}
+	cr := ChainRootsBody{ChainRoots: make([]ChainRootItem, 0, len(roots))}
+	for _, r := range roots {
+		cr.ChainRoots = append(cr.ChainRoots, ChainRootItem{
+			UserID: r.UserID.String(), RootKeyID: policy.KeyIDFor(r.PublicKey), Generation: r.ChainGeneration,
+		})
+	}
+	rawRoots, err := json.Marshal(cr)
+	if err != nil {
+		s.log.Error("chain roots body failed", "error", err.Error())
+		return s.retry(now, 0)
+	}
+	if wait, ok := s.deliver(ctx, now, ChainRootsPath, rawRoots, "chain roots", len(cr.ChainRoots)); !ok {
 		return wait
 	}
 	return 0

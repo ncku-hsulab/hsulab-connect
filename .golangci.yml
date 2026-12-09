@@ -37,6 +37,11 @@ linters:
     rules:
       - path: _test\.go
         linters: [gosec, unparam]
+      # Connect still speaks the unsigned report frames of the control envelope (deprecated in protocol v0.11.1, kept
+      # for the transition) in its relay and its end-to-end test. Only that deprecation is excluded here.
+      - path: internal/(relay|e2e)/
+        linters: [staticcheck]
+        text: "connect/v1.Envelope is deprecated"
 
 formatters:
   enable:

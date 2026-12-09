@@ -181,6 +181,7 @@ func TestDaemonHelloStoresVersionAndApplied(t *testing.T) {
 	}
 	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
 	defer srv.Close()
+	// daemon_hello is not a machine report kind (protocol v0.11.1), and an unsigned frame is refused (M-5): nothing is stored.
 	body := fmt.Sprintf(`[{"type":"daemon_hello","machineId":%q,"daemonVersion":"v0.1.18","os":"darwin","policyVersion":2,"at":"2026-12-05T19:03:20Z"}]`, machine.String())
 	resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/reports", body)
 	if err != nil {
@@ -195,8 +196,8 @@ func TestDaemonHelloStoresVersionAndApplied(t *testing.T) {
 	if err := st.Pool().QueryRow(t.Context(), "SELECT daemon_version, os, applied_policy_version FROM machines WHERE id = $1", machine).Scan(&version, &os, &applied); err != nil {
 		t.Fatal(err)
 	}
-	if version == nil || *version != "v0.1.18" || os == nil || *os != "darwin" || applied == nil || *applied != 2 {
-		t.Fatalf("daemon_version %v os %v applied %v", version, os, applied)
+	if version != nil || os != nil || applied != nil {
+		t.Fatalf("unsigned daemon_hello stored: daemon_version %v os %v applied %v", version, os, applied)
 	}
 }
 

@@ -2,14 +2,17 @@ package internalfeed
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -38,7 +41,18 @@ func (h *handler) reports(w http.ResponseWriter, r *http.Request) {
 	}
 	q := h.st.Queries()
 	for _, it := range items {
-		if err := h.applyReport(r, q, it); err != nil {
+		// Only signed machine reports and the host keys document (already verified against the pinned machine key) are
+		// accepted. Every other frame is an unsigned report and is refused (M-5).
+		apply := h.applyReport
+		switch str(it, "type") {
+		case "machine_report":
+			apply = h.applyMachineReport
+		case "host_keys":
+		default:
+			h.log.Warn("unsigned report refused", "type", str(it, "type"))
+			continue
+		}
+		if err := apply(r, q, it); err != nil {
 			if errors.Is(err, errBadReport) {
 				h.log.Warn("report item rejected", "type", str(it, "type"))
 				continue
@@ -284,4 +298,53 @@ func (h *handler) storeDaemonHello(ctx context.Context, q *db.Queries, machineID
 		}
 	}
 	return nil
+}
+
+// applyMachineReport verifies a signed hsulab.machine-report/1 frame against the machine key pinned in the database and
+// the machine ID of the item, accepts it only above the machine's last sequence, and then applies its body as the
+// report of its kind. The relay forwards the bytes verbatim (reportBase64); they are not re-encoded before verification.
+func (h *handler) applyMachineReport(r *http.Request, q *db.Queries, it map[string]any) error {
+	ctx := r.Context()
+	machineID, err := uuid.Parse(str(it, "machineId"))
+	if err != nil {
+		return errBadReport
+	}
+	raw, err := base64.StdEncoding.DecodeString(str(it, "reportBase64"))
+	if err != nil {
+		return errBadReport
+	}
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return errBadReport
+	}
+	m, err := q.GetMachine(ctx, machineID)
+	if store.IsNoRows(err) {
+		return errBadReport
+	}
+	if err != nil {
+		return err
+	}
+	pinned := policy.PinnedKey{ID: policy.KeyIDFor(m.PublicKey), Type: policy.KeyTypeEd25519, Public: m.PublicKey}
+	rep, err := policy.Verifier{}.VerifyMachineReport(env, pinned)
+	if err != nil {
+		return errBadReport
+	}
+	if rep.MachineID != machineID.String() || rep.Seq == 0 || rep.Seq > math.MaxInt64 {
+		return errBadReport
+	}
+	n, err := q.AdvanceMachineReportSeq(ctx, db.AdvanceMachineReportSeqParams{ID: machineID, ReportSeq: int64(rep.Seq)})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// A replayed or reordered report: the machine's last accepted sequence is not below this one.
+		return errBadReport
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rep.Body, &body); err != nil || body == nil {
+		return errBadReport
+	}
+	body["type"] = rep.Kind
+	body["machineId"] = machineID.String()
+	return h.applyReport(r, q, body)
 }

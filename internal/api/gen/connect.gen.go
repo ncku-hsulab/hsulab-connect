@@ -1211,6 +1211,21 @@ func (e SigningRequestDecisionStatus) Valid() bool {
 	}
 }
 
+// Defines values for SubmitUnsignedRevocation201JSONResponseBodySigned.
+const (
+	SubmitUnsignedRevocation201JSONResponseBodySignedTrue SubmitUnsignedRevocation201JSONResponseBodySigned = true
+)
+
+// Valid indicates whether the value is a known member of the SubmitUnsignedRevocation201JSONResponseBodySigned enum.
+func (e SubmitUnsignedRevocation201JSONResponseBodySigned) Valid() bool {
+	switch e {
+	case SubmitUnsignedRevocation201JSONResponseBodySignedTrue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreatePendingDeviceLinkJSONBodyKind.
 const (
 	CreatePendingDeviceLinkJSONBodyKindCLI     CreatePendingDeviceLinkJSONBodyKind = "CLI"
@@ -1723,6 +1738,11 @@ type AdminRosterList struct {
 
 	// UnsignedRevocations Revocations with no signed document (legacy rows, and system paths before C-2). They are not delivered to daemons or Portal until a signed document exists. Each lists the position and head to sign for.
 	UnsignedRevocations []struct {
+		// Chains Chain proofs for the envelope: the revoked key's generation, and the caller's own chain when the caller is a roster administrator.
+		Chains *[]ChainProof `json:"chains,omitempty"`
+
+		// Document Document template at this row's position (hsulab.key-revocation/1 payload fields, IssuedAt set to now). Sign it, then submit the envelope.
+		Document          *map[string]any                          `json:"document,omitempty"`
 		KeyId             string                                   `json:"keyId"`
 		Reason            AdminRosterListUnsignedRevocationsReason `json:"reason"`
 		RevokedAtChainSeq int                                      `json:"revokedAtChainSeq"`
@@ -3253,6 +3273,15 @@ type Unauthorized = Problem
 // Unprocessable RFC 9457 problem details with a stable `code`.
 type Unprocessable = Problem
 
+// SubmitUnsignedRevocationJSONBody defines body for SubmitUnsignedRevocation for application/json ContentType.
+type SubmitUnsignedRevocationJSONBody struct {
+	// Document Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
+	Document Envelope `json:"document"`
+}
+
+// SubmitUnsignedRevocation201JSONResponseBodySigned defines model for SubmitUnsignedRevocation201JSONResponseBody.Signed.
+type SubmitUnsignedRevocation201JSONResponseBodySigned bool
+
 // CreateDeviceKeyJSONBody defines body for CreateDeviceKey for application/json ContentType.
 type CreateDeviceKeyJSONBody struct {
 	union json.RawMessage
@@ -3413,6 +3442,9 @@ type SubmitAdminRosterJSONRequestBody = AdminRosterSubmit
 
 // DraftAdminRosterJSONRequestBody defines body for DraftAdminRoster for application/json ContentType.
 type DraftAdminRosterJSONRequestBody = AdminRosterDraftRequest
+
+// SubmitUnsignedRevocationJSONRequestBody defines body for SubmitUnsignedRevocation for application/json ContentType.
+type SubmitUnsignedRevocationJSONRequestBody SubmitUnsignedRevocationJSONBody
 
 // CreateDeviceKeyJSONRequestBody defines body for CreateDeviceKey for application/json ContentType.
 type CreateDeviceKeyJSONRequestBody CreateDeviceKeyJSONBody
