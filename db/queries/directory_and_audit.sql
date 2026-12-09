@@ -116,20 +116,10 @@ SELECT * FROM directory_revoked_sessions ORDER BY sid;
 -- name: ListAllMachineRoutes :many
 SELECT * FROM directory_machine_routes ORDER BY route_id;
 
--- name: NextAccessViewVersion :one
-SELECT nextval('access_view_version')::bigint AS version;
-
--- name: GetAccessViewState :one
-SELECT * FROM access_view_state WHERE owner_user_id = @owner_user_id;
-
--- name: UpsertAccessViewState :exec
-INSERT INTO access_view_state (owner_user_id, version, digest, entries, updated_at)
-VALUES (@owner_user_id, @version, @digest, @entries, now())
-ON CONFLICT (owner_user_id) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest,
-    entries = EXCLUDED.entries, updated_at = now();
-
--- name: ListAccessViewStates :many
-SELECT * FROM access_view_state ORDER BY owner_user_id;
+-- name: AccessViewInputsVersion :one
+-- The inputs version of every AccessView (PROTOCOL.md 12.17): the seq of the newest access_view hint item. Retention
+-- keeps that item, so the version never goes back.
+SELECT COALESCE(MAX(seq), 0)::bigint AS seq FROM feed_items WHERE kind = 'access_view';
 
 -- name: ListAllRouteAttachments :many
 SELECT r.route_id, r.machine_id, r.service, r.host, r.revision, s.port

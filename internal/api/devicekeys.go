@@ -12,6 +12,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
+	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -388,7 +389,7 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 			return err
 		}
 		issued := doc.IssuedAt.Time
-		if s.now().Sub(issued) > recentVerification || issued.After(s.now().Add(5*time.Minute)) {
+		if !auth.RecentSignIn(issued, s.now()) {
 			return &problemError{
 				status: http.StatusForbidden, code: "recent_verification_required",
 				title: "Sign the chain root again: its issuedAt is not recent",
@@ -671,11 +672,6 @@ func (s *Server) revocationDocuments(key db.UserDeviceKey, rows []db.UserDeviceK
 // revokeKeyTx revokes one chain key, its bound grants, and (per options) the devices it approved and
 // the grants it introduced. rows is the user's chain as read in the same transaction.
 func (s *Server) revokeKeyTx(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserDeviceKey, rows []db.UserDeviceKey, opts revokeOptions) ([]string, int, error) {
-	admins, err := s.trustedAdmins(ctx, q)
-	if err != nil {
-		return nil, 0, err
-	}
-	opts.Admins = admins
 	ids, n, err := devicechain.RevokeKey(ctx, q, actor, key, rows, opts)
 	if err != nil {
 		return nil, 0, internalErr(err)

@@ -12,7 +12,6 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
-	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -35,9 +34,6 @@ type RevokeOptions struct {
 	// Reason is why a revocation has no signed document (directory, reset). It is recorded as the access change's reason. A
 	// revocation of a key with no document and no reason is refused.
 	Reason string `json:"-"`
-	// Admins is the trusted administrator set (internal/adminset) that the AccessView recomputes use. The
-	// caller sets it; a nil set computes no administrator entries.
-	Admins accessview.AdminSet `json:"-"`
 }
 
 // Plan returns the keys that revoking key with opts revokes (the key, and with AlsoRemoveApproved the devices it
@@ -145,7 +141,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	}
 	grantCount += len(bound)
 	for _, g := range bound {
-		if err := feedGrantRevocation(ctx, q, opts.Admins, g.MachineID, g.ID); err != nil {
+		if err := feedGrantRevocation(ctx, q, g.MachineID, g.ID); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -162,7 +158,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 				return nil, 0, err
 			}
 			grantCount++
-			if err := feedGrantRevocation(ctx, q, opts.Admins, g.MachineID, g.ID); err != nil {
+			if err := feedGrantRevocation(ctx, q, g.MachineID, g.ID); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -224,19 +220,12 @@ func revokeSessionKeysOfPasskey(ctx context.Context, q *db.Queries, userID uuid.
 	return sessionkeys.RevokeTerminalsBySigner(ctx, q, userID, signers)
 }
 
-// feedGrantRevocation announces one revoked grant to its machine and recomputes the AccessView of every user who owns
-// or holds a grant on it, in the same transaction.
-func feedGrantRevocation(ctx context.Context, q *db.Queries, admins accessview.AdminSet, machineID, grantID uuid.UUID) error {
-	if _, err := accesschange.Record(ctx, q, accesschange.Change{
+// feedGrantRevocation announces one revoked grant to its machine.
+func feedGrantRevocation(ctx context.Context, q *db.Queries, machineID, grantID uuid.UUID) error {
+	_, err := accesschange.Record(ctx, q, accesschange.Change{
 		Kind: accesschange.KindGrantRevoked, MachineID: machineID, GrantID: grantID,
-	}); err != nil {
-		return err
-	}
-	owners, err := accessview.OwnersOfMachine(ctx, q, admins, machineID)
-	if err != nil {
-		return err
-	}
-	return accessview.Recompute(ctx, q, admins, owners)
+	})
+	return err
 }
 
 // RevokedKeyIDs returns the key IDs a RevokeChain call revoked, given the rows it returned: the live keys, except the

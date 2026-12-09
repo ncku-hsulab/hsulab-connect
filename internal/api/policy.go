@@ -328,9 +328,6 @@ func (s *Server) acceptPolicy(ctx context.Context, q *db.Queries, p principal, m
 	if err := s.clearReductions(ctx, q, machineID, doc.IssuedAt.Time); err != nil {
 		return policy.MachinePolicy{}, err
 	}
-	if err := s.refreshAccessViews(ctx, q, machineID); err != nil {
-		return policy.MachinePolicy{}, err
-	}
 	feedPayload := map[string]any{
 		"version":  next.Version,
 		"headHash": next.HeadHash,
@@ -442,7 +439,7 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 			}
 		}
 	}
-	return s.refreshAccessViews(ctx, q, machineID)
+	return nil
 }
 
 // deviceKeyForKeyID finds the chain entry of a user whose key ID matches a grant's deviceKey.

@@ -59,10 +59,7 @@ func TestLabMachineBelongsToTheLab(t *testing.T) {
 		t.Fatalf("lab detail for admin %+v", detail)
 	}
 
-	var raw []byte
-	if err := f.st.Pool().QueryRow(t.Context(), `SELECT entries FROM access_view_state WHERE owner_user_id = $1`, f.users["admin"].id).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
+	raw := viewEntries(t, f, f.users["admin"].id)
 	var entries []struct {
 		MachineID   string   `json:"machineId"`
 		GrantID     string   `json:"grantId"`

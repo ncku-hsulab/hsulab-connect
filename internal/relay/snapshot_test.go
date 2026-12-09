@@ -90,8 +90,8 @@ func TestSnapshotBootAppliesStateAndResumesFeed(t *testing.T) {
 	}
 }
 
-// TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect checks the owner scope of an access view,
-// the version rule, and the replay after a new control stream.
+// TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect checks the owner scope of an access view, that an unchanged
+// view is not pushed again, and that a new control stream gets the current view (PROTOCOL.md 12.17).
 func TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect(t *testing.T) {
 	r := startRelay(t, nil)
 	mach := newClientIdentity(t, 0x62, r.pki.roots)
@@ -100,7 +100,7 @@ func TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect(t *testing.T) {
 	other := newClientIdentity(t, 0x68, r.pki.roots)
 	om := setupMachine(t, r, other, uuidOf(22), ownerB, []byte("path-view-other0"))
 
-	r.feed.add("access_view", "", accessViewItemFor(ownerA, 1, "lab-a"))
+	r.feed.setView(accessViewItemFor(ownerA, 1, "lab-a"))
 	env := dm.in.wait(3*time.Second, isAccessView(1))
 	if env == nil {
 		t.Fatal("online owned machine got no access view")
@@ -115,17 +115,17 @@ func TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect(t *testing.T) {
 		t.Fatalf("entry mapped wrongly: %v", entry)
 	}
 
-	// The same version again is not pushed.
-	seq := r.feed.add("access_view", "", accessViewItemFor(ownerA, 1, "lab-a-again"))
-	waitFor(t, 3*time.Second, "duplicate view applied", func() bool { return r.dir.lastFeedSeq() >= seq })
-	if dm.in.wait(300*time.Millisecond, isAccessView(1)) != nil {
-		t.Fatal("unchanged version was pushed again")
+	// A hint whose view has the same entries pushes nothing.
+	seq := r.feed.setView(accessViewItemFor(ownerA, 2, "lab-a"))
+	waitFor(t, 3*time.Second, "hint applied", func() bool { return r.dir.lastFeedSeq() >= seq })
+	if dm.in.wait(500*time.Millisecond, isAccessView(1)) != nil {
+		t.Fatal("an unchanged view was pushed again")
 	}
 
-	// A newer version is pushed, and not to the other owner's machine.
-	r.feed.add("access_view", "", accessViewItemFor(ownerA, 2, "lab-a-renamed"))
-	if dm.in.wait(3*time.Second, isAccessView(2)) == nil {
-		t.Fatal("newer version was not pushed")
+	// A changed view is pushed, and not to the other owner's machine.
+	r.feed.setView(accessViewItemFor(ownerA, 3, "lab-a-renamed"))
+	if dm.in.wait(3*time.Second, isAccessView(3)) == nil {
+		t.Fatal("changed view was not pushed")
 	}
 	if om.in.wait(300*time.Millisecond, isAccessView(1)) != nil {
 		t.Fatal("another owner's machine received this view")
@@ -137,7 +137,7 @@ func TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect(t *testing.T) {
 	if in2.wait(5*time.Second, isWelcome) == nil {
 		t.Fatal("reconnect got no Welcome")
 	}
-	if in2.wait(5*time.Second, isAccessView(2)) == nil {
+	if in2.wait(5*time.Second, isAccessView(3)) == nil {
 		t.Fatal("reconnect did not receive the current access view")
 	}
 }

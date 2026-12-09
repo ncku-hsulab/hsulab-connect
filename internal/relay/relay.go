@@ -51,9 +51,11 @@ type Relay struct {
 	// /healthz on the metrics listener, so kubelet probes fail while the relay cannot take streams.
 	ready atomic.Bool
 
-	feedHTTP  *http.Client
-	closing   chan struct{}
-	closeOnce sync.Once
+	feedHTTP *http.Client
+	// viewRefresh wakes the AccessView refresh after an access_view hint (views.go).
+	viewRefresh chan struct{}
+	closing     chan struct{}
+	closeOnce   sync.Once
 
 	pc       net.PacketConn
 	quicLn   *transportserver.QUICListener
@@ -103,6 +105,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 		adm:            transportserver.NewAdmission(cfg.admissionClock),
 		browserPending: newBrowserPending(cfg.BrowserPendingLimit, cfg.BrowserPendingPerSource),
 		feedHTTP:       feedHTTP,
+		viewRefresh:    make(chan struct{}, 1),
 		closing:        make(chan struct{}),
 	}
 	r.hub = newHub(r)
@@ -276,7 +279,7 @@ func (r *Relay) Serve(ctx context.Context) error {
 		r.shutdown()
 		return nil
 	}
-	r.wg.Add(11)
+	r.wg.Add(12)
 	go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.quicLn.Accept) }()
 	go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.tcpLn.Accept) }()
 	go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.wsLn.Accept) }()
@@ -286,6 +289,7 @@ func (r *Relay) Serve(ctx context.Context) error {
 	go func() { defer r.wg.Done(); r.serveHTTPSafely(r.intSrv, r.intLn) }()
 	go func() { defer r.wg.Done(); r.serveHTTPSafely(r.metSrv, r.metLn) }()
 	go func() { defer r.wg.Done(); r.runFeed(ctx) }()
+	go func() { defer r.wg.Done(); r.runViewRefresh(ctx) }()
 	go func() { defer r.wg.Done(); r.uplink.run(ctx) }()
 	if r.browserSrv != nil {
 		r.wg.Add(1)

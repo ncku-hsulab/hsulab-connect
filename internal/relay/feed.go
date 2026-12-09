@@ -150,7 +150,7 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 	case kindRouteDetach:
 		return r.applyRouteDetach(head, raw)
 	case kindAccessView:
-		return r.applyAccessView(raw)
+		return r.accessViewsChanged()
 	case kindAccessChange:
 		return r.applyAccessChange(head, raw)
 	case kindMachineSettings:
@@ -538,7 +538,7 @@ func (r *Relay) applySnapshotItem(raw json.RawMessage) {
 	}
 }
 
-// accessViewItem is an access_view feed item: the complete view of one owner (PROTOCOL.md 12.1, S6).
+// accessViewItem is one owner's view as GET /internal/access-views answers it (PROTOCOL.md 12.1 S6, 12.17).
 type accessViewItem struct {
 	OwnerUserID string            `json:"ownerUserId"`
 	Version     uint64            `json:"version"`
@@ -562,32 +562,6 @@ type accessServiceItem struct {
 	Protocol string `json:"protocol"`
 	Port     uint32 `json:"port"`
 	Enabled  *bool  `json:"enabled"`
-}
-
-// applyAccessView stores a newer view of an owner and pushes it to the owner's online machines.
-// An item that does not parse is dropped and counted; the stored view stays in place.
-func (r *Relay) applyAccessView(raw []byte) []func() {
-	var p accessViewItem
-	if json.Unmarshal(raw, &p) != nil || p.OwnerUserID == "" {
-		r.metrics.feedErrors.Inc()
-		return nil
-	}
-	view, err := accessViewProto(p)
-	if err != nil {
-		r.log.Warn("access view rejected", "code", "access_view_invalid")
-		r.metrics.feedErrors.Inc()
-		return nil
-	}
-	if !r.dir.setAccessView(p.OwnerUserID, view) {
-		return nil
-	}
-	owner := p.OwnerUserID
-	return []func(){func() {
-		msg := &controlv1.Envelope{Body: &controlv1.Envelope_AccessView{AccessView: view}}
-		for _, id := range r.dir.ownedMachines(owner, "") {
-			_ = r.hub.sendToMachine(id, msg)
-		}
-	}}
 }
 
 // applyAccessChange is the one function that applies an access change (PROTOCOL.md 12.15). A cleared item lifts the change.

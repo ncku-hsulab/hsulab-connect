@@ -126,6 +126,34 @@ type fakeFeed struct {
 	snapshotUpTo int
 	// feedAfter records the after= value of every feed request.
 	feedAfter []uint64
+	// views are the AccessViews GET /internal/access-views answers, by owner.
+	views map[string]map[string]any
+}
+
+// setView makes item the view of its owner and appends the access_view hint, as connect-api's triggers do
+// (PROTOCOL.md 12.17). It returns the hint's sequence number.
+func (f *fakeFeed) setView(item map[string]any) uint64 {
+	f.mu.Lock()
+	if f.views == nil {
+		f.views = map[string]map[string]any{}
+	}
+	f.views[item["ownerUserId"].(string)] = item
+	f.mu.Unlock()
+	return f.add("access_view", "", map[string]any{})
+}
+
+// serveViews answers GET /internal/access-views with the views set for the named owners.
+func (f *fakeFeed) serveViews(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	out := []map[string]any{}
+	for _, owner := range r.URL.Query()["owner"] {
+		if v, ok := f.views[owner]; ok {
+			out = append(out, v)
+		}
+	}
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"views": out})
 }
 
 // serveSnapshot answers GET /internal/snapshot with the first snapshotUpTo items.
@@ -159,6 +187,10 @@ func newFakeFeed(t *testing.T) *fakeFeed {
 func (f *fakeFeed) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/internal/snapshot" {
 		f.serveSnapshot(w)
+		return
+	}
+	if r.URL.Path == "/internal/access-views" {
+		f.serveViews(w, r)
 		return
 	}
 	if r.Method == http.MethodPost {

@@ -204,8 +204,9 @@ func TestResetWithPasskeyRoot(t *testing.T) {
 	cliRootedChain(t, f, u)
 	registerPasskey(t, f, u)
 
-	// No auth_time in the token: the passkey's fresh signature is the recent check.
-	doc := chainRootDoc(t, u, time.Now())
+	// No auth_time in the token: the passkey's signature is the recent verification, and 8 minutes is inside the
+	// 10-minute window shared with Portal (auth.RecentSignInWindow).
+	doc := chainRootDoc(t, u, time.Now().Add(-8*time.Minute))
 	signed := policy.Envelope{Payload: policy.EncodeBase64URL(doc), Signatures: []policy.Signature{u.passkey.assert(t, doc, 0, "", "")}}
 	status, raw := f.do(http.MethodPost, "/api/v1/device-keys/reset", u, map[string]any{"chainRoot": signed})
 	if status != http.StatusCreated {
@@ -226,7 +227,7 @@ func TestResetWithPasskeyRoot(t *testing.T) {
 	}
 
 	// A stale document, both roots at once, and an unregistered passkey are refused.
-	stale := chainRootDoc(t, u, time.Now().Add(-10*time.Minute))
+	stale := chainRootDoc(t, u, time.Now().Add(-11*time.Minute))
 	staleEnv := policy.Envelope{Payload: policy.EncodeBase64URL(stale), Signatures: []policy.Signature{u.passkey.assert(t, stale, 0, "", "")}}
 	status, raw = f.do(http.MethodPost, "/api/v1/device-keys/reset", u, map[string]any{"chainRoot": staleEnv})
 	f.expectCode(status, raw, http.StatusForbidden, "recent_verification_required")

@@ -27,14 +27,6 @@ type AccessChange struct {
 	ClearedAt   pgtype.Timestamptz
 }
 
-type AccessViewState struct {
-	OwnerUserID uuid.UUID
-	Version     int64
-	Digest      string
-	Entries     []byte
-	UpdatedAt   pgtype.Timestamptz
-}
-
 type ActionToken struct {
 	Jti             string
 	RequestID       uuid.UUID

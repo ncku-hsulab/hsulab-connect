@@ -64,9 +64,6 @@ func (s *Server) renameMachine(w http.ResponseWriter, r *http.Request, p princip
 		if err := q.InsertMachineAlias(ctx, db.InsertMachineAliasParams{OldName: old, MachineID: id}); err != nil {
 			return internalErr(err)
 		}
-		if err := s.refreshAccessViews(ctx, q, id); err != nil {
-			return err
-		}
 		if _, err := store.AppendFeed(ctx, q, "machine_renamed", &id, map[string]any{
 			"machineId": id.String(), "name": body.Name, "previousName": old,
 		}); err != nil {

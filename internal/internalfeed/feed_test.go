@@ -36,7 +36,13 @@ func TestFeedResumesAfterSeq(t *testing.T) {
 	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
 	defer srv.Close()
 
-	got := readLines(t, srv.URL+fmt.Sprintf("/internal/feed?after=%d", seqs[0]), 2)
+	// Each change also appends an access_view hint (PROTOCOL.md 12.17); only the changes are compared.
+	var got []map[string]any
+	for _, line := range readLines(t, srv.URL+fmt.Sprintf("/internal/feed?after=%d", seqs[0]), 4) {
+		if line["kind"] == "access_change" {
+			got = append(got, line)
+		}
+	}
 	if len(got) != 2 {
 		t.Fatalf("lines %d, want 2", len(got))
 	}

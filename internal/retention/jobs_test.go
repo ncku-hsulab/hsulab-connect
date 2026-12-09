@@ -44,8 +44,18 @@ func TestSweepDeletesOnlyOldRows(t *testing.T) {
 	if n := count(t, st, "SELECT count(*) FROM audit_events WHERE action = 'test'"); n != 1 {
 		t.Fatalf("audit rows %d, want 1", n)
 	}
-	if n := count(t, st, "SELECT count(*) FROM feed_items"); n != 1 {
+	if n := count(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'policy'"); n != 1 {
 		t.Fatalf("feed rows %d, want 1", n)
+	}
+	// The newest access_view hint is the AccessView inputs version and stays, however old (PROTOCOL.md 12.17).
+	if _, err := st.Pool().Exec(ctx, `UPDATE feed_items SET created_at = now() - interval '40 days' WHERE kind = 'access_view'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_view'"); n != 1 {
+		t.Fatalf("access_view hints %d, want the newest kept", n)
 	}
 }
 

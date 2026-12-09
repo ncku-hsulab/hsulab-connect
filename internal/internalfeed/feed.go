@@ -6,6 +6,7 @@
 //	POST /internal/presence         batched presence transitions from the relay
 //	POST /internal/audit            batched audit events from the relay
 //	GET  /internal/directory-proof  last verified Portal snapshot envelope and P2 key set (12.1a)
+//	GET  /internal/access-views     the AccessViews of the owners named by ?owner= (12.17)
 package internalfeed
 
 import (
@@ -21,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -40,7 +42,7 @@ const (
 
 // Handler returns the internal mux.
 func Handler(st *store.Store, log *slog.Logger) http.Handler {
-	h := &handler{st: st, log: log}
+	h := &handler{st: st, log: log, views: &accessview.Cache{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /internal/feed", h.feed)
 	mux.HandleFunc("POST /internal/presence", h.presence)
@@ -48,12 +50,45 @@ func Handler(st *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /internal/snapshot", h.snapshot)
 	mux.HandleFunc("POST /internal/reports", h.reports)
 	mux.HandleFunc("GET /internal/directory-proof", h.directoryProof)
+	mux.HandleFunc("GET /internal/access-views", h.accessViews)
 	return mux
 }
 
 type handler struct {
-	st  *store.Store
-	log *slog.Logger
+	st    *store.Store
+	log   *slog.Logger
+	views *accessview.Cache
+}
+
+// MaxAccessViewOwners bounds the owners of one GET /internal/access-views.
+const MaxAccessViewOwners = 1000
+
+// accessViews answers GET /internal/access-views?owner=<uuid>&owner=...: each owner's AccessView, computed on read and
+// cached under the inputs version (PROTOCOL.md 12.17). The answer is {"views": [{ownerUserId, version, entries}]}.
+func (h *handler) accessViews(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query()["owner"]
+	if len(raw) == 0 || len(raw) > MaxAccessViewOwners {
+		http.Error(w, "owner_count", http.StatusBadRequest)
+		return
+	}
+	owners := make([]uuid.UUID, 0, len(raw))
+	for _, s := range raw {
+		id, err := uuid.Parse(s)
+		if err != nil {
+			http.Error(w, "owner_invalid", http.StatusBadRequest)
+			return
+		}
+		owners = append(owners, id)
+	}
+	views, err := h.views.Views(r.Context(), h.st, owners)
+	if err != nil {
+		h.log.Error("access views failed", "error", err.Error())
+		http.Error(w, "access_views_unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"views": views})
 }
 
 // FeedLine is one JSON line of the feed. Payload fields are merged at the top level.

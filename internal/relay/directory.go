@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 )
@@ -26,6 +28,8 @@ type directory struct {
 	routes        map[string]routeRec
 	// accessViews is the latest AccessView per owner user ID, as connect-api computed it.
 	accessViews map[string]*controlv1.AccessView
+	// staleViews names the owners whose held view an access_view hint made stale (PROTOCOL.md 12.17).
+	staleViews map[string]bool
 	// changes holds the access changes in force, keyed by change ID (PROTOCOL.md 12.15). A cleared change is removed. The
 	// relay replays the key, grant and policy-reduction changes to a machine on every Welcome.
 	changes map[string]changeRec
@@ -117,6 +121,7 @@ func newDirectory() *directory {
 		disabledUsers:   make(map[string]bool),
 		routes:          make(map[string]routeRec),
 		accessViews:     make(map[string]*controlv1.AccessView),
+		staleViews:      make(map[string]bool),
 		changes:         make(map[string]changeRec),
 		pendingRemovals: make(map[string]map[string]pendingRemoval),
 		portalPins:      make(map[string][]byte),
@@ -314,23 +319,64 @@ func (d *directory) reductionsFor(machineID string) []changeRec {
 	return out
 }
 
-// accessViewOf returns the latest access view of an owner, or nil.
+// accessViewOf returns the held access view of an owner, or nil.
 func (d *directory) accessViewOf(owner string) *controlv1.AccessView {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.accessViews[owner]
 }
 
-// setAccessView stores a view when its version is greater than the stored one. It reports whether
-// the view was stored.
+// accessViewStale reports whether the held view of an owner may be out of date (an access_view hint arrived since it
+// was read).
+func (d *directory) accessViewStale(owner string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.staleViews[owner]
+}
+
+// markAccessViewsStale marks every held view as possibly out of date.
+func (d *directory) markAccessViewsStale() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for owner := range d.accessViews {
+		d.staleViews[owner] = true
+	}
+}
+
+// setAccessView stores a view read from connect-api. It reports whether the entries changed; when they did not, the
+// held view keeps its version, so the daemons are not sent the same view again.
 func (d *directory) setAccessView(owner string, view *controlv1.AccessView) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if cur, ok := d.accessViews[owner]; ok && view.GetVersion() <= cur.GetVersion() {
+	delete(d.staleViews, owner)
+	if cur, ok := d.accessViews[owner]; ok && sameEntries(cur, view) {
 		return false
 	}
 	d.accessViews[owner] = view
 	return true
+}
+
+// sameEntries reports whether two views list the same entries.
+func sameEntries(a, b *controlv1.AccessView) bool {
+	if len(a.GetEntries()) != len(b.GetEntries()) {
+		return false
+	}
+	for i := range a.GetEntries() {
+		if !proto.Equal(a.GetEntries()[i], b.GetEntries()[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownerOf returns the owner of a machine, or "".
+func (d *directory) ownerOf(machineID string) string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if m, ok := d.machines[machineID]; ok {
+		return m.owner
+	}
+	return ""
 }
 
 // currentPolicy returns the latest policy of a machine, if any.

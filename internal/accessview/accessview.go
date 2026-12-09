@@ -1,13 +1,11 @@
 // Package accessview computes each Portal user's AccessView: the machines and services they can
 // reach, which the relay pushes to the daemons of the machines they own (PROTOCOL.md 12.1, S6).
-// A view is appended to the feed only when its content changes, and its version is a database
-// sequence value so that it increases across replicas.
+// A view is computed when the relay asks for it and is never stored (PROTOCOL.md 12.17); Cache keeps
+// the views of the current inputs version.
 package accessview
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -46,76 +44,10 @@ type Service struct {
 // admin flag is Portal's record and grants nothing here: a lab admin entry is computed only for a trusted administrator.
 type AdminSet = map[uuid.UUID]bool
 
-// OwnersOfMachine returns the owner and every user that holds or held a grant on the machine, and for a
-// lab machine every trusted administrator (their "admin" entry). Those are the views that change when the
-// machine changes.
-func OwnersOfMachine(ctx context.Context, q *db.Queries, admins AdminSet, machineID uuid.UUID) ([]uuid.UUID, error) {
-	m, err := q.GetMachine(ctx, machineID)
-	if err != nil {
-		if store.IsNoRows(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	set := map[uuid.UUID]bool{m.OwnerUserID: true}
-	if m.Kind == kindLab {
-		for id := range admins {
-			set[id] = true
-		}
-	}
-	grants, err := q.ListGrantsForMachine(ctx, machineID)
-	if err != nil {
-		return nil, err
-	}
-	for _, g := range grants {
-		if g.GranteeUserID.Valid {
-			set[g.GranteeUserID.UUID] = true
-		}
-	}
-	return sortedIDs(set), nil
-}
-
-// Recompute appends a new view for each owner whose entries changed. It is called in the same
-// transaction as the change that caused it.
-func Recompute(ctx context.Context, q *db.Queries, admins AdminSet, owners []uuid.UUID) error {
-	for _, owner := range owners {
-		entries, err := compute(ctx, q, admins, owner)
-		if err != nil {
-			return err
-		}
-		raw, err := json.Marshal(entries)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(raw)
-		digest := hex.EncodeToString(sum[:])
-		if state, err := q.GetAccessViewState(ctx, owner); err == nil && state.Digest == digest {
-			continue
-		} else if err != nil && !store.IsNoRows(err) {
-			return err
-		}
-		version, err := q.NextAccessViewVersion(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := store.AppendFeed(ctx, q, "access_view", nil, map[string]any{
-			"ownerUserId": owner.String(), "version": version, "entries": json.RawMessage(raw),
-		}); err != nil {
-			return err
-		}
-		if err := q.UpsertAccessViewState(ctx, db.UpsertAccessViewStateParams{
-			OwnerUserID: owner, Version: version, Digest: digest, Entries: raw,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// compute builds the view of one owner from the current state. Membership comes from the directory
+// Compute builds the view of one owner from the current state. Membership comes from the directory
 // mirror: the owner's grants are the grants to the owner's user ID and to every role in the owner's
 // role_ids (PROTOCOL.md 12.1a, role grants). Active reductions of each machine are folded in last.
-func compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUID) ([]Entry, error) {
+func Compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUID) ([]Entry, error) {
 	out := []Entry{}
 	owned, err := q.ListMachinesOwnedBy(ctx, owner)
 	if err != nil {
@@ -330,15 +262,6 @@ func policyOf(envelope []byte) (policy.MachinePolicy, error) {
 		return policy.MachinePolicy{}, fmt.Errorf("policy payload: %w", err)
 	}
 	return doc, nil
-}
-
-func sortedIDs(set map[uuid.UUID]bool) []uuid.UUID {
-	out := make([]uuid.UUID, 0, len(set))
-	for id := range set {
-		out = append(out, id)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
-	return out
 }
 
 func nowUTC() time.Time { return time.Now().UTC() }

@@ -12,6 +12,9 @@ import (
 )
 
 type Querier interface {
+	// The inputs version of every AccessView (PROTOCOL.md 12.17): the seq of the newest access_view hint item. Retention
+	// keeps that item, so the version never goes back.
+	AccessViewInputsVersion(ctx context.Context) (int64, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no access change announces it, and the key stays trusted through its new row.
 	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
@@ -46,6 +49,7 @@ type Querier interface {
 	DeleteDirectoryRole(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteDirectoryUser(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteEnrollmentsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
+	// The newest access_view hint is kept: its seq is the AccessView inputs version (PROTOCOL.md 12.17).
 	DeleteFeedItemsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Expired or revoked grants older than the retention window.
 	DeleteFinishedGrantsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
@@ -83,7 +87,6 @@ type Querier interface {
 	FinalizeDenials(ctx context.Context, now pgtype.Timestamptz) ([]PendingDecision, error)
 	// An approval on another device: the requesting session uploads a signature another session of the same person made.
 	FindSignedRequestForPayload(ctx context.Context, arg FindSignedRequestForPayloadParams) (PendingDecision, error)
-	GetAccessViewState(ctx context.Context, ownerUserID uuid.UUID) (AccessViewState, error)
 	GetAccountRemoval(ctx context.Context, arg GetAccountRemovalParams) (MachineAccountRemoval, error)
 	GetActiveSSHCA(ctx context.Context) (SshCaKey, error)
 	// The enrollment approval bundle (hsulab.enrollment-approval/1) that created the machine, exactly as stored.
@@ -155,7 +158,6 @@ type Querier interface {
 	InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (SessionKey, error)
 	InsertTerminalKey(ctx context.Context, arg InsertTerminalKeyParams) (TerminalKey, error)
 	IsSessionRevoked(ctx context.Context, sid string) (bool, error)
-	ListAccessViewStates(ctx context.Context) ([]AccessViewState, error)
 	// Snapshot: every change still in force, at the feed seq it was announced at. A removed machine is state of its
 	// machine_key item (a tombstone or a disabled row), so its change is not replayed.
 	ListActiveAccessChanges(ctx context.Context) ([]AccessChange, error)
@@ -271,7 +273,6 @@ type Querier interface {
 	MarkBridgeOutboxRetry(ctx context.Context, arg MarkBridgeOutboxRetryParams) (int64, error)
 	MaxFeedSeq(ctx context.Context) (int64, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
-	NextAccessViewVersion(ctx context.Context) (int64, error)
 	// When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
 	NextBridgeOutboxDue(ctx context.Context, channel string) (pgtype.Timestamptz, error)
 	// A denial its decider may take back until @undo_until. Set in the transaction of the denial.
@@ -351,7 +352,6 @@ type Querier interface {
 	UpdateMachineName(ctx context.Context, arg UpdateMachineNameParams) (int64, error)
 	// Compare-and-set on the current version: zero rows means a 409 conflict.
 	UpdateMachinePolicy(ctx context.Context, arg UpdateMachinePolicyParams) (Machine, error)
-	UpsertAccessViewState(ctx context.Context, arg UpsertAccessViewStateParams) error
 	UpsertDirectoryProof(ctx context.Context, arg UpsertDirectoryProofParams) error
 	UpsertDirectoryRole(ctx context.Context, arg UpsertDirectoryRoleParams) error
 	UpsertDirectoryState(ctx context.Context, arg UpsertDirectoryStateParams) error

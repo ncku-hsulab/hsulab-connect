@@ -51,9 +51,6 @@ func (s *Server) createReduction(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return internalErr(err)
 		}
-		if err := s.refreshAccessViews(ctx, q, id); err != nil {
-			return err
-		}
 		if err := s.audit(ctx, q, p.UserID, &id, "machine.reduced", body.Kind, map[string]any{"target": body.Target}); err != nil {
 			return err
 		}

@@ -798,7 +798,7 @@ to grants bound to that key.
   - **Mount preferences.** These stay local in `forwards.json` for v1. D10 asks for per person on all devices, so a Connect preference endpoint is a follow-up and is tracked, not silently dropped.
   - **Shared Connect client.** The generated Connect client moves to `internal/api/connect`, shared by `machinecmd` and `connectcmd`.
 - **S4 follow-ups (main agent, 2026-11-29). Implemented by the integration workers.**
-  - **Feed snapshot.** connect-api serves `GET /internal/snapshot`: all current-state items at seq N, including machine keys with `ownerUserId` and `noiseKey`, policies, user chains, route attachments, pending commands, access views and active revocations.
+  - **Feed snapshot.** connect-api serves `GET /internal/snapshot`: all current-state items at seq N, including machine keys with `ownerUserId` and `noiseKey`, policies, user chains, route attachments, pending commands and active revocations. AccessViews are read on demand from `GET /internal/access-views` (12.17).
     - The relay boots from the snapshot and then follows `feed?after=N`.
     - Retention may delete feed items older than 30 days, because current state always comes from the snapshot.
   - **Feed payload naming.** The feed `kind` stays the envelope kind. Payload subtypes are `commandKind` and `revocationKind`. Producers are renamed accordingly.
@@ -1109,8 +1109,8 @@ Migration `00007_contract_additions.sql`. `mise run check` passes with the test 
   (`"signed"`), with machine name and grantee name.
 - **POST /device-keys/link-draft** `{kind: "PASSKEY", label, publicKey (COSE), credentialId}`: returns the unsigned
   device-link `{payload, challenge, chainSeq, prevHash}` for the caller's live chain.
-- **POST /device-keys/reset** `{root}`: needs the token's `auth_time` within 5 minutes (else 403
-  `recent_verification_required`). It revokes every live CLI and passkey key with its bound and introduced grants, and
+- **POST /device-keys/reset** `{chainRoot}`: needs a Passkey-signed chain root whose `issuedAt` is within 10 minutes
+  (else 403 `recent_verification_required`; a CLI `root` is refused with `passkey_root_required`, 12.18). It revokes every live CLI and passkey key with its bound and introduced grants, and
   starts a new chain generation (`user_device_keys.chain_generation`) with the new self-signed root. Grant end
   notices come from the existing `grant_ended` job. MACHINE keys are not revoked (see decisions).
 - **Draft chains.** `GET /machines/{id}/policy/draft` attaches `chains: [{links}]`, the caller's whole chain, when the
@@ -1201,7 +1201,7 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
     `(user_id, chain_generation, public_key)`, so a reset-lock can link the same machine key again.
   - Vectors: `policy-chain.json` gains the "local reset" cases (machine-key signature accepted when pinned, refused when not).
     Initial states may carry `machinePublicKey`.
-- **Chain reset (T-B3 item 4).** The `auth_time` gate (within 5 min; absent is refused with `recent_verification_required`)
+- **Chain reset (T-B3 item 4).** The `auth_time` gate (since replaced by the Passkey root's `issuedAt`, 12.18)
   was already in place. Reset now revokes the MACHINE links of the live chain as well, with the normal `device_key`
   revocation feed item and `user_chain` items.
 - **Relay reports (uplink, `/internal/reports`).** `account_removal_result {removalId, ok, errorCode}` and
@@ -1361,7 +1361,7 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
   - **Emergency re-pin (main agent).** A machine signer signs an `hsulab.portal-key-pin/1` document `{kids:[…], issuedAt}` once in the dashboard (Touch ID), and it applies to all of that signer's machines. The relay delivers it, and daemons accept it from any pinned signer of the machine. Until then the affected daemons fail closed on role and admin decisions only. Owner and user grants keep working, because they don't depend on the Portal directory.
   - The exact JCS input follows CONNECT-BRIDGE.md once that lands.
 - **T-B2 follow-ups (main agent, 2026-11-29).**
-  - **Chain-reset gate.** Requires P6 `auth_time` (requested from Portal). Reset is allowed only when `auth_time` is within 5 min.
+  - **Chain-reset gate.** Requires P6 `auth_time` (requested from Portal). Reset is allowed only when `auth_time` is within 10 min (since replaced by the Passkey root's `issuedAt`, 12.18).
   - **After a chain reset.** The user's MACHINE links in the old generation are revoked along with it. Their own machines then need the local `sudo hsulab machine reset-lock`, per design: the machine is re-pinned to the new chain and a new MACHINE link is created.
   - **Account removals.** They are durable. Connect queues a removal for up to 24 h until the machine is online, and `MaxAccountRemovalAge` is 24 h. The `removalId` is single-use on the daemon, which prevents replay.
   - **Accepted as implemented:** `latestVersion` from config, set by the release pipeline. `relayHealthy` is global. Command cancel is refused once delivered.
@@ -2893,3 +2893,63 @@ one table, `pending_decisions`, with one state machine (`internal/pending`):
 - **Migration 00041.** The rows of `machine_access_requests`, `signing_requests`, `device_link_requests` and
   `machine_account_confirmations` move into `pending_decisions` (IDs kept, so `action_tokens.request_id` and
   `machine_grants.request_id` point at the new table), and the four tables are dropped.
+
+### 12.17 AccessView computed on read (2026-12-09, owner approved)
+
+connect-api no longer stores AccessViews. Before, each write path called `accessview.Recompute` by hand (about ten call
+sites), compared a digest with `access_view_state` and appended the whole view to the feed. A forgotten call left a
+stale view. Now the view is a pure function of the database, and the database itself says when it may have changed.
+
+- **Hints.** Triggers on every input of any view append one `access_view` feed item per transaction, payload `{}`.
+  - Inputs: `machines` (owner, kind, name, Noise key, policy version and envelope, disabled; insert and delete),
+    `machine_grants`, `machine_services`, `machine_local_accounts` (username, removed), `user_service_mounts`,
+    `directory_users` (status, roles, admin, Passkey key IDs), `user_device_keys` (insert, delete, revoked),
+    `access_changes` and `machine_enrollments` (genesis policy).
+  - Presence, inventory, reports and other columns no view reads append nothing.
+  - A grant that expires changes no row. Its `grant_expired` access change (12.15, written by the retention job every
+    minute) is the hint.
+- **Inputs version.** It is the seq of the newest `access_view` item. Feed seqs are never reused, and retention keeps
+  the newest hint, so it only grows. It is also the version of every view computed under it.
+- **`GET /internal/access-views?owner=<uuid>&owner=...`** (internal listener, at most 1000 owners) answers
+  `{"views": [{"ownerUserId", "version", "entries"}]}`. The entries have the shape the old feed item had. The views are
+  computed in one repeatable-read transaction, so the inputs version and the state agree.
+  - connect-api keeps a per-process cache keyed by the inputs version. A new version drops the whole cache.
+- **Relay.**
+  - The snapshot has no views, and the feed has no views, only hints.
+  - On Welcome and on `AccessViewRequest`, the relay sends the view it holds, unless a hint arrived since it was read.
+    Otherwise it asks connect-api first.
+  - On a hint, it marks every held view stale. After a 100 ms gathering delay, it asks for the views of the owners of
+    its online machines, at most 500 per request. It pushes a view to the owner's online machines only when the
+    entries changed; an unchanged view keeps its old version and is not sent again.
+- **What is kept.** `machine_grants` and `machine_services` stay as they are. The policy-derived rows ("mirror columns")
+  are still what instant reductions and grant checks read. Only the stored view and its version sequence are gone.
+- **Wire changes.**
+  - hsulabd: none. `AccessView{version, entries}` and `AccessViewRequest` are unchanged.
+  - CLI and dashboard: none.
+  - Versions still only grow per owner. They are now feed seqs, not `access_view_version` values, so they may jump.
+    A daemon must accept any greater version, as before.
+- **Migration 00042** drops `access_view_state` and `access_view_version`, deletes the old `access_view` feed items, adds
+  the triggers and a partial index, and appends one hint, so a running relay asks for its views again.
+
+### 12.18 One recent-verification window (2026-12-09, owner approved)
+
+A high-risk action needs proof of who the person is from within the last 10 minutes. The value is
+`auth.RecentSignInWindow` in `internal/auth/recent.go`. It matches Portal's `packages/recent-sign-in.ts`, and a test
+pins it. `auth.RecentSignIn(t, now)` is the one check: `t` must be within the window and no further ahead than the
+clock skew, and a zero time is never recent.
+
+- **Chain reset and a first Passkey chain root.** The proof is the Passkey assertion on the `hsulab.chain-root/1`.
+  - Its `issuedAt` must pass `RecentSignIn`. This was 5 minutes before.
+  - The token's `auth_time` is not asked for as well. Asking for both would put a second prompt before the one Passkey
+    prompt, against the signing-UX decision of 2026-12-03.
+  - A CLI root is refused at any sign-in age (M3).
+- **Signed high-risk changes are already covered** by the high-risk signature rule (12.3.3), checked by Connect and
+  again by hsulabd. These are SSH and admin grants in a policy, authority changes (handover), enrollment approval
+  (genesis policy), device links and Portal key pins.
+  - A browser session-key signature counts for them only within 10 minutes of the Passkey that delegated it. After
+    that, the Passkey signs.
+  - A CLI device key was linked with a Passkey and signs for itself. An `auth_time` gate on these endpoints would lock
+    out the CLI, whose OAuth sign-in is days old, without adding a proof the signature does not already give. So none
+    is added.
+- **Wire.** Nothing changes for hsulabd. The dashboard and the CLI may send a chain root up to 10 minutes old instead
+  of 5.

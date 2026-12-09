@@ -43,7 +43,6 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
-	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/directory"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
@@ -124,9 +123,6 @@ func newFixture(t *testing.T) *fixture {
 		`INSERT INTO machine_grants (id, machine_id, grantee_user_id, permissions, policy_version) VALUES ($1, $2, $3, ARRAY['FORWARD'], 1)`,
 		grantAB, f.machineA, ownerB); err != nil {
 		t.Fatalf("seed grant: %v", err)
-	}
-	if err := accessview.Recompute(ctx, st.Queries(), accessview.AdminSet{}, []uuid.UUID{ownerA, ownerB}); err != nil {
-		t.Fatalf("access views: %v", err)
 	}
 
 	f.portalPub = applyPortalSnapshot(t, st)
@@ -958,9 +954,6 @@ func TestRelayEndToEnd(t *testing.T) {
 			UserID: ownerA, MachineID: f.machineA, Service: "box", Enabled: false,
 		}); err != nil {
 			t.Fatalf("upsert mount: %v", err)
-		}
-		if err := accessview.Recompute(ctx, q, accessview.AdminSet{}, []uuid.UUID{ownerA}); err != nil {
-			t.Fatalf("recompute: %v", err)
 		}
 		f.daemonA.waitFor(t, "access view with box unmounted", func(e *controlv1.Envelope) bool {
 			av := e.GetAccessView()

@@ -79,9 +79,6 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 				return internalErr(err)
 			}
 		}
-		if err := s.refreshAccessViews(ctx, tx, id); err != nil {
-			return err
-		}
 		if err := s.audit(ctx, tx, p.UserID, &id, "grant.revoked", gid.String(), map[string]any{"owner": owner, "admin": p.Admin}); err != nil {
 			return err
 		}

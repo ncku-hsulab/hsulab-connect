@@ -99,10 +99,7 @@ func TestMountPreferenceReachesAccessView(t *testing.T) {
 	f.expect(r, http.StatusOK, "unmount jupyter")
 	r = f.call("PUT", "/api/v1/me/mounts/"+gpu.String()+"/nosuch", "owner", map[string]any{"enabled": false})
 	f.expect(r, http.StatusNotFound, "unknown service")
-	var entries []byte
-	if err := f.st.Pool().QueryRow(t.Context(), "SELECT entries FROM access_view_state WHERE owner_user_id = $1", f.users["owner"].id).Scan(&entries); err != nil {
-		t.Fatal(err)
-	}
+	entries := viewEntries(t, f, f.users["owner"].id)
 	var view []struct {
 		MachineID string `json:"machineId"`
 		Services  []struct {

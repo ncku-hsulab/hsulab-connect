@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
-	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
 
 // TestReductionsFoldAndClear covers U1-U4 (PROTOCOL.md 12.1a): validation and authorization, the feed
@@ -70,28 +69,23 @@ func TestAccessViewRoleGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	member := f.users["grantee"].id
-	if err := accessview.Recompute(t.Context(), f.st.Queries(), accessview.AdminSet{}, []uuid.UUID{member}); err != nil {
-		t.Fatal(err)
-	}
-	state, err := f.st.Queries().GetAccessViewState(t.Context(), member)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !containsEntry(state.Entries, m.String(), grant.String()) {
-		t.Fatalf("role member's view lacks the role grant: %s", state.Entries)
+	if entries := viewEntries(t, f, member); !containsEntry(entries, m.String(), grant.String()) {
+		t.Fatalf("role member's view lacks the role grant: %s", entries)
 	}
 	// Someone outside the role gets nothing from it.
-	outsider := f.users["member"].id
-	if err := accessview.Recompute(t.Context(), f.st.Queries(), accessview.AdminSet{}, []uuid.UUID{outsider}); err != nil {
-		t.Fatal(err)
-	}
-	state, err = f.st.Queries().GetAccessViewState(t.Context(), outsider)
-	if err != nil && !store.IsNoRows(err) {
-		t.Fatal(err)
-	}
-	if err == nil && containsEntry(state.Entries, m.String(), grant.String()) {
+	if containsEntry(viewEntries(t, f, f.users["member"].id), m.String(), grant.String()) {
 		t.Fatal("a user outside the role sees the role grant")
 	}
+}
+
+// viewEntries computes a user's AccessView entries as connect-api answers the relay (PROTOCOL.md 12.17).
+func viewEntries(t *testing.T, f *fixture, user uuid.UUID) []byte {
+	t.Helper()
+	views, err := (&accessview.Cache{}).Views(t.Context(), f.st, []uuid.UUID{user})
+	if err != nil || len(views) != 1 {
+		t.Fatalf("access view of %s: %v", user, err)
+	}
+	return views[0].Entries
 }
 
 // containsEntry reports whether an AccessView entries document has the machine under the grant.

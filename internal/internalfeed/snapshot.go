@@ -166,18 +166,6 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	views, err := q.ListAccessViewStates(ctx)
-	if err != nil {
-		h.snapshotError(w, err)
-		return
-	}
-	for _, v := range views {
-		add(map[string]any{
-			"kind": "access_view", "ownerUserId": v.OwnerUserID.String(), "version": v.Version,
-			"entries": json.RawMessage(v.Entries),
-		})
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"seq": seq, "items": items})

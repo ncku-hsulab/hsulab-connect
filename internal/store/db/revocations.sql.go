@@ -13,9 +13,12 @@ import (
 )
 
 const deleteFeedItemsBefore = `-- name: DeleteFeedItemsBefore :execrows
-DELETE FROM feed_items WHERE created_at < $1
+DELETE FROM feed_items f
+WHERE f.created_at < $1
+  AND f.seq <> (SELECT COALESCE(MAX(h.seq), 0) FROM feed_items h WHERE h.kind = 'access_view')
 `
 
+// The newest access_view hint is kept: its seq is the AccessView inputs version (PROTOCOL.md 12.17).
 func (q *Queries) DeleteFeedItemsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFeedItemsBefore, cutoff)
 	if err != nil {

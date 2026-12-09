@@ -410,13 +410,9 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		}
 		wasActive := map[string]bool{}
 		var automation []uuid.UUID
-		// Lab machines give current administrators an "admin" access-view entry, so a change of the admin set
-		// recomputes the views of everyone who was or is an administrator (unchanged views are skipped).
-		adminViews := map[uuid.UUID]bool{}
 		var formerAdmins []uuid.UUID
 		for _, u := range previous {
 			if u.Admin {
-				adminViews[u.ID] = true
 				formerAdmins = append(formerAdmins, u.ID)
 			}
 			wasActive[u.ID.String()] = u.Status == "ACTIVE"
@@ -461,9 +457,6 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 		if err != nil {
 			return err
 		}
-		for id := range trusted {
-			adminViews[id] = true
-		}
 		// A user who was an administrator and is still ACTIVE, but no longer is one, loses the lab SSH rights their
 		// browser terminals rely on. Their live terminal keys end with reason rights_reduced (PROTOCOL.md 12.8). A user
 		// who left ACTIVE is handled with the disabled path below. "Administrator" is the trusted set (internal/adminset).
@@ -477,9 +470,6 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 			} else if n > 0 {
 				c.log.Info("terminal keys revoked: administrator rights reduced", "user", id.String(), "keys", n)
 			}
-		}
-		if err := accessview.Recompute(ctx, q, trusted, sortedUUIDs(adminViews)); err != nil {
-			return err
 		}
 		// A generation older than the stored one means Portal no longer knows Connect's state (unknown
 		// generation). Portal then rebuilds its routes from the full service set of every machine (P5).
@@ -545,11 +535,7 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 // D2). The keys go on the revocation feed and the device-key feed like a reset's, and the grants they hold or
 // introduced end. No connect.chain_reset is queued: Portal audits the account change itself.
 func (c *Client) revokeAutomationChain(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
-	admins, err := c.admins(ctx, q)
-	if err != nil {
-		return err
-	}
-	rows, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, Reason: "directory", Admins: admins})
+	rows, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, Reason: "directory"})
 	if err != nil {
 		return err
 	}
@@ -595,14 +581,7 @@ func (c *Client) revokeUserGrants(ctx context.Context, q *db.Queries, userID uui
 	if _, err := accesschange.Record(ctx, q, accesschange.Change{Kind: accesschange.KindUserDisabled, UserID: userID}); err != nil {
 		return err
 	}
-	if err := sessionkeys.RevokeTerminalsOfUser(ctx, q, userID); err != nil {
-		return err
-	}
-	admins, err := c.admins(ctx, q)
-	if err != nil {
-		return err
-	}
-	return accessview.Recompute(ctx, q, admins, []uuid.UUID{userID})
+	return sessionkeys.RevokeTerminalsOfUser(ctx, q, userID)
 }
 
 func (c *Client) replaceAll(ctx context.Context, q *db.Queries, snap snapshotBody) error {
@@ -784,14 +763,4 @@ func emitRouteChanges(ctx context.Context, q *db.Queries, previous []db.Director
 		}
 	}
 	return nil
-}
-
-// sortedUUIDs returns the set's members in a stable order.
-func sortedUUIDs(set map[uuid.UUID]bool) []uuid.UUID {
-	out := make([]uuid.UUID, 0, len(set))
-	for id := range set {
-		out = append(out, id)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
-	return out
 }

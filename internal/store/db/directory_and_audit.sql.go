@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accessViewInputsVersion = `-- name: AccessViewInputsVersion :one
+SELECT COALESCE(MAX(seq), 0)::bigint AS seq FROM feed_items WHERE kind = 'access_view'
+`
+
+// The inputs version of every AccessView (PROTOCOL.md 12.17): the seq of the newest access_view hint item. Retention
+// keeps that item, so the version never goes back.
+func (q *Queries) AccessViewInputsVersion(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, accessViewInputsVersion)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const deleteAllDirectoryRoles = `-- name: DeleteAllDirectoryRoles :exec
 DELETE FROM directory_roles
 `
@@ -106,23 +119,6 @@ func (q *Queries) DeleteRevokedSessionsExpiredBefore(ctx context.Context, cutoff
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const getAccessViewState = `-- name: GetAccessViewState :one
-SELECT owner_user_id, version, digest, entries, updated_at FROM access_view_state WHERE owner_user_id = $1
-`
-
-func (q *Queries) GetAccessViewState(ctx context.Context, ownerUserID uuid.UUID) (AccessViewState, error) {
-	row := q.db.QueryRow(ctx, getAccessViewState, ownerUserID)
-	var i AccessViewState
-	err := row.Scan(
-		&i.OwnerUserID,
-		&i.Version,
-		&i.Digest,
-		&i.Entries,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const getActiveSSHCA = `-- name: GetActiveSSHCA :one
@@ -253,36 +249,6 @@ func (q *Queries) IsSessionRevoked(ctx context.Context, sid string) (bool, error
 	var revoked bool
 	err := row.Scan(&revoked)
 	return revoked, err
-}
-
-const listAccessViewStates = `-- name: ListAccessViewStates :many
-SELECT owner_user_id, version, digest, entries, updated_at FROM access_view_state ORDER BY owner_user_id
-`
-
-func (q *Queries) ListAccessViewStates(ctx context.Context) ([]AccessViewState, error) {
-	rows, err := q.db.Query(ctx, listAccessViewStates)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []AccessViewState{}
-	for rows.Next() {
-		var i AccessViewState
-		if err := rows.Scan(
-			&i.OwnerUserID,
-			&i.Version,
-			&i.Digest,
-			&i.Entries,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listAllMachineRoutes = `-- name: ListAllMachineRoutes :many
@@ -594,41 +560,6 @@ func (q *Queries) MaxFeedSeq(ctx context.Context) (int64, error) {
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err
-}
-
-const nextAccessViewVersion = `-- name: NextAccessViewVersion :one
-SELECT nextval('access_view_version')::bigint AS version
-`
-
-func (q *Queries) NextAccessViewVersion(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, nextAccessViewVersion)
-	var version int64
-	err := row.Scan(&version)
-	return version, err
-}
-
-const upsertAccessViewState = `-- name: UpsertAccessViewState :exec
-INSERT INTO access_view_state (owner_user_id, version, digest, entries, updated_at)
-VALUES ($1, $2, $3, $4, now())
-ON CONFLICT (owner_user_id) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest,
-    entries = EXCLUDED.entries, updated_at = now()
-`
-
-type UpsertAccessViewStateParams struct {
-	OwnerUserID uuid.UUID
-	Version     int64
-	Digest      string
-	Entries     []byte
-}
-
-func (q *Queries) UpsertAccessViewState(ctx context.Context, arg UpsertAccessViewStateParams) error {
-	_, err := q.db.Exec(ctx, upsertAccessViewState,
-		arg.OwnerUserID,
-		arg.Version,
-		arg.Digest,
-		arg.Entries,
-	)
-	return err
 }
 
 const upsertDirectoryRole = `-- name: UpsertDirectoryRole :exec

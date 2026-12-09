@@ -163,9 +163,7 @@ func (r *Relay) catchUp(c *carrier) {
 			RouteId: rt.id, Service: rt.service, Port: rt.port,
 		}}})
 	}
-	if view := r.dir.accessViewOf(c.userID); view != nil {
-		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_AccessView{AccessView: view}})
-	}
+	r.sendAccessView(c)
 	for _, cmd := range r.hub.pendingCommands(id) {
 		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Command{Command: &controlv1.Command{
 			Id: cmd.id, Kind: cmd.kind, Version: cmd.version,
@@ -288,9 +286,7 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 	case *controlv1.Envelope_GrantNoticeOut:
 		r.handleGrantNotice(c, body.GrantNoticeOut)
 	case *controlv1.Envelope_AccessViewRequest:
-		if view := r.dir.accessViewOf(c.userID); view != nil {
-			return c.send(&controlv1.Envelope{Body: &controlv1.Envelope_AccessView{AccessView: view}})
-		}
+		r.sendAccessView(c)
 	case *controlv1.Envelope_DirectoryProofRequest:
 		r.serveDirectoryProof(c)
 	default:

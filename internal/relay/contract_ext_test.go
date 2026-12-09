@@ -365,7 +365,7 @@ func TestAccessServiceEnabledReachesProto(t *testing.T) {
 		map[string]any{"name": "ssh", "protocol": "TCP", "port": 22, "enabled": false},
 		map[string]any{"name": "web", "protocol": "TCP", "port": 80},
 	}
-	r.feed.add("access_view", "", item)
+	r.feed.setView(item)
 	env := dm.in.wait(3*time.Second, isAccessView(1))
 	if env == nil {
 		t.Fatal("owned machine got no access view")

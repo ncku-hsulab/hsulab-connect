@@ -19,15 +19,12 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
-	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
+	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
-
-// recentVerification is how old the token's auth_time may be for a chain reset (PROTOCOL.md 12.1a).
-const recentVerification = 5 * time.Minute
 
 // relayHealthyWithin is how recent the relay's last presence batch must be for relayHealthy.
 const relayHealthyWithin = 60 * time.Second
@@ -761,11 +758,7 @@ func (s *Server) putMount(w http.ResponseWriter, r *http.Request, p principal) {
 		}); err != nil {
 			return internalErr(err)
 		}
-		admins, err := s.trustedAdmins(ctx, q)
-		if err != nil {
-			return err
-		}
-		return accessview.Recompute(ctx, q, admins, []uuid.UUID{p.UserID})
+		return nil
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -889,14 +882,10 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 	})
 }
 
-// resetChain handles POST /device-keys/reset. The caller lost the chain. It needs a recent sign-in
-// (auth_time within 5 minutes; absent is refused with recent_verification_required), revokes every key of
-// the live chain, MACHINE links included, with its bound and introduced grants, and starts a new generation with the new self-signed root in the body.
-//
-// The new root is either a self-signed CLI root link (`root`, which needs auth_time within 5 minutes), or a chain-root
-// document signed by one of the caller's registered passkeys (`chainRoot`, signing UX 2026-12-03). The passkey's
-// assertion is itself the recent check: its issuedAt must be within 5 minutes, as for a first passkey root, so the
-// dashboard does not ask for a separate re-verification before the one Passkey prompt.
+// resetChain handles POST /device-keys/reset. The caller lost the chain. It revokes every key of the live chain, MACHINE
+// links included, with its bound and introduced grants, and starts a new generation with the new root in the body. The
+// root must be a chain-root document signed by one of the caller's registered passkeys within the last 10 minutes
+// (resetRoot); that Passkey assertion is the recent verification a high-risk action needs.
 func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		Root      json.RawMessage `json:"root"`
@@ -922,12 +911,8 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "root_key_revoked"); err != nil {
 			return err
 		}
-		admins, err := s.trustedAdmins(ctx, q)
-		if err != nil {
-			return err
-		}
 		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{
-			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), Reason: "reset", Admins: admins,
+			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), Reason: "reset",
 		})
 		if err != nil {
 			return internalErr(err)
@@ -993,8 +978,11 @@ type resetRootKey struct {
 	envelope            []byte
 }
 
-// resetRoot checks the new root of a reset: a passkey-signed chain root (issuedAt within 5 minutes, the passkey
-// registered to the caller). A CLI root link is refused (M3).
+// resetRoot checks the new root of a reset: a passkey-signed chain root, the passkey registered to the caller. Resetting
+// is high-risk: the person must have proved who they are within auth.RecentSignInWindow (10 minutes, shared with
+// Portal's packages/recent-sign-in.ts). The Passkey assertion on the root is that proof, so its issuedAt must be within
+// the window, and the dashboard asks for no second verification before the one Passkey prompt (signing UX 2026-12-03).
+// A CLI root link is refused (M3), whatever the token's auth_time.
 func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (resetRootKey, error) {
 	if present(cliRoot) == present(chainRoot) {
 		return resetRootKey{}, unprocessable("root_invalid", "send exactly one of root and chainRoot")
@@ -1016,7 +1004,7 @@ func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (res
 			return resetRootKey{}, err
 		}
 		issued := doc.IssuedAt.Time
-		if s.now().Sub(issued) > recentVerification || issued.After(s.now().Add(5*time.Minute)) {
+		if !auth.RecentSignIn(issued, s.now()) {
 			return resetRootKey{}, &problemError{
 				status: http.StatusForbidden, code: "recent_verification_required",
 				title: "Sign the chain root again: its issuedAt is not recent",
@@ -1038,6 +1026,3 @@ func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (res
 		title: "A chain must be rooted by a Passkey: add a Passkey to this account first",
 	}
 }
-
-// Compile-time guard that the accessview package stays in use by this file.
-var _ = accessview.Recompute
