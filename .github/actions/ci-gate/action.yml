@@ -1,0 +1,46 @@
+name: CI gate
+description: >-
+  Decides whether this CI run tests: `reuse` when a successful run already verified this git tree,
+  `docs` when only documentation changed on top of a verified tree, otherwise `test` (gate.sh).
+inputs:
+  docs:
+    description: ERE for a documentation path. Empty turns the documentation skip off.
+    default: '(^|/)[^/]+\.md$|^docs/'
+  not-docs:
+    description: ERE for documentation-looking paths that tests read; they count as code.
+    default: '^$'
+  workflow:
+    description: Workflow that produced the CI record.
+    default: .github/workflows/ci.yml
+  kind:
+    description: A name for a subset of checks (for example macos), recorded and reused on its own
+    default: ""
+  force:
+    description: true always tests; false never forces; auto tests on a workflow_dispatch
+    default: auto
+  token:
+    description: Needs actions read (artifacts, runs) and contents read.
+    default: ${{ github.token }}
+outputs:
+  mode:
+    description: test, reuse or docs
+    value: ${{ steps.gate.outputs.mode }}
+  tree:
+    description: The checked-out commit's git tree
+    value: ${{ steps.gate.outputs.tree }}
+  run-url:
+    description: The run that verified this tree (reuse) or the documentation change's base (docs)
+    value: ${{ steps.gate.outputs.run-url }}
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        DOCS: ${{ inputs.docs }}
+        NOT_DOCS: ${{ inputs.not-docs }}
+        WORKFLOW: ${{ inputs.workflow }}
+        KIND: ${{ inputs.kind }}
+        FORCE: ${{ inputs.force }}
+      run: bash "$GITHUB_ACTION_PATH/gate.sh"

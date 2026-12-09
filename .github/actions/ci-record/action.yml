@@ -1,0 +1,28 @@
+name: CI record
+description: >-
+  Records that this run verified a git tree (an artifact named ci-tree-<tree>), so ci-gate can
+  reuse the result for any later run of the same tree. Use it only after every check passed.
+inputs:
+  tree:
+    description: The tree ci-gate reported
+    required: true
+  kind:
+    description: The same kind as the ci-gate this run used
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TREE: ${{ inputs.tree }}
+      run: |
+        [[ $TREE =~ ^[0-9a-f]{40}$ ]] || { echo "not a tree: $TREE" >&2; exit 1; }
+        mkdir -p "$RUNNER_TEMP/ci-tree"
+        printf 'tree %s\ncommit %s\nrun %s/%s/actions/runs/%s\n' "$TREE" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/ci-tree/ci-tree.txt"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ci-tree-${{ inputs.kind && format('{0}-', inputs.kind) || '' }}${{ inputs.tree }}
+        path: ${{ runner.temp }}/ci-tree/ci-tree.txt
+        retention-days: 90
+        if-no-files-found: error
+        overwrite: true
