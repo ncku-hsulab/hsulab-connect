@@ -456,21 +456,22 @@ type TerminalKey struct {
 }
 
 type UserDeviceKey struct {
-	ID                uuid.UUID
-	UserID            uuid.UUID
-	Kind              string
-	PublicKey         []byte
-	CredentialID      []byte
-	Label             string
-	SignedByID        uuid.NullUUID
-	Signature         []byte
-	ChainSeq          int32
-	RevokedAt         pgtype.Timestamptz
-	CreatedAt         pgtype.Timestamptz
-	LinkEnvelope      []byte
-	RevokedAtChainSeq pgtype.Int4
-	ChainGeneration   int32
-	CarriedOver       bool
+	ID                     uuid.UUID
+	UserID                 uuid.UUID
+	Kind                   string
+	PublicKey              []byte
+	CredentialID           []byte
+	Label                  string
+	SignedByID             uuid.NullUUID
+	Signature              []byte
+	ChainSeq               int32
+	RevokedAt              pgtype.Timestamptz
+	CreatedAt              pgtype.Timestamptz
+	LinkEnvelope           []byte
+	RevokedAtChainSeq      pgtype.Int4
+	ChainGeneration        int32
+	CarriedOver            bool
+	RevokedAtRosterVersion int64
 }
 
 type UserServiceMount struct {

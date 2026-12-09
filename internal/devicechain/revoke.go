@@ -73,6 +73,11 @@ func RevokeChain(ctx context.Context, q *db.Queries, actor, userID uuid.UUID, op
 // the number of grants it ended.
 func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserDeviceKey, rows []db.UserDeviceKey, opts RevokeOptions) ([]string, int, error) {
 	seq := len(rows)
+	// A roster version and a revocation are serialized, so the roster position recorded here is the version the
+	// verifier sees at this revocation (PROTOCOL.md 3.5.6, positional revocation).
+	if err := q.LockAdminRoster(ctx); err != nil {
+		return nil, 0, err
+	}
 	revoked, err := q.RevokeDeviceKey(ctx, db.RevokeDeviceKeyParams{
 		ID: key.ID, UserID: key.UserID, RevokedAtChainSeq: pgtype.Int4{Int32: int32(seq), Valid: true}, //nolint:gosec // chain lengths are small
 	})
@@ -88,6 +93,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	// head at revokedAtChainSeq, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
 	if _, err := store.AppendFeed(ctx, q, "revocation", nil, map[string]any{
 		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "revokedAtHeadHash": head, "lost": opts.Lost,
+		"rosterVersion": revoked.RevokedAtRosterVersion,
 	}); err != nil {
 		return nil, 0, err
 	}

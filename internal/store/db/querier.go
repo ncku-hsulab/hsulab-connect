@@ -246,6 +246,8 @@ type Querier interface {
 	// key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
 	ListRetiredDeviceKeys(ctx context.Context, userID uuid.UUID) ([][]byte, error)
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
+	// Revoked device keys (carried-over rows are not revocations, see CarryDeviceKey), in chain order per user.
+	ListRevokedDeviceKeys(ctx context.Context) ([]UserDeviceKey, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
 	// Administrators who may be named by a roster: ACTIVE, admin in Portal's directory, and not an automation account.
@@ -260,6 +262,8 @@ type Querier interface {
 	// Maps key IDs (hex SHA-256 of the public key) to the owning users of active chain entries.
 	ListUserIDsByKeyHashes(ctx context.Context, keyHashes []string) ([]uuid.UUID, error)
 	ListUserInfoMetrics(ctx context.Context, arg ListUserInfoMetricsParams) ([]ListUserInfoMetricsRow, error)
+	// Serializes roster versions with device-key revocations (transaction-scoped advisory lock).
+	LockAdminRoster(ctx context.Context) error
 	// Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the
 	// same chain position (PROTOCOL.md 12.1a, chain positions).
 	LockDeviceChain(ctx context.Context, userID string) error
@@ -280,6 +284,8 @@ type Querier interface {
 	RestoreDeniedAccessRequest(ctx context.Context, arg RestoreDeniedAccessRequestParams) (MachineAccessRequest, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.
 	RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalAccountsNotInParams) (int64, error)
+	// The roster position is the current version in this transaction; LockAdminRoster (called first) keeps a roster
+	// version from being stored between this read and the commit.
 	RevokeDeviceKey(ctx context.Context, arg RevokeDeviceKeyParams) (UserDeviceKey, error)
 	// Reduce-access action: no signature needed. Zero rows means already revoked or not on this machine.
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) (MachineGrant, error)

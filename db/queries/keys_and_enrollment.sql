@@ -42,11 +42,24 @@ WHERE u.automation AND k.revoked_at IS NULL AND encode(sha256(k.public_key), 'he
 ORDER BY k.user_id, k.chain_generation, k.chain_seq;
 
 -- name: RevokeDeviceKey :one
+-- The roster position is the current version in this transaction; LockAdminRoster (called first) keeps a roster
+-- version from being stored between this read and the commit.
 UPDATE user_device_keys
 SET revoked_at = now(),
-    revoked_at_chain_seq = @revoked_at_chain_seq
+    revoked_at_chain_seq = @revoked_at_chain_seq,
+    revoked_at_roster_version = (SELECT COALESCE(max(version), 0) FROM admin_roster_versions)
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
+
+-- name: ListRevokedDeviceKeys :many
+-- Revoked device keys (carried-over rows are not revocations, see CarryDeviceKey), in chain order per user.
+SELECT * FROM user_device_keys
+WHERE revoked_at IS NOT NULL AND NOT carried_over
+ORDER BY user_id, chain_generation, chain_seq;
+
+-- name: LockAdminRoster :exec
+-- Serializes roster versions with device-key revocations (transaction-scoped advisory lock).
+SELECT pg_advisory_xact_lock(hashtext('admin_roster'));
 
 -- name: CarryDeviceKey :one
 -- Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
