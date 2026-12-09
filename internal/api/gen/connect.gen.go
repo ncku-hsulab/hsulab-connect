@@ -2144,7 +2144,7 @@ type EnrollmentStatus string
 type EnrollmentApproval struct {
 	Addresses []string `json:"addresses"`
 
-	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a Connect before v0.20.0.
 	AdminAccess *struct {
 		Accounts   []string                                `json:"accounts"`
 		Forward    bool                                    `json:"forward"`
@@ -2152,7 +2152,7 @@ type EnrollmentApproval struct {
 		Root       bool                                    `json:"root"`
 		RootLogin  *EnrollmentApprovalAdminAccessRootLogin `json:"rootLogin"`
 		SshEnabled bool                                    `json:"sshEnabled"`
-	} `json:"adminAccess"`
+	} `json:"adminAccess,omitempty"`
 	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
 	Arch                 *string `json:"arch"`
 
@@ -2508,7 +2508,7 @@ type MachineAccount struct {
 type MachineByName struct {
 	Addresses []string `json:"addresses"`
 
-	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a Connect before v0.20.0.
 	AdminAccess *struct {
 		Accounts   []string                           `json:"accounts"`
 		Forward    bool                               `json:"forward"`
@@ -2516,7 +2516,7 @@ type MachineByName struct {
 		Root       bool                               `json:"root"`
 		RootLogin  *MachineByNameAdminAccessRootLogin `json:"rootLogin"`
 		SshEnabled bool                               `json:"sshEnabled"`
-	} `json:"adminAccess"`
+	} `json:"adminAccess,omitempty"`
 	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
 	Arch                 *string `json:"arch"`
 
@@ -2672,7 +2672,7 @@ type MachineCommandAccepted struct {
 type MachineDetail struct {
 	Addresses []string `json:"addresses"`
 
-	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a Connect before v0.20.0.
 	AdminAccess *struct {
 		Accounts   []string                           `json:"accounts"`
 		Forward    bool                               `json:"forward"`
@@ -2680,7 +2680,7 @@ type MachineDetail struct {
 		Root       bool                               `json:"root"`
 		RootLogin  *MachineDetailAdminAccessRootLogin `json:"rootLogin"`
 		SshEnabled bool                               `json:"sshEnabled"`
-	} `json:"adminAccess"`
+	} `json:"adminAccess,omitempty"`
 	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
 	Arch                 *string `json:"arch"`
 

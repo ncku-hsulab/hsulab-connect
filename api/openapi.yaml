@@ -2546,7 +2546,9 @@ components:
                 The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and
                 before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list;
                 forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the
-                daemon did not report it (older than v0.20.0). Active reductions are in `reductions`.
+                daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a
+                Connect before v0.20.0.
+              x-omitempty: true
               oneOf:
                 - type: "null"
                 - type: object
