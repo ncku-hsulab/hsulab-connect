@@ -234,3 +234,37 @@ func TestRevokedUnseenDeviceGetsRevokedNotUnknown(t *testing.T) {
 		t.Fatalf("revoked unseen device: goodbye=%q ok=%v, want %q", reason, ok, goodbyeRevoked)
 	}
 }
+
+// TestSnapshotRevocationReachesDaemonOnWelcome: a relay that boots from a snapshot holding a device-key revocation (the
+// feed no longer has the item) replays it to a fresh daemon on Welcome, with its roster version.
+func TestSnapshotRevocationReachesDaemonOnWelcome(t *testing.T) {
+	feed := newFakeFeed(t)
+	pub := testKey(0x73).Public().(ed25519.PublicKey)
+	mid := uuidOf(21)
+	devKey := transport.KeyID(testKey(0x74).Public().(ed25519.PublicKey))
+	feed.machineKeyItem(mid, pub, ownerA)              // seq 1
+	feed.policyItem(mid, 1, forwardService("ssh", 22)) // seq 2
+	feed.add("revocation", "", map[string]any{         // seq 3
+		"revocationKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 4,
+		"revokedAtHeadHash": "sha256:snapshot-head", "rosterVersion": 3,
+	})
+	feed.snapshotUpTo = 3
+
+	r := startRelayOn(t, feed, nil)
+	waitMachineKnown(t, r, mid, transport.KeyID(pub))
+	waitFor(t, 5*time.Second, "snapshot cursor", func() bool { return r.dir.lastFeedSeq() == 3 })
+
+	mach := newClientIdentity(t, 0x73, r.pki.roots)
+	sess := mach.dial(t, r, transport.KindQUIC)
+	in, _ := openControl(t, sess, daemonHello(mid, []byte("path-snaprev-0000"), false))
+	if in.wait(5*time.Second, isWelcome) == nil {
+		t.Fatal("fresh daemon got no Welcome")
+	}
+	replay := in.wait(5*time.Second, isRevocationOf(devKey))
+	if replay == nil {
+		t.Fatal("welcome did not replay the snapshot revocation")
+	}
+	if got := replay.GetRevocations().GetItems()[0].GetRosterVersion(); got != 3 {
+		t.Fatalf("replayed roster_version = %d, want 3", got)
+	}
+}

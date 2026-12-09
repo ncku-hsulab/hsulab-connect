@@ -462,36 +462,6 @@ func (q *Queries) ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, erro
 	return items, nil
 }
 
-const listFeedRevocations = `-- name: ListFeedRevocations :many
-SELECT seq, kind, machine_id, payload, created_at FROM feed_items WHERE kind = 'revocation' ORDER BY seq
-`
-
-func (q *Queries) ListFeedRevocations(ctx context.Context) ([]FeedItem, error) {
-	rows, err := q.db.Query(ctx, listFeedRevocations)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []FeedItem{}
-	for rows.Next() {
-		var i FeedItem
-		if err := rows.Scan(
-			&i.Seq,
-			&i.Kind,
-			&i.MachineID,
-			&i.Payload,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLeasedRouteIDs = `-- name: ListLeasedRouteIDs :many
 SELECT route_id FROM directory_machine_routes WHERE lease = 'TEMPORARY' ORDER BY route_id LIMIT $1
 `

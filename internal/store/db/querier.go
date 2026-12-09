@@ -197,6 +197,7 @@ type Querier interface {
 	ListDirectoryRoles(ctx context.Context) ([]DirectoryRole, error)
 	ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error)
 	ListDirectoryUsersByUsername(ctx context.Context, username string) ([]DirectoryUser, error)
+	ListDisabledDirectoryUsers(ctx context.Context) ([]uuid.UUID, error)
 	// Oldest first in queue order (seq), so that events of one transaction keep their order.
 	ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutboxParams) ([]BridgeOutbox, error)
 	// Notify delivery in queue order. A chain event (connect.chain_created, connect.chain_reset) waits while an
@@ -204,7 +205,6 @@ type Querier interface {
 	// of a user in the order they were queued. Other topics are not held back.
 	ListDueNotifyOutbox(ctx context.Context, maxRows int32) ([]BridgeOutbox, error)
 	ListFeedItemsAfter(ctx context.Context, arg ListFeedItemsAfterParams) ([]FeedItem, error)
-	ListFeedRevocations(ctx context.Context) ([]FeedItem, error)
 	// User grants that expired or were revoked after @since (grant_ended). Idempotent on the caller side.
 	ListGrantsEndedForNotice(ctx context.Context, since pgtype.Timestamptz) ([]MachineGrant, error)
 	ListGrantsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineGrant, error)
@@ -248,6 +248,9 @@ type Querier interface {
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
 	// Revoked device keys (carried-over rows are not revocations, see CarryDeviceKey), in chain order per user.
 	ListRevokedDeviceKeys(ctx context.Context) ([]UserDeviceKey, error)
+	// Revoked grants for the snapshot. Grant IDs are never reused and the relay does not track which policies still hold
+	// a revoked grant, so every revoked grant stays current state.
+	ListRevokedGrants(ctx context.Context) ([]ListRevokedGrantsRow, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
 	// Administrators who may be named by a roster: ACTIVE, admin in Portal's directory, and not an automation account.

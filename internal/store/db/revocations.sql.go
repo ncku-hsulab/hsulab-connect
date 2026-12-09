@@ -43,6 +43,30 @@ func (q *Queries) InsertFeedItem(ctx context.Context, arg InsertFeedItemParams) 
 	return seq, err
 }
 
+const listDisabledDirectoryUsers = `-- name: ListDisabledDirectoryUsers :many
+SELECT id FROM directory_users WHERE status = 'DISABLED' ORDER BY id
+`
+
+func (q *Queries) ListDisabledDirectoryUsers(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDisabledDirectoryUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFeedItemsAfter = `-- name: ListFeedItemsAfter :many
 SELECT seq, kind, machine_id, payload, created_at FROM feed_items WHERE seq > $1 ORDER BY seq LIMIT $2
 `
@@ -106,6 +130,37 @@ func (q *Queries) ListRevocationsForMachineAfter(ctx context.Context, arg ListRe
 			&i.Payload,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRevokedGrants = `-- name: ListRevokedGrants :many
+SELECT id, machine_id FROM machine_grants WHERE revoked_at IS NOT NULL ORDER BY machine_id, id
+`
+
+type ListRevokedGrantsRow struct {
+	ID        uuid.UUID
+	MachineID uuid.UUID
+}
+
+// Revoked grants for the snapshot. Grant IDs are never reused and the relay does not track which policies still hold
+// a revoked grant, so every revoked grant stays current state.
+func (q *Queries) ListRevokedGrants(ctx context.Context) ([]ListRevokedGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listRevokedGrants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRevokedGrantsRow{}
+	for rows.Next() {
+		var i ListRevokedGrantsRow
+		if err := rows.Scan(&i.ID, &i.MachineID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

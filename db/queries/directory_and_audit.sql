@@ -137,9 +137,6 @@ FROM directory_machine_routes r
 JOIN machine_services s ON s.machine_id = r.machine_id AND s.name = r.service
 ORDER BY r.route_id;
 
--- name: ListFeedRevocations :many
-SELECT * FROM feed_items WHERE kind = 'revocation' ORDER BY seq;
-
 -- name: MaxFeedSeq :one
 SELECT COALESCE(MAX(seq), 0)::bigint AS seq FROM feed_items;
 

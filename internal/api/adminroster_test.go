@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/api"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
+	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -357,4 +360,71 @@ func TestAdminRosterLaterDraftRefusals(t *testing.T) {
 	}
 	status, body = f.do(http.MethodPost, "/api/v1/admin-roster/drafts", alice, map[string]any{"admins": []string{alice.id.String(), bob.id.String()}})
 	f.expectCode(status, body, http.StatusConflict, "roster_admin_invalid")
+}
+
+// TestSnapshotKeepsDeviceRevocationAfterFeedRetention: a revoked device key stays in the snapshot with its chain and
+// roster positions after retention has deleted the revocation feed items, so a relay that boots later still learns it.
+func TestSnapshotKeepsDeviceRevocationAfterFeedRetention(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	bob := f.addUser("bob", true)
+	rosterRoot(t, f, alice)
+	rosterRoot(t, f, bob)
+	setAdmins(t, f, alice, bob)
+	draft := rosterDraft(t, f, alice, alice, bob)
+	if status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)}); status != http.StatusCreated {
+		t.Fatalf("genesis: %d %s", status, body)
+	}
+	if err := f.st.InTx(t.Context(), func(q *db.Queries) error {
+		_, _, err := devicechain.RevokeChain(t.Context(), q, alice.id, bob.id, devicechain.RevokeOptions{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Retention deletes the feed items. The snapshot must come from the rows.
+	if _, err := f.st.Pool().Exec(t.Context(), "DELETE FROM feed_items WHERE kind = 'revocation'"); err != nil {
+		t.Fatal(err)
+	}
+	var pub []byte
+	var chainSeq, rosterVersion int64
+	if err := f.st.Pool().QueryRow(t.Context(),
+		"SELECT public_key, revoked_at_chain_seq, revoked_at_roster_version FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NOT NULL ORDER BY chain_seq LIMIT 1",
+		bob.id).Scan(&pub, &chainSeq, &rosterVersion); err != nil {
+		t.Fatal(err)
+	}
+	if rosterVersion != 1 {
+		t.Fatalf("revoked_at_roster_version = %d, want 1", rosterVersion)
+	}
+
+	srv := httptest.NewServer(internalfeed.Handler(f.st, slog.Default()))
+	defer srv.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/internal/snapshot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var doc struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	keyID := policy.KeyIDFor(pub)
+	for _, it := range doc.Items {
+		if it["kind"] != "revocation" || it["revocationKind"] != "device_key" || it["keyId"] != keyID {
+			continue
+		}
+		if it["rosterVersion"] != float64(rosterVersion) || it["revokedAtChainSeq"] != float64(chainSeq) {
+			t.Fatalf("snapshot revocation positions = %v, want chainSeq %d rosterVersion %d", it, chainSeq, rosterVersion)
+		}
+		if head, _ := it["revokedAtHeadHash"].(string); head == "" {
+			t.Fatalf("snapshot revocation has no head hash: %v", it)
+		}
+		return
+	}
+	t.Fatalf("snapshot has no device_key revocation for %s after the feed items were deleted", keyID)
 }

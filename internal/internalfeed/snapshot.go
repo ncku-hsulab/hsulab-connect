@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -120,18 +121,38 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		add(item)
 	}
 
-	revs, err := q.ListFeedRevocations(ctx)
+	// Revocations are current state read from the rows that keep them. Feed items are deleted by retention, so a relay
+	// that boots after that would otherwise miss a revocation. Items keep the live feed shape, and the relay replays
+	// them on Welcome. Machine removal has no row to read: a removed machine is left out, as before.
+	revs, err := adminroster.LoadRevocations(ctx, q)
 	if err != nil {
 		h.snapshotError(w, err)
 		return
 	}
-	for _, rv := range revs {
-		line, err := feedLine(rv)
-		if err != nil {
-			h.snapshotError(w, err)
-			return
-		}
-		items = append(items, line)
+	for _, rv := range revs.ChainList() {
+		add(map[string]any{
+			"kind": "revocation", "revocationKind": "device_key", "keyId": rv.KeyID,
+			"revokedAtChainSeq": rv.RevokedAtChainSeq, "revokedAtHeadHash": rv.RevokedAtHeadHash,
+			"rosterVersion": revs.RosterRevokedAt[rv.KeyID],
+		})
+	}
+	grants, err := q.ListRevokedGrants(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, g := range grants {
+		add(map[string]any{
+			"kind": "revocation", "revocationKind": "grant", "grantId": g.ID.String(), "machineId": g.MachineID.String(),
+		})
+	}
+	disabled, err := q.ListDisabledDirectoryUsers(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	for _, id := range disabled {
+		add(map[string]any{"kind": "revocation", "revocationKind": "user_disabled", "userId": id.String()})
 	}
 
 	reds, err := q.ListActiveReductions(ctx)
