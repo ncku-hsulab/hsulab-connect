@@ -235,6 +235,13 @@ Delivery to Portal. Connect sends the whole chain after each stored version and 
 
 Portal's acceptance is idempotent. Its answer codes are described in `internal/adminroster/sender.go`.
 
+Bridge answers for revocations (`POST /api/v1/connect-bridge/revocations`) and chain roots (`POST /api/v1/connect-bridge/chain-roots`).
+Portal answers 2xx with `{"stored": n, "refused": [{userId?, keyId?, rootKeyId?, code}]}`. A 2xx is delivered, even when
+entries are refused. Each refused entry is logged at WARN once per (path, entry, code) and counted in
+`hsulab_connect_portal_refused_total{path,code}` on the metrics port, on every answer that refuses it. Refused entries are
+not retried on their own: the full set is sent again at the next change or resync. A 409 is not a per-entry answer; it is
+retried like any other failure.
+
 Delivery to hsulabd (second source). Connect appends a feed item `admin_roster` per stored version, carrying `{version,
 envelopes}` where `envelopes` is the full chain, ascending, as canonical envelope JSON. The relay keeps the newest chain
 (an older item never replaces it), sends it to every online daemon when the item arrives, and sends it again on every

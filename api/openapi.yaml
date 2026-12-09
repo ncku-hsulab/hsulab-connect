@@ -1,6 +1,6 @@
 openapi: 3.1.0
 x-connect-bridge-outbound:
-  description: "Requests Connect sends to Portal's bridge (not served by this API). Authorization is the bridge credential. Both are full sets, sent at each change (the 00032 wake) and on every 10-minute resync; Portal treats each item idempotently."
+  description: "Requests Connect sends to Portal's bridge (not served by this API). Authorization is the bridge credential. The three requests are full sets, sent at each change (the 00032 wake) and on every 10-minute resync; Portal treats each item idempotently."
   adminRoster:
     method: POST
     path: /api/v1/connect-bridge/admin-roster
@@ -16,6 +16,16 @@ x-connect-bridge-outbound:
           headHash: "string (chain head at chainSeq)"
           envelope: "optional, canonical hsulab.key-revocation/1 envelope (present when signed)"
           reason: "optional, unsigned reason: legacy | directory | reset | carried (present when unsigned)"
+    answer: "2xx {stored, refused: [{userId?, keyId?, rootKeyId?, code}]}: refused entries are logged and counted; the batch is delivered"
+  chainRoots:
+    method: POST
+    path: /api/v1/connect-bridge/chain-roots
+    body:
+      chainRoots:
+        - userId: "uuid"
+          rootKeyId: "string (key ID of the user's current chain root)"
+          generation: "integer (chain generation)"
+    answer: "2xx {stored, refused: [{userId?, rootKeyId?, code}]}: as revocations"
 info:
   title: HsuLab Connect API
   version: 1.0.0

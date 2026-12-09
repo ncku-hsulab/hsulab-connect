@@ -1,11 +1,14 @@
 package adminroster_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,12 +28,68 @@ type fakePortal struct {
 	paths  []string
 	bodies [][]byte
 	status int
+	// answer is the response body returned with the status (for a 2xx with refused entries).
+	answer []byte
 }
 
 func (p *fakePortal) Post(_ context.Context, path string, body []byte) (notifybridge.Response, error) {
 	p.paths = append(p.paths, path)
 	p.bodies = append(p.bodies, body)
-	return notifybridge.Response{Status: p.status}, nil
+	return notifybridge.Response{Status: p.status, Body: p.answer}, nil
+}
+
+// refusedCount reads hsulab_connect_portal_refused_total for one path and code from the metrics text (0 when absent).
+func refusedCount(t *testing.T, path, code string) uint64 {
+	t.Helper()
+	prefix := fmt.Sprintf(`hsulab_connect_portal_refused_total{path=%q,code=%q} `, path, code)
+	for _, line := range strings.Split(adminroster.PortalRefusalMetrics(), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			n, err := strconv.ParseUint(strings.TrimPrefix(line, prefix), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+// TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted: Portal answers 200 with per-entry refusals. The batch counts as
+// delivered (no retry, no gate), each refused entry is logged at WARN once per (key, code), and each one is counted.
+func TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	answer := []byte(`{"stored":1,"refused":[` +
+		`{"userId":"u-1","rootKeyId":"sha256:aa","code":"stale_generation"},` +
+		`{"userId":"u-2","rootKeyId":"sha256:bb","code":"generation_conflict"}]}`)
+	portal := &fakePortal{status: http.StatusOK, answer: answer}
+
+	var logs bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logs, nil))
+	s := adminroster.NewSender(st, portal, log, nil)
+
+	before := refusedCount(t, adminroster.ChainRootsPath, "stale_generation")
+	if wait := s.Flush(ctx); wait != 0 {
+		t.Fatalf("a 2xx with refused entries must not gate the sender: wait %v", wait)
+	}
+	if wait := s.Flush(ctx); wait != 0 {
+		t.Fatalf("second flush gated: wait %v", wait)
+	}
+	if n := strings.Count(logs.String(), `"portal refused a chain roots entry"`); n != 2 {
+		t.Fatalf("each refused entry is logged once per (key, code): %d warnings for 2 entries over 2 flushes\n%s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), `"level":"WARN"`) {
+		t.Fatalf("refusals are not logged at WARN: %s", logs.String())
+	}
+	if got := refusedCount(t, adminroster.ChainRootsPath, "stale_generation") - before; got != 2 {
+		t.Fatalf("stale_generation counted %d times over two flushes, want 2", got)
+	}
+	if got := refusedCount(t, adminroster.ChainRootsPath, "generation_conflict"); got < 2 {
+		t.Fatalf("generation_conflict counted %d times, want at least 2", got)
+	}
+	if !strings.Contains(adminroster.PortalRefusalMetrics(), "# TYPE hsulab_connect_portal_refused_total counter") {
+		t.Fatal("metric type line missing")
+	}
 }
 
 func TestFlushSendsWholeChainAscending(t *testing.T) {

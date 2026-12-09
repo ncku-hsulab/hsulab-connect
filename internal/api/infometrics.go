@@ -73,6 +73,8 @@ func InfoMetricsHandler(q *db.Queries, relay *RelayMetrics, trust *adminroster.T
 				"# TYPE hsulab_connect_admin_roster_refusals_total counter\n" +
 				fmt.Sprintf("hsulab_connect_admin_roster_refusals_total %d\n", trust.Refusals())
 		}
+		// Entries Portal refused inside a 2xx answer (revocations and chain roots).
+		body += adminroster.PortalRefusalMetrics()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = fmt.Fprint(w, body)
 	})

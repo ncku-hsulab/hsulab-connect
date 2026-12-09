@@ -13,12 +13,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/promtext"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
 
@@ -66,7 +71,14 @@ type Sender struct {
 	// gate is the earliest time of the next request (backoff, Retry-After, pause).
 	gate     time.Time
 	failures int
+
+	// warned holds the (path, entry, code) refusals already logged, so each is logged once. It is reset when it grows past
+	// maxWarned, which only repeats the logs.
+	warned map[string]bool
 }
+
+// maxWarned bounds the refusals remembered for logging.
+const maxWarned = 10000
 
 // WithTrust makes Flush verify the stored roster chain before it pushes the roster: a chain that does not verify is never
 // sent (M-4). The revocation set is still sent: each revocation is verified on its own document.
@@ -128,8 +140,10 @@ const RevocationPath = "/api/v1/connect-bridge/revocations"
 //
 //	{"chainRoots": [ChainRootItem...]}
 //
-// Portal answers 409 for the whole batch when a generation is lower than one it holds, or another root holds the same
-// generation; the sender then waits and retries like any refusal.
+// Portal answers 2xx with {"stored": n, "refused": [{..., "code": "..."}]}: each refused entry is one that Portal did not
+// store (for example a generation lower than the one it holds, or another root with the same generation). The whole
+// batch is delivered; refused entries are logged once and counted (PortalRefusalMetrics), and the next full send
+// carries them again. A 409 answer is not a per-entry refusal: it is retried like any other failure.
 const ChainRootsPath = "/api/v1/connect-bridge/chain-roots"
 
 // RevocationBody is the request body of RevocationPath: every signed revoked device key, in user and chain order.
@@ -255,6 +269,7 @@ func (s *Sender) deliver(ctx context.Context, now time.Time, path string, raw []
 	case resp.Status >= 200 && resp.Status < 300:
 		s.failures = 0
 		s.gate = now
+		s.noteRefused(path, what, resp.Body)
 		s.log.Info(what+" delivered", "count", count)
 		return 0, true
 	case resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden:
@@ -275,6 +290,90 @@ func (s *Sender) deliver(ctx context.Context, now time.Time, path string, raw []
 		s.log.Warn(what+" delivery answered unexpectedly", "status", resp.Status)
 		return s.retry(now, 0), false
 	}
+}
+
+// noteRefused reads the per-entry refusals of a 2xx answer. A body that is not in that shape refuses nothing. An entry is
+// logged at WARN once per (path, entry, code) and counted in every call.
+func (s *Sender) noteRefused(path, what string, body []byte) {
+	var answer struct {
+		Refused []map[string]any `json:"refused"`
+	}
+	if len(body) == 0 || json.Unmarshal(body, &answer) != nil {
+		return
+	}
+	for _, entry := range answer.Refused {
+		code, _ := entry["code"].(string)
+		if code == "" {
+			code = "unknown"
+		}
+		id := refusedEntryID(entry)
+		refusals.add(path, code)
+		key := path + "\x00" + id + "\x00" + code
+		if s.warned == nil || len(s.warned) >= maxWarned {
+			s.warned = map[string]bool{}
+		}
+		if s.warned[key] {
+			continue
+		}
+		s.warned[key] = true
+		s.log.Warn("portal refused a "+what+" entry", "code", code, "entry", id, "path", path)
+	}
+}
+
+// refusedEntryID names an entry by its public identifiers (user, key and root IDs); it holds no key material.
+func refusedEntryID(entry map[string]any) string {
+	var parts []string
+	for _, field := range []string{"userId", "keyId", "rootKeyId"} {
+		if v, ok := entry[field].(string); ok && v != "" {
+			parts = append(parts, field+"="+v)
+		}
+	}
+	if len(parts) == 0 {
+		return "unidentified"
+	}
+	return strings.Join(parts, " ")
+}
+
+// refusalCounter counts Portal's per-entry refusals by bridge path and code. It is process-wide: one Connect process runs one
+// sender of each kind.
+type refusalCounter struct {
+	mu     sync.Mutex
+	counts map[[2]string]uint64
+}
+
+var refusals = &refusalCounter{counts: map[[2]string]uint64{}}
+
+func (c *refusalCounter) add(path, code string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counts[[2]string{path, code}]++
+}
+
+// PortalRefusalMetrics returns the Prometheus text of hsulab_connect_portal_refused_total, one series per bridge path and
+// refusal code.
+func PortalRefusalMetrics() string {
+	refusals.mu.Lock()
+	keys := make([][2]string, 0, len(refusals.counts))
+	snapshot := make(map[[2]string]uint64, len(refusals.counts))
+	for k, v := range refusals.counts {
+		keys = append(keys, k)
+		snapshot[k] = v
+	}
+	refusals.mu.Unlock()
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	var b strings.Builder
+	b.WriteString("# HELP hsulab_connect_portal_refused_total Entries Portal refused inside a 2xx bridge answer, by path and code.\n")
+	b.WriteString("# TYPE hsulab_connect_portal_refused_total counter\n")
+	for _, k := range keys {
+		fmt.Fprintf(&b, "hsulab_connect_portal_refused_total{path=%s,code=%s} %d\n",
+			promtext.QuoteLabel(k[0]), promtext.QuoteLabel(k[1]), snapshot[k])
+	}
+	return b.String()
 }
 
 // retry closes the gate for the backoff (1 s doubling to a minute), or for Retry-After when it is longer.
