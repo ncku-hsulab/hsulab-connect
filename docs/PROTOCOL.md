@@ -2648,13 +2648,14 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - **Low-order Noise keys** are refused at parse time (`terminal_key_invalid`), not only at the first handshake.
 - **Delegation expiry.** An open stream stays up until the terminal key's `expiresAt` or a revocation, even if the
   delegation expires or is re-bound first. A new stream needs `CanOpen`, so a fresh verification anyway.
-- **Proof readers.** hsulabd reads v1 arrays as before (lenient, for current CLIs). The v2 object is parsed
-  strictly (`policy.ParseRequesterProof`): no `null`, at most 32 links, at most 256 KiB, no `chains` inside the
-  terminal or delegation envelopes.
+- **Proof reader.** The requester proof has one form since protocol v0.16.0 (12.23), parsed strictly
+  (`policy.ParseRequesterProof`): no `null`, at most 32 links, at most 256 KiB, no `chains` inside the terminal or
+  delegation envelopes.
 
-**Requester proof v2 (target side).**
-- The proof frame after the StreamHeader may be a JSON object `{"links": [...], "delegation": env?, "terminal": env}`
-  instead of the v1 array. v1 is unchanged.
+**Requester proof (target side).**
+- The proof frame after the StreamHeader is the JSON object `{"links": [...], "delegation": env?, "terminal": env?}`.
+  A device proof (CLI key or machine) has `links` only; a browser terminal adds `terminal`, and `delegation` when a
+  session key signed it.
 - hsulabd checks, in order:
   1. it replays the chain from the links;
   2. it verifies the terminal document's signer (a Passkey in the chain, or a session key delegated by one within
@@ -3080,3 +3081,14 @@ Each limit has a regression test. None changes a message format.
   - hsulabd: no `PortalKeyPin` frames. `DirectoryStatus` is no longer used and may be dropped.
   - CLI: send `deviceKeyId` with every certificate request.
   - Portal: remove the pin screen and `needsPortalKeyRepin`.
+
+### 12.23 Protocol v0.16.0: one requester-proof format (2026-12-09, owner approved)
+
+- `go.mod` moves to `hsulab-connect-protocol` v0.16.0. The requester proof is one JSON object,
+  `{"links": [...], "delegation"?: envelope, "terminal"?: envelope}`, with no version member. A device proof has no
+  terminal envelope; a browser proof has one. The v1 array form, `clientstream.WriteProof` and `ReadProof` are gone.
+- Connect never parses a requester proof: the relay splices it with the rest of the stream, and connect-api only
+  registers the terminal keys a proof names. So the bump changes no Connect code path; the docs above now describe the
+  one format.
+- **Wire.** hsulabd and the CLI send and read only the object form (both already on v0.16.0). Nothing changes on
+  Connect's HTTP API.
