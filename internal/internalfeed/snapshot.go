@@ -194,6 +194,21 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// The administrator roster chain (hsulab.admin-roster/1) is current state too: a relay that boots from this snapshot
+	// must hold it before it admits daemons.
+	chain, err := q.ListAdminRosterVersions(ctx)
+	if err != nil {
+		h.snapshotError(w, err)
+		return
+	}
+	if len(chain) > 0 {
+		envelopes := make([]json.RawMessage, 0, len(chain))
+		for _, row := range chain {
+			envelopes = append(envelopes, json.RawMessage(row.Envelope))
+		}
+		add(map[string]any{"kind": "admin_roster", "version": chain[len(chain)-1].Version, "envelopes": envelopes})
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"seq": seq, "items": items})

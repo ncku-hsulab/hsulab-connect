@@ -232,12 +232,14 @@ Delivery to Portal. Connect sends the whole chain after each stored version and 
 
 Portal's acceptance is idempotent. Its answer codes are described in `internal/adminroster/sender.go`.
 
-Delivery to hsulabd (second source). Connect appends a feed item `admin_roster` per stored version, carrying `{version, envelopes}`
-where `envelopes` is the full chain, ascending, as canonical envelope JSON. Relays forward it globally, so a compromised Portal
-cannot freeze roster updates. Device-key revocation feed items carry `rosterVersion` next to `revokedAtChainSeq`. The relay
-control message that hsulabd reads is not in protocol v0.8.0 yet; the required shape is a `roster` body in `Envelope` carrying
-`repeated bytes versions` (canonical envelope JSON, ascending) and `uint64 current_version`, and a `uint64 roster_version` field
-on `Revocation`. Until then relays skip the item (unknown kinds are skipped).
+Delivery to hsulabd (second source). Connect appends a feed item `admin_roster` per stored version, carrying `{version,
+envelopes}` where `envelopes` is the full chain, ascending, as canonical envelope JSON. The relay keeps the newest chain
+(an older item never replaces it), sends it to every online daemon when the item arrives, and sends it again on every
+Welcome, before the revocations. The control message is protocol v0.8.1: `Envelope.admin_roster = 37` with
+`AdminRoster { repeated bytes versions = 1 }`, each element one envelope's JSON bytes, ascending from the genesis.
+Device-key revocations carry `Revocation.roster_version = 7` (from the feed field `rosterVersion`; zero for other kinds).
+Connect's snapshot carries the current chain, so a relay that boots from it holds the roster before it admits daemons.
+Portal learns each device-key revocation at once: a revocation wakes the Portal sender (migration 00032).
 
 ## 4. Chain rules
 

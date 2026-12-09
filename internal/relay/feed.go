@@ -39,6 +39,8 @@ const (
 	// key pin of a machine (T-B3, PROTOCOL.md 12.1a).
 	kindAccountConfirm = "account_confirm"
 	kindPortalKeyPin   = "portal_key_pin"
+	// kindAdminRoster carries the full administrator roster chain (hsulab.admin-roster/1, one item per version).
+	kindAdminRoster = "admin_roster"
 )
 
 // feedHead is the part of every feed item the dispatcher reads before decoding the kind.
@@ -143,6 +145,8 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 		return r.applyPolicy(head, raw)
 	case kindRevocation:
 		return r.applyRevocation(head, raw)
+	case kindAdminRoster:
+		return r.applyAdminRoster(raw)
 	case kindCommand:
 		return r.applyCommand(head, raw)
 	case kindRouteAttach:
@@ -293,6 +297,8 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		RevokedAtHeadHash string `json:"revokedAtHeadHash"`
 		// Reason is set on a terminal key that ended because its owner lost rights (PROTOCOL.md 12.8).
 		Reason string `json:"reason"`
+		// RosterVersion is the roster version current when a device_key was revoked (protocol v0.8.1).
+		RosterVersion uint64 `json:"rosterVersion"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
@@ -318,7 +324,7 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		}
 		rec := revocationRec{
 			seq: head.Seq, kind: "device_key", grantID: p.GrantID, subjectID: p.KeyID, revokedAtChainSeq: p.RevokedAtChainSeq,
-			revokedAtHeadHash: p.RevokedAtHeadHash,
+			revokedAtHeadHash: p.RevokedAtHeadHash, rosterVersion: p.RosterVersion,
 		}
 		r.dir.recordRevocation(machineID, rec)
 		keyID, grant := p.KeyID, p.GrantID
@@ -383,7 +389,36 @@ func revocationMsg(rec revocationRec) *controlv1.Revocation {
 		Seq: rec.seq, Kind: rec.kind, GrantId: rec.grantID, SubjectId: rec.subjectID,
 		RevokedAtChainSeq: rec.revokedAtChainSeq,
 		RevokedAtHeadHash: rec.revokedAtHeadHash,
+		RosterVersion:     rec.rosterVersion,
 	}
+}
+
+// applyAdminRoster keeps the roster chain of an admin_roster item and sends it to every online daemon at once. The item
+// carries {version, envelopes}: each envelope is one version's canonical JSON, ascending from the genesis.
+func (r *Relay) applyAdminRoster(raw []byte) []func() {
+	var p struct {
+		Version   uint64            `json:"version"`
+		Envelopes []json.RawMessage `json:"envelopes"`
+	}
+	if json.Unmarshal(raw, &p) != nil || len(p.Envelopes) == 0 {
+		return nil
+	}
+	versions := make([][]byte, 0, len(p.Envelopes))
+	for _, e := range p.Envelopes {
+		versions = append(versions, []byte(e))
+	}
+	r.dir.setRoster(p.Version, versions)
+	msg := rosterEnvelope(versions)
+	return []func(){func() {
+		for _, id := range r.hub.onlineMachines() {
+			_ = r.hub.sendToMachine(id, msg)
+		}
+	}}
+}
+
+// rosterEnvelope is the control message that carries the roster chain to a daemon (AdminRoster).
+func rosterEnvelope(versions [][]byte) *controlv1.Envelope {
+	return &controlv1.Envelope{Body: &controlv1.Envelope_AdminRoster{AdminRoster: &controlv1.AdminRoster{Versions: versions}}}
 }
 
 func (r *Relay) applyCommand(head feedHead, raw []byte) []func() {
