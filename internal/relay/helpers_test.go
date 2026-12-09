@@ -288,9 +288,9 @@ func (f *fakeFeed) deviceItem(userID string, pub ed25519.PublicKey) {
 	})
 }
 
-// policyItem publishes a machine policy with the given services. The envelope has no signatures:
-// the relay reads services only, and the daemon verifies.
-func (f *fakeFeed) policyItem(machineID string, version uint64, services ...map[string]any) {
+// policyItem publishes a machine policy with the given services and returns its feed seq. The envelope has no
+// signatures: the relay reads services only, and the daemon verifies.
+func (f *fakeFeed) policyItem(machineID string, version uint64, services ...map[string]any) uint64 {
 	doc := map[string]any{
 		"type": "hsulab.machine-policy/1", "machineId": machineID, "version": version,
 		"services": services, "grants": []any{},
@@ -306,7 +306,7 @@ func (f *fakeFeed) policyItem(machineID string, version uint64, services ...map[
 	if err != nil {
 		panic(err)
 	}
-	f.add("policy", machineID, map[string]any{
+	return f.add("policy", machineID, map[string]any{
 		"version": version, "headHash": fmt.Sprintf("head-%d", version), "envelope": string(env),
 	})
 }

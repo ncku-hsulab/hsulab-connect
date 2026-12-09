@@ -225,14 +225,14 @@ func (r *Relay) applyPolicy(head feedHead, raw []byte) []func() {
 		r.metrics.feedErrors.Inc()
 		return nil
 	}
-	rec.headHash = p.HeadHash
+	rec.headHash, rec.feedSeq = p.HeadHash, head.Seq
 	if !r.dir.setPolicy(head.MachineID, rec) {
 		return nil
 	}
 	machineID := head.MachineID
 	return []func(){func() {
 		_ = r.hub.sendToMachine(machineID, &controlv1.Envelope{Body: &controlv1.Envelope_Policy{
-			Policy: &controlv1.Policy{Envelope: rec.envelope},
+			Policy: &controlv1.Policy{Envelope: rec.envelope, FeedSeq: rec.feedSeq},
 		}})
 	}}
 }
@@ -510,6 +510,10 @@ func (r *Relay) applySnapshotItem(raw json.RawMessage) {
 	if err := json.Unmarshal(raw, &head); err != nil {
 		r.metrics.feedErrors.Inc()
 		return
+	}
+	if head.Kind == "policy" {
+		// A snapshot item carries the snapshot position, not the one the version was accepted at (see policyRec.feedSeq).
+		head.Seq = 0
 	}
 	for _, fn := range r.dispatchFeed(head, raw) {
 		fn()

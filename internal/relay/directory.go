@@ -68,6 +68,10 @@ type policyRec struct {
 	headHash string
 	envelope []byte
 	services map[string]serviceInfo
+	// feedSeq is the feed position of the policy item that accepted the version (Policy.feed_seq). 0 for a version
+	// loaded from the snapshot, whose items carry the snapshot position instead: the reductions still in force were
+	// all accepted after it, so 0 (clear nothing) is exact.
+	feedSeq uint64
 }
 
 // serviceInfo is the part of a service entry the relay checks coarsely.
@@ -473,7 +477,7 @@ func (d *directory) setPolicy(machineID string, rec policyRec) bool {
 	if m.policy != nil && rec.version <= m.policy.version {
 		return false
 	}
-	m.policy = &policyRec{version: rec.version, headHash: rec.headHash, envelope: rec.envelope, services: rec.services}
+	m.policy = &policyRec{version: rec.version, headHash: rec.headHash, envelope: rec.envelope, services: rec.services, feedSeq: rec.feedSeq}
 	return true
 }
 

@@ -151,7 +151,7 @@ func (r *Relay) catchUp(c *carrier) {
 	if pol, ok := r.dir.currentPolicy(id); ok {
 		h := c.hello
 		if h.GetPolicyVersion() < pol.version || (h.GetPolicyVersion() == pol.version && h.GetPolicyHeadHash() != pol.headHash) {
-			_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Policy{Policy: &controlv1.Policy{Envelope: pol.envelope}}})
+			_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Policy{Policy: &controlv1.Policy{Envelope: pol.envelope, FeedSeq: pol.feedSeq}}})
 		}
 	}
 	_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_MachineSettings{MachineSettings: &controlv1.MachineSettings{

@@ -3134,3 +3134,16 @@ Each limit has a regression test. None changes a message format.
 - **Wire.** hsulabd treats `ReplayComplete` as the end of the replay, for example to rebuild its reduction overlay. It
   no longer infers the end from `MachineSettings` or any other frame order. Connect: `go.mod` moves to protocol v0.17.0
   (`TestReplayCompleteEndsCatchUp`).
+
+### 12.26 Policy.feed_seq; portal-key-pin document removed (2026-12-09, owner approved; protocol v0.18.0, v0.19.0)
+
+- **v0.18.0.** Envelope fields 17 (`directory_status`) and 36 (`portal_key_pin`) are reserved, and their messages
+  are deleted.
+- **v0.19.0, `Policy.feed_seq`.** A Policy frame names the feed position of the `policy` item that accepted the version.
+  Connect clears a machine's reductions with `feed_seq < policySeq` (12.20, S1). A daemon that accepts the version
+  clears the same ones: `Reduction.seq < Policy.feed_seq`, live or during the Welcome replay.
+  - The relay fills it from the feed item, live and in the replay.
+  - A version loaded from the snapshot is sent with 0, because snapshot items carry the snapshot position. That is
+    exact: the reductions still in force were all accepted after it.
+  - Tests: `TestPolicyCarriesItsFeedSeq`, `TestSnapshotPolicyClearsNothing`.
+- **v0.19.0, removed.** The `hsulab.portal-key-pin/1` document type, its checker and its vectors.
