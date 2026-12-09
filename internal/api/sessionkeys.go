@@ -20,8 +20,8 @@ import (
 // sign-in Passkey signed. Connect verifies the Passkey's signature itself and never trusts a key Portal vouches for.
 // Machines verify the delegation again from the chain proof, so Connect's checks are an extra gate, not the trust.
 
-// sessionIssuedWindow is how old a delegation's or a session-signed document's issuedAt may be, measured on
-// Connect's clock (issued_at_not_recent).
+// sessionIssuedWindow is how old a delegation's or a terminal key's issuedAt may be, measured on Connect's clock
+// (issued_at_not_recent). Documents with a session-key signature have the shorter sessionSignedMaxAge.
 const sessionIssuedWindow = 5 * time.Minute
 
 // issuedAtFutureSkew is how far ahead of Connect's clock issuedAt may be. A future issuedAt would move the 10-minute
@@ -55,6 +55,17 @@ func (s *Server) listSessionKeys(ctx context.Context, p principal) ([]map[string
 func recentIssuedAt(t, now time.Time) bool {
 	d := now.Sub(t)
 	return d <= sessionIssuedWindow && d >= -issuedAtFutureSkew
+}
+
+// sessionSignedMaxAge bounds the issuedAt of a document signed with a browser session key (H5). The high-risk window
+// (PROTOCOL.md 12.3.3) is measured from issuedAt, so a backdated issuedAt would stretch a session-key window; two
+// minutes is the most that the round trip to the browser needs.
+const sessionSignedMaxAge = 2 * time.Minute
+
+// recentSessionIssuedAt is recentIssuedAt with sessionSignedMaxAge for documents that carry a session-key signature.
+func recentSessionIssuedAt(t, now time.Time) bool {
+	d := now.Sub(t)
+	return d <= sessionSignedMaxAge && d >= -issuedAtFutureSkew
 }
 
 // registerSessionKey handles POST /session-keys {delegation, passkeyRoot?}. The delegation must be signed by a Passkey
@@ -374,8 +385,8 @@ func (s *Server) checkSessionSignatures(ctx context.Context, q *db.Queries, p pr
 		return out, nil
 	}
 	issued, ok := documentIssuedAt(out.payload)
-	if !ok || !recentIssuedAt(issued, now) {
-		return sessionSigners{}, unprocessable("issued_at_not_recent", "a document signed in the browser must be issued at most 5 minutes ago and at most 30 seconds ahead of the clock")
+	if !ok || !recentSessionIssuedAt(issued, now) {
+		return sessionSigners{}, unprocessable("issued_at_not_recent", "a document signed in the browser must be issued at most 2 minutes ago and at most 30 seconds ahead of the clock")
 	}
 	return out, nil
 }
