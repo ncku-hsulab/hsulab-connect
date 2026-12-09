@@ -327,8 +327,44 @@ func TestCanceledCommandLeavesPendingAndIsNotSent(t *testing.T) {
 
 	r.feed.add("command", mid, map[string]any{"commandId": "cmd-c1", "commandKind": "UPDATE", "canceled": true})
 	waitFor(t, 3*time.Second, "command canceled", func() bool { return len(r.hub.pendingCommands(mid)) == 0 })
-	if dm.in.wait(300*time.Millisecond, isCmd("cmd-c1")) != nil {
-		t.Fatal("canceled command was sent to the machine")
+	// The feed is applied in order and the control stream keeps that order, so a settings change after
+	// the cancel is the signal that nothing about cmd-c1 is still on its way.
+	r.feed.add("machine_settings", mid, map[string]any{"autoUpdate": false})
+	barrier := dm.in.wait(3*time.Second, func(e *controlv1.Envelope) bool {
+		if isCmd("cmd-c1")(e) {
+			t.Error("canceled command was sent to the machine")
+		}
+		return e.GetMachineSettings() != nil && !e.GetMachineSettings().GetAutoUpdate()
+	})
+	if barrier == nil {
+		t.Fatal("settings change after the cancel did not arrive")
+	}
+}
+
+// TestCommandSentOncePerCarrier checks that a command the feed sends while the catch-up after Welcome
+// runs goes out once on that carrier, and again on a new carrier.
+func TestCommandSentOncePerCarrier(t *testing.T) {
+	h := newHub(nil)
+	first, second := &carrier{}, &carrier{}
+	h.mu.Lock()
+	h.machineLocked("m").active = first
+	h.mu.Unlock()
+
+	h.enqueueCommand("m", pendingCommand{id: "c1"})
+	if c, cmds := h.commandsToSend("m", nil, "c1"); c != first || len(cmds) != 1 {
+		t.Fatalf("feed send = %p %v, want the command on the active carrier", c, cmds)
+	}
+	if _, cmds := h.commandsToSend("m", first, ""); len(cmds) != 0 {
+		t.Fatalf("catch-up resent %v on the same carrier", cmds)
+	}
+	if _, cmds := h.commandsToSend("m", second, ""); len(cmds) != 0 {
+		t.Fatalf("catch-up of a carrier that is not active sent %v", cmds)
+	}
+	h.mu.Lock()
+	h.machines["m"].active = second
+	h.mu.Unlock()
+	if _, cmds := h.commandsToSend("m", second, ""); len(cmds) != 1 {
+		t.Fatalf("new carrier got %v, want the pending command again", cmds)
 	}
 }
 

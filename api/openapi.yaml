@@ -2183,7 +2183,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Portal access token, ES256, audience `https://connect.hsulab.net`, 5 minutes.
+      description: >-
+        Portal access token, ES256, audience `https://connect.hsulab.net`, 5 minutes. Claims: iss, aud, sub,
+        username, roles, admin, sid, auth_time, amr, iat, exp; unknown claims are rejected. `amr` is optional,
+        at most 8 strings of at most 32 characters: the factor behind `auth_time` (for example `passkey`).
 
   parameters:
     Id:

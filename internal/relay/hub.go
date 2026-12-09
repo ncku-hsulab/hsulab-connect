@@ -239,6 +239,9 @@ type pendingCommand struct {
 	id      string
 	kind    controlv1.CommandKind
 	version string
+	// sentOn is the carrier the command was last sent on. A command goes out once per carrier: the
+	// feed and the catch-up after Welcome can both see it, and only the first one sends it.
+	sentOn *carrier
 }
 
 // hub holds the live state: machine paths, carriers and data pipes.

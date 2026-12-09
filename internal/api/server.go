@@ -273,6 +273,8 @@ type principal struct {
 	SID      string
 	// AuthTime is the token's auth_time (zero when absent). Chain reset requires a recent one.
 	AuthTime time.Time
+	// AMR is the token's amr: the factor behind AuthTime (nil when absent).
+	AMR []string
 	// HasPasskey is Portal's passkey flag for the caller (users[].hasPasskey). A user with a passkey may
 	// not start a chain by first use (PROTOCOL.md 12.1, 2026-11-30).
 	HasPasskey bool
@@ -341,7 +343,7 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 		return principal{}, err
 	}
 	return principal{
-		UserID: sub, Username: du.Username, Admin: admins[sub], RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime,
+		UserID: sub, Username: du.Username, Admin: admins[sub], RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, AMR: claims.AMR,
 		HasPasskey: du.HasPasskey, PasskeyKeyIDs: du.PasskeyKeyIds,
 	}, nil
 }

@@ -268,8 +268,12 @@ Contract: `api/openapi.yaml` (OpenAPI 3.1, the single source of the Go types in 
 Operations and their paths match the design's §4.3 table; section 12 lists the additions.
 
 - **Authentication.** `Authorization: Bearer <JWT>` only; never cookies. The JWT is ES256 with
-  audience `https://connect.hsulab.net`, lifetime 5 minutes, claims `sub, username, roles, admin,
-  sid, iat, exp` (P6). Connect verifies it locally against the JWKS (P7).
+  audience `https://connect.hsulab.net`, lifetime 5 minutes, claims `iss, aud, sub, username, roles,
+  admin, sid, auth_time, amr, iat, exp` (P6). Connect verifies it locally against the JWKS (P7) and
+  rejects unknown claims. `auth_time` (Unix seconds) is the session's last verification; `amr` (optional,
+  a JSON array of at most 8 strings of at most 32 characters, RFC 8176 style Portal names such as
+  `passkey`, `totp`, `oauth_2fa`, `oauth`, `email`, `recovery`, `device`, `automation_key`) is the factor
+  behind it. A token outside those bounds is rejected; a token without `amr` has no factor.
 - **Per-request checks** (design §4.3 obligations): `exp`, audience, signature, `sid` not in
   `directory_revoked_sessions`, and `sub` ACTIVE in `directory_users`. A disabled user is cut off
   within about 1 s of the directory delta.
@@ -1130,7 +1134,8 @@ roughly 1 KiB per link. API request bodies are capped at 16 MiB (`maxBodyBytes`)
 - **AccessView services** carry `enabled` (proto `AccessService.enabled`, optional bool, absent means true).
 - **Relay reports.** `local_accounts` and `session` items (see `internal/relay/reports.go`). Byte counts are the relay's
   per-direction copy counts. The relay never inspects stream content.
-- **auth_time.** The verifier reads the optional `auth_time` claim. It is not yet in Portal's P6 claims (Q12).
+- **auth_time.** The verifier reads the optional `auth_time` claim. Portal has sent it since 8f4f7ac, and `amr` (the
+  factor behind it) since 2026-12-09 (see the Authentication bullet of section 5).
 
 **Not done in T-B2 (open):**
 1. The I3 addendum, items 4 and 5 (`removalId` in `hsulab.account-removal/1`, vector regeneration, `AccountRemovalOut`

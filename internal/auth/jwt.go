@@ -38,7 +38,16 @@ type Claims struct {
 	Expires  time.Time
 	// AuthTime is when the person last signed in to Portal (auth_time). Zero when the token has none.
 	AuthTime time.Time
+	// AMR names the factor behind AuthTime (amr, RFC 8176 style Portal names such as passkey, totp,
+	// email or device). Nil when the token has none.
+	AMR []string
 }
+
+// Bounds of the amr claim: a token outside them is rejected.
+const (
+	MaxAMREntries  = 8
+	MaxAMREntryLen = 32
+)
 
 // KeySource returns the public key for a key ID.
 type KeySource interface {
@@ -84,6 +93,7 @@ type rawClaims struct {
 	Exp      *int64          `json:"exp"`
 	Nbf      *int64          `json:"nbf"`
 	AuthTime *int64          `json:"auth_time"`
+	AMR      []string        `json:"amr"`
 }
 
 var b64 = base64.RawURLEncoding.Strict()
@@ -148,6 +158,9 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Claims, error) {
 	if c.Sub == "" || c.SID == "" || len(c.SID) > 128 {
 		return Claims{}, reject("subject_or_sid")
 	}
+	if !amrValid(c.AMR) {
+		return Claims{}, reject("amr")
+	}
 	key, err := v.keys.Key(ctx, hdr.Kid)
 	if err != nil {
 		return Claims{}, reject("key_unknown")
@@ -157,7 +170,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Claims, error) {
 	}
 	return Claims{
 		Subject: c.Sub, Username: c.Username, Roles: c.Roles, Admin: c.Admin, SID: c.SID,
-		IssuedAt: iat, Expires: exp, AuthTime: authTimeOf(c.AuthTime),
+		IssuedAt: iat, Expires: exp, AuthTime: authTimeOf(c.AuthTime), AMR: c.AMR,
 	}, nil
 }
 
@@ -224,6 +237,19 @@ func ParseJWK(x, y string) (*ecdsa.PublicKey, error) {
 	}
 	key := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(xb), Y: new(big.Int).SetBytes(yb)} //nolint:staticcheck // see the ecdh check above
 	return key, nil
+}
+
+// amrValid bounds the amr claim: at most MaxAMREntries non-empty entries of at most MaxAMREntryLen bytes.
+func amrValid(amr []string) bool {
+	if len(amr) > MaxAMREntries {
+		return false
+	}
+	for _, m := range amr {
+		if m == "" || len(m) > MaxAMREntryLen {
+			return false
+		}
+	}
+	return true
 }
 
 // authTimeOf converts the optional auth_time claim. Absent or invalid means zero.

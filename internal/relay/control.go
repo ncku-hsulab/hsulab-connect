@@ -188,10 +188,10 @@ func (r *Relay) catchUp(c *carrier) {
 		}}})
 	}
 	r.sendAccessView(c)
-	for _, cmd := range r.hub.pendingCommands(id) {
-		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Command{Command: &controlv1.Command{
-			Id: cmd.id, Kind: cmd.kind, Version: cmd.version,
-		}}})
+	// Commands the feed already sent on this carrier are not sent twice.
+	_, cmds := r.hub.commandsToSend(id, c, "")
+	for _, cmd := range cmds {
+		_ = c.send(commandEnvelope(cmd))
 	}
 	if r.meta.watching(id) {
 		_ = c.send(metricsModeEnvelope(metricsLiveMS))

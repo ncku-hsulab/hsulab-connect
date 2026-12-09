@@ -7,7 +7,6 @@ import (
 	"io"
 	"runtime"
 	"testing"
-	"time"
 
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
@@ -50,10 +49,12 @@ func TestFrameLimitIsSixteenMiB(t *testing.T) {
 	}
 }
 
-// stallReader returns a frame header, then blocks until released.
+// stallReader returns a frame header, then blocks until released. It signals stalled once, when the
+// reader asks for the body.
 type stallReader struct {
-	hdr   []byte
-	block chan struct{}
+	hdr     []byte
+	block   chan struct{}
+	stalled chan<- struct{}
 }
 
 func (s *stallReader) Read(p []byte) (int, error) {
@@ -61,6 +62,10 @@ func (s *stallReader) Read(p []byte) (int, error) {
 		n := copy(p, s.hdr)
 		s.hdr = s.hdr[n:]
 		return n, nil
+	}
+	if s.stalled != nil {
+		s.stalled <- struct{}{}
+		s.stalled = nil
 	}
 	<-s.block
 	return 0, io.EOF
@@ -74,16 +79,20 @@ func TestStalledFramesHoldNoMemory(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	block := make(chan struct{})
+	stalled := make(chan struct{}, readers)
 	done := make(chan error, readers)
 	for range readers {
 		var h [4]byte
 		binary.BigEndian.PutUint32(h[:], maxFrameBytes)
 		go func() {
 			var env controlv1.Envelope
-			done <- readFrame(&stallReader{hdr: h[:], block: block}, &env, maxFrameBytes)
+			done <- readFrame(&stallReader{hdr: h[:], block: block, stalled: stalled}, &env, maxFrameBytes)
 		}()
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Measure once every reader is waiting for its body, not after a guessed delay.
+	for range readers {
+		<-stalled
+	}
 	runtime.ReadMemStats(&after)
 	close(block)
 	for range readers {

@@ -48,6 +48,29 @@ func (h *hub) pendingCommands(machineID string) []pendingCommand {
 	return append([]pendingCommand(nil), ms.commands...)
 }
 
+// commandsToSend marks the pending commands that have not been sent on the machine's active
+// carrier as sent and returns them with that carrier. With want set, it does so only when want is the
+// active carrier; with only set, it considers that command alone. The caller sends them; a reconnect
+// brings a new carrier, so the commands go out again there.
+func (h *hub) commandsToSend(machineID string, want *carrier, only string) (*carrier, []pendingCommand) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ms, ok := h.machines[machineID]
+	if !ok || ms.active == nil || (want != nil && want != ms.active) {
+		return nil, nil
+	}
+	var out []pendingCommand
+	for i := range ms.commands {
+		p := &ms.commands[i]
+		if p.sentOn == ms.active || (only != "" && p.id != only) {
+			continue
+		}
+		p.sentOn = ms.active
+		out = append(out, *p)
+	}
+	return ms.active, out
+}
+
 // finishCommand removes a command after its CommandResult, or when connect-api cancels it.
 func (h *hub) finishCommand(machineID, id string) {
 	h.mu.Lock()

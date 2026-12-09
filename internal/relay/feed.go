@@ -326,10 +326,19 @@ func (r *Relay) applyCommand(head feedHead, raw []byte) []func() {
 	machineID := head.MachineID
 	return []func(){func() {
 		r.hub.enqueueCommand(machineID, cmd)
-		_ = r.hub.sendToMachine(machineID, &controlv1.Envelope{Body: &controlv1.Envelope_Command{Command: &controlv1.Command{
-			Id: cmd.id, Kind: cmd.kind, Version: cmd.version,
-		}}})
+		// The catch-up after a Welcome may have sent it already on this carrier; then it is not sent again.
+		c, cmds := r.hub.commandsToSend(machineID, nil, cmd.id)
+		for _, p := range cmds {
+			_ = c.send(commandEnvelope(p))
+		}
 	}}
+}
+
+// commandEnvelope is the Command message for a pending command.
+func commandEnvelope(p pendingCommand) *controlv1.Envelope {
+	return &controlv1.Envelope{Body: &controlv1.Envelope_Command{Command: &controlv1.Command{
+		Id: p.id, Kind: p.kind, Version: p.version,
+	}}}
 }
 
 // commandKind maps the command kind of the feed to the protocol enum.

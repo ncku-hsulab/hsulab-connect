@@ -221,7 +221,7 @@ func (f *fixture) token(name string, mutate func(map[string]any)) string {
 	now := time.Now().Unix()
 	claims := map[string]any{
 		"iss": testIssuer, "aud": testAudience, "sub": u.id.String(), "username": name,
-		"roles": []string{}, "admin": u.admin, "sid": u.sid, "iat": now, "auth_time": now, "exp": now + 300,
+		"roles": []string{}, "admin": u.admin, "sid": u.sid, "iat": now, "auth_time": now, "amr": []string{"passkey"}, "exp": now + 300,
 	}
 	if mutate != nil {
 		mutate(claims)
