@@ -110,16 +110,13 @@ func TestResetRefusesAPasskeyRevokedBefore(t *testing.T) {
 		t.Fatalf("reset: %d %s", status, raw)
 	}
 	// 停止簽署 on the only Passkey: the chain has rows but no live signer (the production state).
-	_, items := f.listKeys(u)
-	status, raw := f.do(http.MethodPost, "/api/v1/device-keys/"+items[len(items)-1].ID+"/revoke", u, map[string]any{})
-	if status != http.StatusOK {
-		t.Fatalf("revoke: %d %s", status, raw)
-	}
+	_, _ = f.listKeys(u)
+	revokeUnsigned(t, f.st, u.id, policy.KeyIDFor(u.passkey.cose), "reset")
 	if n := keyRevocations(t, f, policy.KeyIDFor(u.passkey.cose)); n != 1 {
 		t.Fatalf("passkey revocations %d, want 1", n)
 	}
 	// The list names it as retired, so the dashboard shows 已停止簽署.
-	status, raw = f.do(http.MethodGet, "/api/v1/device-keys", u, nil)
+	status, raw := f.do(http.MethodGet, "/api/v1/device-keys", u, nil)
 	var listed struct {
 		RetiredKeyIDs []string `json:"retiredKeyIds"`
 	}

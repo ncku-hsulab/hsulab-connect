@@ -63,21 +63,26 @@ func TestAdminRosterPushedAndSentOnConnect(t *testing.T) {
 
 // TestDeviceRevocationCarriesRosterVersion: a device_key revocation feed item with rosterVersion yields a Revocation with
 // that roster_version, both live and on the Welcome replay.
-func TestDeviceRevocationCarriesRosterVersion(t *testing.T) {
+func TestDeviceRevocationCarriesKeyRevocation(t *testing.T) {
 	r := startRelay(t, nil)
 	mach := newClientIdentity(t, 0x71, r.pki.roots)
 	mid := uuidOf(31)
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-rosrev-00000"))
 
 	devKey := transport.KeyID(testKey(0x72).Public().(ed25519.PublicKey))
-	seq := r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 4, "rosterVersion": 3})
+	keyRev := map[string]any{"payload": "e30", "signatures": []any{}}
+	keyRevBytes, err := json.Marshal(keyRev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 4, "keyRevocation": keyRev})
 	waitFor(t, 3*time.Second, "revocation applied", func() bool { return r.dir.lastFeedSeq() >= seq })
 	live := dm.in.wait(3*time.Second, isRevocationOf(devKey))
 	if live == nil {
 		t.Fatal("live revocation not sent")
 	}
-	if got := live.GetRevocations().GetItems()[0].GetRosterVersion(); got != 3 {
-		t.Fatalf("live roster_version = %d, want 3", got)
+	if got := live.GetRevocations().GetItems()[0].GetKeyRevocation(); string(got) != string(keyRevBytes) {
+		t.Fatalf("live key_revocation = %s, want %s", got, keyRevBytes)
 	}
 
 	sess := mach.dial(t, r, transport.KindQUIC)
@@ -89,7 +94,7 @@ func TestDeviceRevocationCarriesRosterVersion(t *testing.T) {
 	if replay == nil {
 		t.Fatal("welcome did not replay the device revocation")
 	}
-	if got := replay.GetRevocations().GetItems()[0].GetRosterVersion(); got != 3 {
-		t.Fatalf("replayed roster_version = %d, want 3", got)
+	if got := replay.GetRevocations().GetItems()[0].GetKeyRevocation(); string(got) != string(keyRevBytes) {
+		t.Fatalf("replayed key_revocation = %s, want %s", got, keyRevBytes)
 	}
 }

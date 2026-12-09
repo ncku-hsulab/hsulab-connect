@@ -159,8 +159,7 @@ func TestRequestLifecycle(t *testing.T) {
 	expectProblem(t, r, http.StatusConflict, "request_expired")
 
 	// Revoking the device key revokes the grant bound to it.
-	r = f.call("POST", "/api/v1/device-keys/"+grantee.dkID.String()+"/revoke", "grantee", nil)
-	f.expect(r, http.StatusOK, "revoke device key")
+	revokeUnsigned(t, f.st, grantee.id, policy.KeyIDFor(grantee.pub), "directory")
 	r = f.call("GET", "/api/v1/machines/"+gpu.String(), "admin", nil)
 	f.expect(r, http.StatusOK, "admin detail")
 	var detail struct {

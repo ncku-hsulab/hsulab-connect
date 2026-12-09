@@ -121,20 +121,23 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		add(item)
 	}
 
-	// Revocations are current state read from the rows that keep them. Feed items are deleted by retention, so a relay
-	// that boots after that would otherwise miss a revocation. Items keep the live feed shape, and the relay replays
-	// them on Welcome. Machine removal has no row to read: a removed machine is left out, as before.
-	revs, err := adminroster.LoadRevocations(ctx, q)
+	// Revoked device keys are current state, read from the rows that keep them (feed items are deleted by retention).
+	// A signed revocation carries its hsulab.key-revocation/1 envelope (protocol v0.9); a legacy or system revocation has
+	// none. Positions are the stored ones, and the relay replays each item on Welcome like a live feed item.
+	revokedKeys, err := adminroster.LoadRevokedKeys(ctx, q)
 	if err != nil {
 		h.snapshotError(w, err)
 		return
 	}
-	for _, rv := range revs.ChainList() {
-		add(map[string]any{
-			"kind": "revocation", "revocationKind": "device_key", "keyId": rv.KeyID,
-			"revokedAtChainSeq": rv.RevokedAtChainSeq, "revokedAtHeadHash": rv.RevokedAtHeadHash,
-			"rosterVersion": revs.RosterRevokedAt[rv.KeyID],
-		})
+	for _, rk := range revokedKeys {
+		item := map[string]any{
+			"kind": "revocation", "revocationKind": "device_key", "keyId": rk.KeyID,
+			"revokedAtChainSeq": rk.ChainSeq, "revokedAtHeadHash": rk.HeadHash,
+		}
+		if rk.Envelope != nil {
+			item["keyRevocation"] = json.RawMessage(rk.Envelope)
+		}
+		add(item)
 	}
 	grants, err := q.ListRevokedGrants(ctx)
 	if err != nil {

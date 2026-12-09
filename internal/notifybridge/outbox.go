@@ -42,6 +42,9 @@ const (
 	TopicAuthorityDecided = "connect.authority_decided"
 	// TopicMachineBecameLab tells the administrators that a machine is now a lab machine (PROTOCOL.md 12.1b).
 	TopicMachineBecameLab = "connect.machine_became_lab"
+	// TopicAdminKeyRevoked tells the roster administrators that a key of an administrator (now or before) was revoked and
+	// the current roster does not list it yet. One event per key and recipient (the ID carries the key).
+	TopicAdminKeyRevoked = "connect.admin_key_revoked"
 )
 
 // Action is an action button attached to a push notification (D4).

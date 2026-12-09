@@ -3,16 +3,16 @@ package adminroster
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
-// CheckStored replays the stored roster chain from the pinned genesis hash with the protocol verifier. It returns the
+// CheckStored replays the stored roster chain from the pinned genesis hash with the protocol verifier (ResolveRoster: no
+// clock and no revocation input, the roster carries its own revokedSigners). It returns the
 // number of stored versions. An empty pin means no genesis is fixed yet, so there is nothing to check. Startup logs an
 // error when this fails: the stored chain then no longer matches what hsulabd and Portal were given.
-func CheckStored(ctx context.Context, q *db.Queries, v policy.Verifier, pin string, now time.Time) (int, error) {
+func CheckStored(ctx context.Context, q *db.Queries, v policy.Verifier, pin string) (int, error) {
 	if pin == "" {
 		return 0, nil
 	}
@@ -31,11 +31,7 @@ func CheckStored(ctx context.Context, q *db.Queries, v policy.Verifier, pin stri
 	if len(envs) == 0 {
 		return 0, nil
 	}
-	rev, err := LoadRevocations(ctx, q)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := v.VerifyRosterChain(pin, envs, rev.ChainRevoked, rev.RosterRevokedAt, now); err != nil {
+	if _, err := v.ResolveRoster(pin, envs); err != nil {
 		return len(envs), fmt.Errorf("stored roster does not verify against the pinned genesis: %w", err)
 	}
 	return len(envs), nil

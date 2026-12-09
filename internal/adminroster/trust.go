@@ -2,7 +2,6 @@ package adminroster
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -95,16 +93,8 @@ func Candidates(ctx context.Context, q *db.Queries) ([]uuid.UUID, error) {
 		}
 		return ids, nil
 	}
-	env, err := policy.DecodeEnvelope(latest.Envelope)
+	doc, err := decodeRoster(latest.Envelope)
 	if err != nil {
-		return nil, err
-	}
-	raw, err := policy.DecodeBase64URL(env.Payload)
-	if err != nil {
-		return nil, err
-	}
-	var doc policy.AdminRoster
-	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
 	ids := make([]uuid.UUID, 0, len(doc.Admins))
@@ -183,19 +173,11 @@ func (t *Trust) verify(ctx context.Context, q *db.Queries) (verr, dberr error) {
 	if len(envs) == 0 {
 		return nil, nil
 	}
-	rev, err := LoadRevocations(ctx, q)
-	if err != nil {
-		return nil, err
-	}
 	pin := t.Pin
 	if pin == "" {
 		pin = rows[0].Hash
 	}
-	now := time.Now()
-	if t.V.Now != nil {
-		now = t.V.Now()
-	}
-	if _, err := t.V.VerifyRosterChain(pin, envs, rev.ChainRevoked, rev.RosterRevokedAt, now); err != nil {
+	if _, err := t.V.ResolveRoster(pin, envs); err != nil {
 		return fmt.Errorf("stored roster does not verify against the pinned genesis: %w", err), nil
 	}
 	return nil, nil

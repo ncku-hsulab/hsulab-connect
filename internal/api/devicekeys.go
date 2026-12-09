@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"time"
 	"unicode"
+
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -474,28 +477,33 @@ func (s *Server) recordChainReset(ctx context.Context, q *db.Queries, userID uui
 // revokeOptions are the choices of a revocation (PROTOCOL.md 12.1, Q15 follow-ups).
 type revokeOptions = devicechain.RevokeOptions
 
-// revokeDeviceKey handles POST /device-keys/{id}/revoke with optional {lost, alsoRemoveApproved,
-// alsoRevokeGrants}. Revocation reduces access, so no signature is needed. The key stops signing and
-// stops adding chain links at its revokedAtChainSeq. Earlier links and policies stay valid.
+// revokeDeviceKey handles POST /device-keys/{id}/revoke. The body holds the options and documents: one signed
+// hsulab.key-revocation/1 envelope for each key the revocation revokes, at the position GET revoke-preview names. A
+// revocation without its documents is refused (protocol v0.9). Revocation reduces access, but the key's record must be
+// provable on its own: the relay and the daemons take the document as the evidence.
 func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p principal) {
 	id, err := pathUUID(r)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	var opts revokeOptions
-	// The body is optional: an empty body is the plain revocation.
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	var body struct {
+		revokeOptions
+		Documents []json.RawMessage `json:"documents"`
+	}
+	// The body is optional for the options, but documents are required for any revocation.
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		s.fail(w, badRequest("body_read", "the body could not be read"))
 		return
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &opts); err != nil {
+		if err := json.Unmarshal(raw, &body); err != nil {
 			s.fail(w, badRequest("body_json", "invalid JSON"))
 			return
 		}
 	}
+	opts := body.revokeOptions
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
@@ -516,13 +524,26 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return internalErr(err)
 		}
+		plan, seq, head, err := devicechain.Plan(rows, key, opts)
+		if err != nil {
+			return internalErr(err)
+		}
+		docs, err := s.checkRevocationDocuments(ctx, q, p.UserID, rows, plan, seq, head, body.Documents)
+		if err != nil {
+			return err
+		}
+		opts.Documents = docs
 		revokedIDs, grantCount, err := s.revokeKeyTx(ctx, q, p.UserID, key, rows, opts)
 		if err != nil {
+			return err
+		}
+		if err := s.notifyAdminKeysRevoked(ctx, q, p.UserID, plan); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, p.UserID, nil, "device_key.revoked", id.String(), map[string]any{
 			"revoked": len(revokedIDs), "grants": grantCount, "lost": opts.Lost,
 			"alsoRemoveApproved": opts.AlsoRemoveApproved, "alsoRevokeGrants": opts.AlsoRevokeGrants,
+			"documents": len(docs),
 		}); err != nil {
 			return err
 		}
@@ -534,6 +555,143 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// checkRevocationDocuments verifies the documents of a revocation: one hsulab.key-revocation/1 per key of plan, each signed
+// (self path or administrator Passkey, VerifyKeyRevocation), for this user, at the plan's position, and issued recently.
+// It returns the canonical envelope of each key, which RevokeKey stores and the feed carries.
+func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey, plan []db.UserDeviceKey, seq uint64, head string, raw []json.RawMessage) (map[string][]byte, error) {
+	if len(raw) == 0 {
+		return nil, unprocessable("revocation_documents_required", "every revoked key needs a signed hsulab.key-revocation/1 document (GET revoke-preview lists them)")
+	}
+	roster, err := s.currentRosterState(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var pins []policy.SignerChain
+	if root, ok := chainRootKeyID(rows); ok {
+		pins = []policy.SignerChain{{UserID: userID.String(), RootKeyID: root}}
+	}
+	want := map[string]bool{}
+	for _, k := range plan {
+		want[policy.KeyIDFor(k.PublicKey)] = true
+	}
+	out := map[string][]byte{}
+	for _, item := range raw {
+		env, err := policy.DecodeEnvelope(item)
+		if err != nil {
+			return nil, unprocessable("revocation_document_invalid", "document: "+err.Error())
+		}
+		doc, err := s.policyVerifier().VerifyKeyRevocation(env, roster, pins)
+		if err != nil {
+			return nil, unprocessable("revocation_document_invalid", err.Error())
+		}
+		if doc.UserID != userID.String() {
+			return nil, unprocessable("revocation_document_invalid", "the document is for another user")
+		}
+		if !want[doc.KeyID] {
+			return nil, unprocessable("revocation_document_unexpected", "the document revokes a key this revocation does not revoke: "+doc.KeyID)
+		}
+		if _, dup := out[doc.KeyID]; dup {
+			return nil, unprocessable("revocation_document_duplicate", "two documents revoke "+doc.KeyID)
+		}
+		if doc.RevokedAtChainSeq != seq || doc.RevokedAtHeadHash != head {
+			return nil, unprocessable("revocation_position_mismatch", "the document's chain position is not the chain's current position")
+		}
+		if err := s.checkIssuedAtRecent(doc.IssuedAt.Time); err != nil {
+			return nil, err
+		}
+		canonical, err := env.Canonical()
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		out[doc.KeyID] = canonical
+	}
+	for keyID := range want {
+		if _, ok := out[keyID]; !ok {
+			return nil, unprocessable("revocation_documents_incomplete", "a revoked key has no document: "+keyID)
+		}
+	}
+	return out, nil
+}
+
+// currentRosterState returns the current administrator roster, or the zero state before the genesis.
+func (s *Server) currentRosterState(ctx context.Context, q *db.Queries) (policy.RosterState, error) {
+	cur, err := latestRoster(ctx, q)
+	if err != nil {
+		return policy.RosterState{}, err
+	}
+	if cur == nil {
+		return policy.RosterState{}, nil
+	}
+	return rosterStateOf(*cur)
+}
+
+// notifyAdminKeysRevoked tells every current roster administrator about each revoked key of an administrator (now or
+// before) that the current roster does not list yet. The event ID carries the key, so each key notifies once per recipient.
+func (s *Server) notifyAdminKeysRevoked(ctx context.Context, q *db.Queries, userID uuid.UUID, keys []db.UserDeviceKey) error {
+	history, err := adminroster.AdminHistory(ctx, q)
+	if err != nil {
+		return internalErr(err)
+	}
+	if !history[userID.String()] {
+		return nil
+	}
+	roster, err := s.currentRosterState(ctx, q)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		keyID := policy.KeyIDFor(k.PublicKey)
+		if slices.ContainsFunc(roster.RevokedSigners, func(e policy.RevokedSigner) bool { return e.KeyID == keyID }) {
+			continue
+		}
+		for _, a := range roster.Admins {
+			if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
+				ID:        fmt.Sprintf("%s:%s:%s", notifybridge.TopicAdminKeyRevoked, keyID, a.UserID),
+				Topic:     notifybridge.TopicAdminKeyRevoked,
+				Recipient: a.UserID,
+				Data:      map[string]any{"userId": userID.String(), "keyId": keyID},
+			}); err != nil {
+				return internalErr(err)
+			}
+		}
+	}
+	return nil
+}
+
+// revocationDocuments is what a client signs to revoke a key (with alsoRemoveApproved, the devices it approved too): one
+// hsulab.key-revocation/1 document per key of the plan, all at the plan's position. Each envelope carries the user's chain
+// as its one chain proof, which the position is checked against (protocol v0.9).
+func (s *Server) revocationDocuments(ctx context.Context, q *db.Queries, key db.UserDeviceKey, rows []db.UserDeviceKey, alsoRemove bool) (map[string]any, error) {
+	plan, seq, head, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: alsoRemove})
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	roster, err := s.currentRosterState(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	issued := policy.NewTimestamp(s.now())
+	docs := make([]map[string]any, 0, len(plan))
+	for _, k := range plan {
+		docs = append(docs, map[string]any{"keyId": policy.KeyIDFor(k.PublicKey), "document": policy.KeyRevocation{
+			Type: policy.TypeKeyRevocation, UserID: key.UserID.String(), KeyID: policy.KeyIDFor(k.PublicKey),
+			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, RosterVersion: roster.Version, IssuedAt: issued,
+		}})
+	}
+	links := make([]policy.Envelope, 0, len(rows))
+	for _, k := range rows {
+		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		links = append(links, env)
+	}
+	return map[string]any{
+		"revokedAtChainSeq": seq, "revokedAtHeadHash": head, "rosterVersion": roster.Version,
+		"documents": docs, "chains": []policy.ChainProof{{Links: links}},
+	}, nil
 }
 
 // revokeKeyTx revokes one chain key, its bound grants, and (per options) the devices it approved and
@@ -612,9 +770,18 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 			})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	docs, err := s.revocationDocuments(ctx, q, key, rows, r.URL.Query().Get("alsoRemoveApproved") == "true")
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := map[string]any{
 		"keyId": policy.KeyIDFor(key.PublicKey), "approvedDevices": approved, "grants": grants,
-	})
+	}
+	for k, v := range docs {
+		out[k] = v
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // keyPublic returns the public key of the chain row with the given ID.

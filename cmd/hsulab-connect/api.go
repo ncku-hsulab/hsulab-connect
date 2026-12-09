@@ -203,7 +203,7 @@ func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Ser
 // longer verifies is logged as an error: hsulabd and Portal were given that chain, so it needs an operator.
 func checkAdminRoster(ctx context.Context, cfg apiConfig, st *store.Store, log *slog.Logger) {
 	v := policy.Verifier{RPID: cfg.WebAuthnRPID, Origins: cfg.WebAuthnOrigins, Now: time.Now}
-	n, err := adminroster.CheckStored(ctx, st.Queries(), v, adminroster.AdminRosterGenesis, time.Now())
+	n, err := adminroster.CheckStored(ctx, st.Queries(), v, adminroster.AdminRosterGenesis)
 	switch {
 	case err != nil:
 		log.Error("admin roster does not verify against the pinned genesis", "code", "admin_roster_genesis_mismatch", "versions", n, "error", err.Error())

@@ -5,6 +5,7 @@ package devicechain
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -28,6 +29,30 @@ type RevokeOptions struct {
 	// Carry is the key ID that roots the next generation (a reset with a key of this chain). Its row is closed
 	// without a revocation: no feed item, no ended grants or browser keys, so daemons keep trusting it.
 	Carry string `json:"-"`
+	// Documents maps each revoked key ID to its canonical signed hsulab.key-revocation/1 envelope. The API checks them
+	// against Plan before it calls RevokeKey.
+	Documents map[string][]byte `json:"-"`
+	// UnsignedReason is the reason a system revocation has no document (directory, reset). A revocation of a key with no
+	// document and no reason is refused.
+	UnsignedReason string `json:"-"`
+}
+
+// Plan returns the keys that revoking key with opts revokes (the key, and with AlsoRemoveApproved the devices it
+// approved, transitively), and the chain position they are revoked at: the chain length and the head at that length.
+// The revocation's documents must name exactly these keys at exactly this position.
+func Plan(rows []db.UserDeviceKey, key db.UserDeviceKey, opts RevokeOptions) ([]db.UserDeviceKey, uint64, string, error) {
+	seq := len(rows)
+	head, err := HeadAtChainSeq(rows, int32(seq)) //nolint:gosec // chain lengths are small
+	if err != nil {
+		return nil, 0, "", err
+	}
+	keys := []db.UserDeviceKey{key}
+	if opts.AlsoRemoveApproved {
+		for i := 0; i < len(keys); i++ {
+			keys = append(keys, ApprovedBy(rows, keys[i].ID)...)
+		}
+	}
+	return keys, uint64(seq), head, nil
 }
 
 // RevokeChain revokes every live key of the user's live chain, MACHINE links included, with options applied to each.
@@ -73,28 +98,42 @@ func RevokeChain(ctx context.Context, q *db.Queries, actor, userID uuid.UUID, op
 // the number of grants it ended.
 func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserDeviceKey, rows []db.UserDeviceKey, opts RevokeOptions) ([]string, int, error) {
 	seq := len(rows)
+	keyID := policy.KeyIDFor(key.PublicKey)
+	// The revocation is documented by its signed envelope, or it names why it has none (protocol v0.9).
+	envelope, signed := opts.Documents[keyID]
+	if !signed && opts.UnsignedReason == "" {
+		return nil, 0, fmt.Errorf("revocation of %s has neither a signed document nor a reason", keyID)
+	}
 	// A roster version and a revocation are serialized, so the roster position recorded here is the version the
 	// verifier sees at this revocation (PROTOCOL.md 3.5.6, positional revocation).
 	if err := q.LockAdminRoster(ctx); err != nil {
 		return nil, 0, err
 	}
-	revoked, err := q.RevokeDeviceKey(ctx, db.RevokeDeviceKeyParams{
+	params := db.RevokeDeviceKeyParams{
 		ID: key.ID, UserID: key.UserID, RevokedAtChainSeq: pgtype.Int4{Int32: int32(seq), Valid: true}, //nolint:gosec // chain lengths are small
-	})
-	if err != nil {
+	}
+	if signed {
+		params.RevocationEnvelope = envelope
+	} else {
+		params.RevocationUnsignedReason = pgtype.Text{String: opts.UnsignedReason, Valid: true}
+	}
+	if _, err := q.RevokeDeviceKey(ctx, params); err != nil {
 		return nil, 0, err
 	}
-	keyID := policy.KeyIDFor(revoked.PublicKey)
 	head, err := HeadAtChainSeq(rows, int32(seq)) //nolint:gosec // chain lengths are small
 	if err != nil {
 		return nil, 0, err
 	}
+	feedPayload := map[string]any{
+		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "revokedAtHeadHash": head, "lost": opts.Lost,
+	}
+	if signed {
+		// The signed document rides with the revocation to relays and daemons (Revocation.key_revocation).
+		feedPayload["keyRevocation"] = json.RawMessage(envelope)
+	}
 	// Q15: the key is inactive everywhere, so it goes on the global feed once. The head is the canonical chain
 	// head at revokedAtChainSeq, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
-	if _, err := store.AppendFeed(ctx, q, "revocation", nil, map[string]any{
-		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "revokedAtHeadHash": head, "lost": opts.Lost,
-		"rosterVersion": revoked.RevokedAtRosterVersion,
-	}); err != nil {
+	if _, err := store.AppendFeed(ctx, q, "revocation", nil, feedPayload); err != nil {
 		return nil, 0, err
 	}
 	if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
@@ -103,7 +142,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 		return nil, 0, err
 	}
 	// A Passkey that leaves the chain takes the browser keys it delegated with it, at the same position.
-	if revoked.Kind == "PASSKEY" {
+	if key.Kind == "PASSKEY" {
 		if err := revokeSessionKeysOfPasskey(ctx, q, key.UserID, keyID, sessionkeys.Position{ChainSeq: seq, HeadHash: head}); err != nil {
 			return nil, 0, err
 		}

@@ -246,7 +246,7 @@ func TestSnapshotRevocationReachesDaemonOnWelcome(t *testing.T) {
 	feed.policyItem(mid, 1, forwardService("ssh", 22)) // seq 2
 	feed.add("revocation", "", map[string]any{         // seq 3
 		"revocationKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 4,
-		"revokedAtHeadHash": "sha256:snapshot-head", "rosterVersion": 3,
+		"revokedAtHeadHash": "sha256:snapshot-head", "keyRevocation": map[string]any{"payload": "e30", "signatures": []any{}},
 	})
 	feed.snapshotUpTo = 3
 
@@ -264,7 +264,7 @@ func TestSnapshotRevocationReachesDaemonOnWelcome(t *testing.T) {
 	if replay == nil {
 		t.Fatal("welcome did not replay the snapshot revocation")
 	}
-	if got := replay.GetRevocations().GetItems()[0].GetRosterVersion(); got != 3 {
-		t.Fatalf("replayed roster_version = %d, want 3", got)
+	if got := replay.GetRevocations().GetItems()[0].GetKeyRevocation(); string(got) != `{"payload":"e30","signatures":[]}` {
+		t.Fatalf("replayed key_revocation = %s", got)
 	}
 }

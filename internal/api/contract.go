@@ -917,7 +917,7 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			return err
 		}
 		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{
-			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub),
+			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), UnsignedReason: "reset",
 		})
 		if err != nil {
 			return internalErr(err)

@@ -78,7 +78,8 @@ func rosterStateOf(row db.AdminRosterVersion) (policy.RosterState, error) {
 		return policy.RosterState{}, internalErr(err)
 	}
 	return policy.RosterState{
-		Version: uint64(row.Version), Hash: row.Hash, Admins: doc.Admins, IssuedAt: doc.IssuedAt, //nolint:gosec // versions are small counters
+		Version: uint64(row.Version), Hash: row.Hash, Admins: doc.Admins, RevokedSigners: doc.RevokedSigners, //nolint:gosec // versions are small counters
+		IssuedAt: doc.IssuedAt,
 	}, nil
 }
 
@@ -128,8 +129,8 @@ func (s *Server) trustErr(err error) error {
 // checks the clock when a stored chain is replayed, so acceptance is the only place a stale version is refused.
 const rosterIssuedMaxAge = 2 * time.Minute
 
-// checkRosterIssuedAt requires issuedAt to be at most rosterIssuedMaxAge before, and issuedAtFutureSkew after, Connect's clock.
-func (s *Server) checkRosterIssuedAt(issued time.Time) error {
+// checkIssuedAtRecent requires issuedAt to be at most rosterIssuedMaxAge before, and issuedAtFutureSkew after, Connect's clock.
+func (s *Server) checkIssuedAtRecent(issued time.Time) error {
 	d := s.now().Sub(issued)
 	if d > rosterIssuedMaxAge || d < -issuedAtFutureSkew {
 		return unprocessable("issued_at_not_recent", "the roster's issuedAt must be at most 2 minutes old and at most 30 seconds ahead of Connect's clock")
@@ -280,6 +281,7 @@ func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, _ princ
 		versions = append(versions, json.RawMessage(row.Envelope))
 	}
 	var current any
+	listed := []policy.RevokedSigner{}
 	if len(rows) > 0 {
 		last := rows[len(rows)-1]
 		st, err := rosterStateOf(last)
@@ -287,16 +289,25 @@ func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, _ princ
 			s.fail(w, err)
 			return
 		}
-		current = map[string]any{"version": last.Version, "hash": last.Hash, "admins": st.Admins}
+		current = map[string]any{"version": last.Version, "hash": last.Hash, "admins": st.Admins, "revokedSigners": st.RevokedSigners}
+		listed = st.RevokedSigners
 	}
-	rev, err := adminroster.LoadRevocations(ctx, s.st.Queries())
+	// Pending: a revoked key of an administrator (now or before) that the current version does not list. An administrator
+	// signs a new version to add it.
+	history, err := adminroster.AdminHistory(ctx, s.st.Queries())
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
 	}
+	records, err := adminroster.LoadRevokedKeys(ctx, s.st.Queries())
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	pending := adminroster.PendingRevokedSigners(listed, history, records)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"versions": versions, "current": current,
-		"revoked": rev.RosterList(), "chainRevoked": rev.ChainList(),
+		"revokedSigners": listed, "pendingRevokedSigners": pending,
 	})
 }
 
@@ -359,12 +370,19 @@ func (s *Server) draftAdminRoster(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, err)
 		return
 	}
-	doc := policy.AdminRoster{Type: policy.TypeAdminRoster, Version: 1, Admins: admins, IssuedAt: policy.NewTimestamp(s.now())}
+	doc := policy.AdminRoster{Type: policy.TypeAdminRoster, Version: 1, Admins: admins, RevokedSigners: []policy.RevokedSigner{}, IssuedAt: policy.NewTimestamp(s.now())}
 	signers := admins
 	if cur != nil {
 		doc.Version = prev.Version + 1
 		doc.PrevHash = prev.Hash
 		signers = previous
+		// Cumulative: the previous entries, plus every revoked key of an administrator in history (positions from the chains).
+		revoked, err := revokedSignersOfDraft(ctx, q, prev.RevokedSigners)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		doc.RevokedSigners = revoked
 	}
 	payload, err := jcs.Marshal(doc)
 	if err != nil {
@@ -378,6 +396,8 @@ func (s *Server) draftAdminRoster(w http.ResponseWriter, r *http.Request, p prin
 		"challenge": policy.HashBase64URL(payload),
 		"admins":    admins,
 		"signers":   signers,
+		// The review shows these as the revoked keys (「已撤銷的金鑰」). The version must keep every one.
+		"revokedSigners": doc.RevokedSigners,
 	}
 	if proof, ok := s.signerChainProof(ctx, p, signers); ok {
 		out["chains"] = []policy.ChainProof{proof}
@@ -464,12 +484,6 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 	if err != nil {
 		return 0, "", err
 	}
-	// The revocations come only from Connect's stored rows, never from the document: each device key with its chain
-	// position and its roster position (protocol v0.8.0 treats a revoked signer without a roster position as revoked at 0).
-	rev, err := adminroster.LoadRevocations(ctx, q)
-	if err != nil {
-		return 0, "", internalErr(err)
-	}
 	var previous []policy.SignerChain
 	if cur != nil {
 		st, err := rosterStateOf(*cur)
@@ -491,7 +505,7 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 		if pin == "" {
 			pin = hash
 		}
-		next, err = v.AcceptGenesisRoster(env, pin, rev.ChainRevoked, rev.RosterRevokedAt, s.now())
+		next, err = v.AcceptGenesisRoster(env, pin)
 		if err != nil {
 			return 0, "", rejectRoster(nil, err)
 		}
@@ -500,12 +514,12 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 		if err != nil {
 			return 0, "", err
 		}
-		next, err = v.AcceptRoster(st, env, rev.ChainRevoked, rev.RosterRevokedAt, s.now())
+		next, err = v.AcceptRoster(st, env)
 		if err != nil {
 			return 0, "", rejectRoster(cur, err)
 		}
 	}
-	if err := s.checkRosterIssuedAt(next.IssuedAt.Time); err != nil {
+	if err := s.checkIssuedAtRecent(next.IssuedAt.Time); err != nil {
 		return 0, "", err
 	}
 	if err := s.checkRosterSignatureIsCallers(ctx, q, p, env, sessions); err != nil {
@@ -599,4 +613,22 @@ func symmetricAdded(a, b []policy.SignerChain) []string {
 		}
 	}
 	return out
+}
+
+// revokedSignersOfDraft returns the revokedSigners of the next version (adminroster.RevokedSignersFor), within the protocol's
+// bound. The bound is checked on the draft, so an administrator is never asked to sign a version that cannot be accepted.
+func revokedSignersOfDraft(ctx context.Context, q *db.Queries, prev []policy.RevokedSigner) ([]policy.RevokedSigner, error) {
+	history, err := adminroster.AdminHistory(ctx, q)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	records, err := adminroster.LoadRevokedKeys(ctx, q)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	out := adminroster.RevokedSignersFor(prev, history, records)
+	if len(out) > policy.MaxRevokedSigners {
+		return nil, conflict("roster_revoked_signers_full", "the roster would list more revoked keys than the protocol allows")
+	}
+	return out, nil
 }

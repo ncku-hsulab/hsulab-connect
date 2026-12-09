@@ -199,9 +199,7 @@ func TestSessionKeyRegistration(t *testing.T) {
 	f.expectCode(status, raw, http.StatusUnprocessableEntity, "issued_at_not_recent")
 
 	// Revoking the Passkey takes its session keys with it, on the revocation feed.
-	if status, raw := f.do(http.MethodPost, "/api/v1/device-keys/"+items[0].ID+"/revoke", u, map[string]any{}); status != http.StatusOK {
-		t.Fatalf("revoke passkey: %d %s", status, raw)
-	}
+	revokeUnsigned(t, f.st, u.id, policy.KeyIDFor(u.passkey.cose), "reset")
 	var revokedAt *time.Time
 	if err := f.st.Pool().QueryRow(t.Context(), `SELECT revoked_at FROM session_keys WHERE id = $1`, created.ID).Scan(&revokedAt); err != nil {
 		t.Fatal(err)

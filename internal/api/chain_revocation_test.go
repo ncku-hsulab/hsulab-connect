@@ -88,25 +88,39 @@ func TestRevokePreviewAndCascade(t *testing.T) {
 		t.Fatalf("preview should list the phone: %s", pre.body)
 	}
 
-	// Revoking the root with alsoRemoveApproved cascades to the phone.
-	r := f.call("POST", "/api/v1/device-keys/"+owner.dkID.String()+"/revoke", "owner", map[string]any{"alsoRemoveApproved": true})
-	f.expect(r, http.StatusOK, "revoke with cascade")
+	// The root cannot revoke itself, and nothing else can revoke it without an administrator roster (protocol v0.9). So the
+	// phone is revoked on the self path by the root: a bare revoke is refused, and the revoke carries one document for the phone.
+	bare := f.call("POST", "/api/v1/device-keys/"+phoneID.String()+"/revoke", "owner", nil)
+	f.expect(bare, http.StatusUnprocessableEntity, "revoke without documents")
+	phonePre := f.call("GET", "/api/v1/device-keys/"+phoneID.String()+"/revoke-preview", "owner", nil)
+	f.expect(phonePre, http.StatusOK, "phone preview")
+	rootSign := func(payload []byte) policy.Signature {
+		key := policy.PinnedKey{ID: policy.KeyIDFor(owner.pub), Type: policy.KeyTypeEd25519, Public: owner.pub}
+		sig, err := policy.SignEd25519(key, owner.priv, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	r := f.call("POST", "/api/v1/device-keys/"+phoneID.String()+"/revoke", "owner", revocationRequest(t, phonePre.body, nil, rootSign))
+	f.expect(r, http.StatusOK, "revoke phone with its document")
 	var out struct {
 		Revoked []string `json:"revokedDeviceKeyIds"`
 	}
 	mustJSON(t, r.body, &out)
-	if len(out.Revoked) != 2 {
-		t.Fatalf("cascade revoked %d keys, want 2", len(out.Revoked))
+	if len(out.Revoked) != 1 {
+		t.Fatalf("revoked %d keys, want 1", len(out.Revoked))
 	}
 	again := f.call("POST", "/api/v1/device-keys/"+phoneID.String()+"/revoke", "owner", nil)
 	f.expect(again, http.StatusConflict, "phone already revoked")
 
 	var seq int32
-	if err := f.st.Pool().QueryRow(t.Context(), "SELECT revoked_at_chain_seq FROM user_device_keys WHERE id = $1", owner.dkID).Scan(&seq); err != nil {
+	var envelope []byte
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT revoked_at_chain_seq, revocation_envelope FROM user_device_keys WHERE id = $1", phoneID).Scan(&seq, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	if seq != 2 {
-		t.Fatalf("root revoked at chain length %d, want 2", seq)
+	if seq != 2 || len(envelope) == 0 {
+		t.Fatalf("phone revoked at chain length %d with envelope %d bytes, want 2 and a signed envelope", seq, len(envelope))
 	}
 }
 

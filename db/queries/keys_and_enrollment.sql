@@ -42,12 +42,12 @@ WHERE u.automation AND k.revoked_at IS NULL AND encode(sha256(k.public_key), 'he
 ORDER BY k.user_id, k.chain_generation, k.chain_seq;
 
 -- name: RevokeDeviceKey :one
--- The roster position is the current version in this transaction; LockAdminRoster (called first) keeps a roster
--- version from being stored between this read and the commit.
+-- A revocation stores its signed hsulab.key-revocation/1 envelope, or the reason it has none (migration 00033).
 UPDATE user_device_keys
 SET revoked_at = now(),
     revoked_at_chain_seq = @revoked_at_chain_seq,
-    revoked_at_roster_version = (SELECT COALESCE(max(version), 0) FROM admin_roster_versions)
+    revocation_envelope = @revocation_envelope,
+    revocation_unsigned_reason = @revocation_unsigned_reason
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
 
@@ -67,7 +67,8 @@ SELECT pg_advisory_xact_lock(hashtext('admin_roster'));
 UPDATE user_device_keys
 SET revoked_at = now(),
     revoked_at_chain_seq = @revoked_at_chain_seq,
-    carried_over = true
+    carried_over = true,
+    revocation_unsigned_reason = 'carried'
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
 

@@ -525,7 +525,7 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 // D2). The keys go on the revocation feed and the device-key feed like a reset's, and the grants they hold or
 // introduced end. No connect.chain_reset is queued: Portal audits the account change itself.
 func (c *Client) revokeAutomationChain(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
-	_, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true})
+	_, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, UnsignedReason: "directory"})
 	if err != nil {
 		return err
 	}

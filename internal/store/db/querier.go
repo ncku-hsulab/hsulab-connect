@@ -287,8 +287,7 @@ type Querier interface {
 	RestoreDeniedAccessRequest(ctx context.Context, arg RestoreDeniedAccessRequestParams) (MachineAccessRequest, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.
 	RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalAccountsNotInParams) (int64, error)
-	// The roster position is the current version in this transaction; LockAdminRoster (called first) keeps a roster
-	// version from being stored between this read and the commit.
+	// A revocation stores its signed hsulab.key-revocation/1 envelope, or the reason it has none (migration 00033).
 	RevokeDeviceKey(ctx context.Context, arg RevokeDeviceKeyParams) (UserDeviceKey, error)
 	// Reduce-access action: no signature needed. Zero rows means already revoked or not on this machine.
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) (MachineGrant, error)

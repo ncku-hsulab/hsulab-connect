@@ -2,8 +2,8 @@ package adminroster
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -12,73 +12,144 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
-// RevocationSet is the device-key revocation state that the roster verifier needs (PROTOCOL.md 3.5.6). Carried-over
-// rows are not revocations and are left out.
-type RevocationSet struct {
-	// RosterRevokedAt maps a revoked key ID to the roster version current when it was revoked (0 = before any roster).
-	RosterRevokedAt map[string]uint64
-	// ChainRevoked maps a revoked key ID to its position in its user's chain (length and head at that length).
-	ChainRevoked map[string]policy.RevokedKey
+// KeyRecord is one revoked device or Passkey key of a chain, read from Connect's rows. Positions and envelopes are never
+// taken from a client: the roster's revokedSigners entries and the relay's revocations are built from these records.
+type KeyRecord struct {
+	UserID uuid.UUID
+	KeyID  string
+	// ChainSeq and HeadHash are the chain position of the revocation (the length, and the head at that length).
+	ChainSeq uint64
+	HeadHash string
+	// Envelope is the canonical hsulab.key-revocation/1 envelope. Nil when the revocation is unsigned.
+	Envelope []byte
+	// Unsigned is the reason an unsigned revocation has no envelope (legacy, directory, reset). Empty when signed.
+	Unsigned string
 }
 
-// ChainRevocation is one chainRevoked entry of the Portal body and of GET /api/v1/admin-roster.
-type ChainRevocation struct {
-	KeyID             string `json:"keyId"`
-	RevokedAtChainSeq uint64 `json:"revokedAtChainSeq"`
-	RevokedAtHeadHash string `json:"revokedAtHeadHash"`
-}
-
-// RosterRevocation is one revoked entry of GET /api/v1/admin-roster.
-type RosterRevocation struct {
-	KeyID         string `json:"keyId"`
-	RosterVersion uint64 `json:"rosterVersion"`
-}
-
-// LoadRevocations reads every revoked device key with its positions.
-func LoadRevocations(ctx context.Context, q *db.Queries) (RevocationSet, error) {
-	out := RevocationSet{RosterRevokedAt: map[string]uint64{}, ChainRevoked: map[string]policy.RevokedKey{}}
+// LoadRevokedKeys returns every revoked key of every chain (carried-over rows are not revocations), in user and chain order.
+func LoadRevokedKeys(ctx context.Context, q *db.Queries) ([]KeyRecord, error) {
 	rows, err := q.ListRevokedDeviceKeys(ctx)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	chains := map[uuid.UUID][]db.UserDeviceKey{}
+	out := make([]KeyRecord, 0, len(rows))
 	for _, k := range rows {
 		chain, ok := chains[k.UserID]
 		if !ok {
 			chain, err = q.ListDeviceKeysForUser(ctx, k.UserID)
 			if err != nil {
-				return out, err
+				return nil, err
 			}
 			chains[k.UserID] = chain
 		}
 		seq := k.RevokedAtChainSeq.Int32
 		head, err := devicechain.HeadAtChainSeq(chain, seq)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
-		keyID := policy.KeyIDFor(k.PublicKey)
-		out.ChainRevoked[keyID] = policy.RevokedKey{ChainSeq: uint64(seq), HeadHash: head} //nolint:gosec // chain positions are small counters
-		out.RosterRevokedAt[keyID] = uint64(k.RevokedAtRosterVersion)                      //nolint:gosec // roster versions are small counters
+		out = append(out, KeyRecord{
+			UserID: k.UserID, KeyID: policy.KeyIDFor(k.PublicKey), ChainSeq: uint64(seq), //nolint:gosec // chain positions are small counters
+			HeadHash: head, Envelope: k.RevocationEnvelope, Unsigned: k.RevocationUnsignedReason.String,
+		})
 	}
 	return out, nil
 }
 
-// RosterList returns the roster-positioned revocations sorted by key ID.
-func (r RevocationSet) RosterList() []RosterRevocation {
-	out := make([]RosterRevocation, 0, len(r.RosterRevokedAt))
-	for id, v := range r.RosterRevokedAt {
-		out = append(out, RosterRevocation{KeyID: id, RosterVersion: v})
+// decodeRoster returns the administrator roster document of one stored envelope.
+func decodeRoster(raw []byte) (policy.AdminRoster, error) {
+	env, err := policy.DecodeEnvelope(raw)
+	if err != nil {
+		return policy.AdminRoster{}, err
 	}
-	slices.SortFunc(out, func(a, b RosterRevocation) int { return strings.Compare(a.KeyID, b.KeyID) })
+	payload, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		return policy.AdminRoster{}, err
+	}
+	var doc policy.AdminRoster
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		return policy.AdminRoster{}, err
+	}
+	return doc, nil
+}
+
+// AdminHistory returns the users who are or were administrators: every administrator of every stored version.
+func AdminHistory(ctx context.Context, q *db.Queries) (map[string]bool, error) {
+	rows, err := q.ListAdminRosterVersions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, row := range rows {
+		doc, err := decodeRoster(row.Envelope)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range doc.Admins {
+			out[a.UserID] = true
+		}
+	}
+	return out, nil
+}
+
+// adminKeyEntries returns a roster revokedSigners entry for every revoked key of a user in history.
+func adminKeyEntries(history map[string]bool, records []KeyRecord) []policy.RevokedSigner {
+	var out []policy.RevokedSigner
+	for _, r := range records {
+		if !history[r.UserID.String()] {
+			continue
+		}
+		out = append(out, policy.RevokedSigner{
+			UserID: r.UserID.String(), KeyID: r.KeyID, RevokedAtChainSeq: r.ChainSeq, RevokedAtHeadHash: r.HeadHash,
+		})
+	}
 	return out
 }
 
-// ChainList returns the chain-positioned revocations sorted by key ID.
-func (r RevocationSet) ChainList() []ChainRevocation {
-	out := make([]ChainRevocation, 0, len(r.ChainRevoked))
-	for id, c := range r.ChainRevoked {
-		out = append(out, ChainRevocation{KeyID: id, RevokedAtChainSeq: c.ChainSeq, RevokedAtHeadHash: c.HeadHash})
+// RevokedSignersFor returns the revokedSigners of the next roster version: the previous version's entries, kept verbatim
+// (the list is cumulative), plus every revoked key of an administrator in history. Sorted by key ID, as the protocol
+// requires.
+func RevokedSignersFor(previous []policy.RevokedSigner, history map[string]bool, records []KeyRecord) []policy.RevokedSigner {
+	byKey := map[string]policy.RevokedSigner{}
+	for _, e := range previous {
+		byKey[e.KeyID] = e
 	}
-	slices.SortFunc(out, func(a, b ChainRevocation) int { return strings.Compare(a.KeyID, b.KeyID) })
+	for _, e := range adminKeyEntries(history, records) {
+		if _, ok := byKey[e.KeyID]; !ok {
+			byKey[e.KeyID] = e
+		}
+	}
+	out := make([]policy.RevokedSigner, 0, len(byKey))
+	for _, e := range byKey {
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b policy.RevokedSigner) int { return compareKeyIDs(a.KeyID, b.KeyID) })
 	return out
+}
+
+// PendingRevokedSigners returns the revoked keys of administrators in history that the current version does not list yet.
+// An administrator must sign a new version to add them.
+func PendingRevokedSigners(current []policy.RevokedSigner, history map[string]bool, records []KeyRecord) []policy.RevokedSigner {
+	listed := map[string]bool{}
+	for _, e := range current {
+		listed[e.KeyID] = true
+	}
+	var out []policy.RevokedSigner
+	for _, e := range adminKeyEntries(history, records) {
+		if !listed[e.KeyID] {
+			out = append(out, e)
+		}
+	}
+	slices.SortFunc(out, func(a, b policy.RevokedSigner) int { return compareKeyIDs(a.KeyID, b.KeyID) })
+	return out
+}
+
+func compareKeyIDs(a, b string) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }

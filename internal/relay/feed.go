@@ -297,8 +297,9 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		RevokedAtHeadHash string `json:"revokedAtHeadHash"`
 		// Reason is set on a terminal key that ended because its owner lost rights (PROTOCOL.md 12.8).
 		Reason string `json:"reason"`
-		// RosterVersion is the roster version current when a device_key was revoked (protocol v0.8.1).
-		RosterVersion uint64 `json:"rosterVersion"`
+		// KeyRevocation is the signed hsulab.key-revocation/1 envelope of a device_key revocation (protocol v0.9). Absent
+		// for an unsigned revocation (legacy, directory, reset).
+		KeyRevocation json.RawMessage `json:"keyRevocation"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
@@ -324,7 +325,7 @@ func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
 		}
 		rec := revocationRec{
 			seq: head.Seq, kind: "device_key", grantID: p.GrantID, subjectID: p.KeyID, revokedAtChainSeq: p.RevokedAtChainSeq,
-			revokedAtHeadHash: p.RevokedAtHeadHash, rosterVersion: p.RosterVersion,
+			revokedAtHeadHash: p.RevokedAtHeadHash, keyRevocation: []byte(p.KeyRevocation),
 		}
 		r.dir.recordRevocation(machineID, rec)
 		keyID, grant := p.KeyID, p.GrantID
@@ -389,7 +390,7 @@ func revocationMsg(rec revocationRec) *controlv1.Revocation {
 		Seq: rec.seq, Kind: rec.kind, GrantId: rec.grantID, SubjectId: rec.subjectID,
 		RevokedAtChainSeq: rec.revokedAtChainSeq,
 		RevokedAtHeadHash: rec.revokedAtHeadHash,
-		RosterVersion:     rec.rosterVersion,
+		KeyRevocation:     rec.keyRevocation,
 	}
 }
 

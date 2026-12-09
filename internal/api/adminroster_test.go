@@ -157,7 +157,7 @@ func TestAdminRosterGenesisAndNextVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := policy.Verifier{RPID: passkeyTestRPID, Origins: []string{testPortal}, Now: time.Now}
-	state, err := v.VerifyRosterChain(genesisHash, list.Versions, nil, nil, time.Now())
+	state, err := v.ResolveRoster(genesisHash, list.Versions)
 	if err != nil {
 		t.Fatalf("served chain does not verify: %v", err)
 	}
@@ -257,65 +257,45 @@ func TestAdminRosterRevocationPosition(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("genesis: %d %s", status, body)
 	}
-	if n := countFeed(t, f, "admin_roster"); n != 1 {
-		t.Fatalf("admin_roster feed items after the genesis: %d", n)
-	}
 
-	// Revoke bob's chain (as a chain reset or a removed user would) while version 1 is current.
+	// Bob's chain is revoked by the directory (no client signs it: an unsigned revocation with its reason).
 	if err := f.st.InTx(t.Context(), func(q *db.Queries) error {
-		_, _, err := devicechain.RevokeChain(t.Context(), q, alice.id, bob.id, devicechain.RevokeOptions{})
+		_, _, err := devicechain.RevokeChain(t.Context(), q, alice.id, bob.id, devicechain.RevokeOptions{UnsignedReason: "directory"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var position int64
-	if err := f.st.Pool().QueryRow(t.Context(), "SELECT max(revoked_at_roster_version) FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NOT NULL", bob.id).Scan(&position); err != nil {
+	var bobRoot []byte
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT public_key FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NOT NULL ORDER BY chain_seq LIMIT 1", bob.id).Scan(&bobRoot); err != nil {
 		t.Fatal(err)
 	}
-	if position != 1 {
-		t.Fatalf("revoked_at_roster_version = %d, want 1", position)
-	}
-	var payload []byte
-	if err := f.st.Pool().QueryRow(t.Context(), "SELECT payload FROM feed_items WHERE kind = 'revocation' ORDER BY seq DESC LIMIT 1").Scan(&payload); err != nil {
-		t.Fatal(err)
-	}
-	var item struct {
-		RosterVersion uint64 `json:"rosterVersion"`
-	}
-	mustJSON(t, payload, &item)
-	if item.RosterVersion != 1 {
-		t.Fatalf("revocation feed item rosterVersion %d, want 1", item.RosterVersion)
-	}
+	keyID := policy.KeyIDFor(bobRoot)
 
+	// The status lists the revoked administrator key as pending: the current version does not name it yet.
 	status, body = f.do(http.MethodGet, "/api/v1/admin-roster", alice, nil)
 	if status != http.StatusOK {
-		t.Fatalf("GET: %d %s", status, body)
+		t.Fatalf("status: %d %s", status, body)
 	}
-	var got struct {
-		Revoked []struct {
-			KeyID         string
-			RosterVersion uint64
-		} `json:"revoked"`
-		ChainRevoked []struct {
-			KeyID             string
-			RevokedAtChainSeq uint64
-			RevokedAtHeadHash string
-		} `json:"chainRevoked"`
+	var st struct {
+		Pending []policy.RevokedSigner `json:"pendingRevokedSigners"`
 	}
-	mustJSON(t, body, &got)
-	if len(got.Revoked) == 0 || got.Revoked[0].RosterVersion != 1 || len(got.ChainRevoked) != len(got.Revoked) {
-		t.Fatalf("GET revocations: %s", body)
+	mustJSON(t, body, &st)
+	if len(st.Pending) != 1 || st.Pending[0].KeyID != keyID || st.Pending[0].UserID != bob.id.String() {
+		t.Fatalf("pending revoked signers = %+v, want bob's key %s", st.Pending, keyID)
 	}
-}
 
-// countFeed counts feed items of one kind.
-func countFeed(t *testing.T, f *pkFixture, kind string) int {
-	t.Helper()
-	var n int
-	if err := f.st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM feed_items WHERE kind = $1", kind).Scan(&n); err != nil {
-		t.Fatal(err)
+	// The next draft (without bob) carries the revoked key, with its chain position, for the administrators to review.
+	status, body = f.do(http.MethodPost, "/api/v1/admin-roster/drafts", alice, map[string]any{"admins": []string{alice.id.String()}})
+	if status != http.StatusOK {
+		t.Fatalf("draft: %d %s", status, body)
 	}
-	return n
+	var next struct {
+		RevokedSigners []policy.RevokedSigner `json:"revokedSigners"`
+	}
+	mustJSON(t, body, &next)
+	if len(next.RevokedSigners) != 1 || next.RevokedSigners[0].KeyID != keyID || next.RevokedSigners[0].RevokedAtChainSeq == 0 {
+		t.Fatalf("draft revokedSigners = %+v, want bob's key at its chain position", next.RevokedSigners)
+	}
 }
 
 // countAudit counts audit rows of one action.
@@ -377,7 +357,7 @@ func TestSnapshotKeepsDeviceRevocationAfterFeedRetention(t *testing.T) {
 		t.Fatalf("genesis: %d %s", status, body)
 	}
 	if err := f.st.InTx(t.Context(), func(q *db.Queries) error {
-		_, _, err := devicechain.RevokeChain(t.Context(), q, alice.id, bob.id, devicechain.RevokeOptions{})
+		_, _, err := devicechain.RevokeChain(t.Context(), q, alice.id, bob.id, devicechain.RevokeOptions{UnsignedReason: "directory"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -387,14 +367,11 @@ func TestSnapshotKeepsDeviceRevocationAfterFeedRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pub []byte
-	var chainSeq, rosterVersion int64
+	var chainSeq int64
 	if err := f.st.Pool().QueryRow(t.Context(),
-		"SELECT public_key, revoked_at_chain_seq, revoked_at_roster_version FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NOT NULL ORDER BY chain_seq LIMIT 1",
-		bob.id).Scan(&pub, &chainSeq, &rosterVersion); err != nil {
+		"SELECT public_key, revoked_at_chain_seq FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NOT NULL ORDER BY chain_seq LIMIT 1",
+		bob.id).Scan(&pub, &chainSeq); err != nil {
 		t.Fatal(err)
-	}
-	if rosterVersion != 1 {
-		t.Fatalf("revoked_at_roster_version = %d, want 1", rosterVersion)
 	}
 
 	srv := httptest.NewServer(internalfeed.Handler(f.st, slog.Default()))
@@ -419,11 +396,14 @@ func TestSnapshotKeepsDeviceRevocationAfterFeedRetention(t *testing.T) {
 		if it["kind"] != "revocation" || it["revocationKind"] != "device_key" || it["keyId"] != keyID {
 			continue
 		}
-		if it["rosterVersion"] != float64(rosterVersion) || it["revokedAtChainSeq"] != float64(chainSeq) {
-			t.Fatalf("snapshot revocation positions = %v, want chainSeq %d rosterVersion %d", it, chainSeq, rosterVersion)
+		if it["revokedAtChainSeq"] != float64(chainSeq) {
+			t.Fatalf("snapshot revocation position = %v, want chainSeq %d", it, chainSeq)
 		}
 		if head, _ := it["revokedAtHeadHash"].(string); head == "" {
 			t.Fatalf("snapshot revocation has no head hash: %v", it)
+		}
+		if _, signed := it["keyRevocation"]; signed {
+			t.Fatalf("a directory revocation carries no signed document: %v", it)
 		}
 		return
 	}

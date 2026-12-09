@@ -115,8 +115,9 @@ type revocationRec struct {
 	revokedAtChainSeq uint64
 	// revokedAtHeadHash is the canonical chain head at revokedAtChainSeq (PROTOCOL.md 12.1a), set with it.
 	revokedAtHeadHash string
-	// rosterVersion is the roster version current when a device_key was revoked (protocol v0.8.1). Zero otherwise.
-	rosterVersion uint64
+	// keyRevocation is the canonical signed hsulab.key-revocation/1 envelope of a device_key revocation (protocol v0.9).
+	// Nil for an unsigned revocation.
+	keyRevocation []byte
 }
 
 // setRoster stores a roster chain from the feed unless it is older than the one held.
