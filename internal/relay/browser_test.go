@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -682,5 +683,27 @@ func TestAuditDropIsCounted(t *testing.T) {
 	}
 	if len(u.auditQ) != uplinkQueueLimit {
 		t.Fatalf("queue %d, want the limit", len(u.auditQ))
+	}
+}
+
+// TestBrowserPendingBlockCap: many /64s of one /48 cannot fill the pending slots (audit F8), and the hello wait is
+// short.
+func TestBrowserPendingBlockCap(t *testing.T) {
+	p := newBrowserPending(256, 8)
+	held := 0
+	for i := range 64 {
+		ip := netip.MustParseAddr(fmt.Sprintf("2001:db8:7:%x::1", i))
+		if _, ok := p.acquire(ip); ok {
+			held++
+		}
+	}
+	if held != browserBlockFactor*8 {
+		t.Fatalf("one /48 holds %d pending slots, want %d", held, browserBlockFactor*8)
+	}
+	if _, ok := p.acquire(netip.MustParseAddr("2001:db8:8::1")); !ok {
+		t.Fatal("another /48 was refused")
+	}
+	if browserHelloTimeout > 5*time.Second {
+		t.Fatalf("browser hello wait %v, want at most 5 s", browserHelloTimeout)
 	}
 }

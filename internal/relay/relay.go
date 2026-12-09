@@ -78,6 +78,9 @@ type Relay struct {
 	browserPending *browserPending
 	// refusals rate-limits the audit of refused browser connections.
 	refusals refusalAudit
+	// notices and proofs bound what daemons make the relay forward (controllimits.go).
+	notices noticeGate
+	proofs  proofCache
 
 	wg sync.WaitGroup
 }

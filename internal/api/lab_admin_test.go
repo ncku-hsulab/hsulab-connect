@@ -34,7 +34,7 @@ func TestLabMachineBelongsToTheLab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub})
+	r := f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String()})
 	f.expect(r, http.StatusOK, "admin certificate")
 	var cert struct {
 		Principals []string `json:"principals"`
@@ -74,7 +74,7 @@ func TestLabMachineBelongsToTheLab(t *testing.T) {
 		t.Fatalf("admin access view %s", raw)
 	}
 
-	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "member", map[string]any{"machineId": pve.String(), "publicKey": pub}),
+	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "member", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["member"].dkID.String()}),
 		http.StatusForbidden, "ssh_not_granted")
 
 	// The enroller stops being an administrator (Portal's token and the directory mirror): no owner rights
@@ -83,6 +83,6 @@ func TestLabMachineBelongsToTheLab(t *testing.T) {
 	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE directory_users SET admin = false WHERE username = 'admin'"); err != nil {
 		t.Fatal(err)
 	}
-	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub}),
+	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String()}),
 		http.StatusForbidden, "ssh_not_granted")
 }

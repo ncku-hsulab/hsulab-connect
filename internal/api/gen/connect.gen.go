@@ -2039,13 +2039,10 @@ type EnrollmentApproval struct {
 	Mine bool `json:"mine"`
 
 	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
-	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
-	Name             string     `json:"name"`
-
-	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
-	NeedsPortalKeyRepin  *bool    `json:"needsPortalKeyRepin,omitempty"`
-	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec"`
-	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec"`
+	MyGrantExpiresAt     *time.Time `json:"myGrantExpiresAt"`
+	Name                 string     `json:"name"`
+	NetworkRxBytesPerSec *float32   `json:"networkRxBytesPerSec"`
+	NetworkTxBytesPerSec *float32   `json:"networkTxBytesPerSec"`
 
 	// NoiseKey base64url X25519 static key of the machine.
 	NoiseKey *string `json:"noiseKey"`
@@ -2288,11 +2285,8 @@ type Machine struct {
 	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
 	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
 	Name             string     `json:"name"`
-
-	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
-	NeedsPortalKeyRepin *bool   `json:"needsPortalKeyRepin,omitempty"`
-	Online              bool    `json:"online"`
-	Os                  *string `json:"os"`
+	Online           bool       `json:"online"`
+	Os               *string    `json:"os"`
 
 	// OwnerName Full views only. The owner's display name.
 	OwnerName *string `json:"ownerName,omitempty"`
@@ -2381,13 +2375,10 @@ type MachineByName struct {
 	Mine bool `json:"mine"`
 
 	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
-	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
-	Name             string     `json:"name"`
-
-	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
-	NeedsPortalKeyRepin  *bool    `json:"needsPortalKeyRepin,omitempty"`
-	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec"`
-	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec"`
+	MyGrantExpiresAt     *time.Time `json:"myGrantExpiresAt"`
+	Name                 string     `json:"name"`
+	NetworkRxBytesPerSec *float32   `json:"networkRxBytesPerSec"`
+	NetworkTxBytesPerSec *float32   `json:"networkTxBytesPerSec"`
 
 	// NoiseKey base64url X25519 static key of the machine.
 	NoiseKey *string `json:"noiseKey"`
@@ -2524,13 +2515,10 @@ type MachineDetail struct {
 	Mine bool `json:"mine"`
 
 	// MyGrantExpiresAt Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none.
-	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
-	Name             string     `json:"name"`
-
-	// NeedsPortalKeyRepin Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet.
-	NeedsPortalKeyRepin  *bool    `json:"needsPortalKeyRepin,omitempty"`
-	NetworkRxBytesPerSec *float32 `json:"networkRxBytesPerSec"`
-	NetworkTxBytesPerSec *float32 `json:"networkTxBytesPerSec"`
+	MyGrantExpiresAt     *time.Time `json:"myGrantExpiresAt"`
+	Name                 string     `json:"name"`
+	NetworkRxBytesPerSec *float32   `json:"networkRxBytesPerSec"`
+	NetworkTxBytesPerSec *float32   `json:"networkTxBytesPerSec"`
 
 	// NoiseKey base64url X25519 static key of the machine.
 	NoiseKey *string `json:"noiseKey"`
@@ -2787,13 +2775,6 @@ type PolicyHistoryItem struct {
 // PolicyHistoryItemSource local_reset: the version is signed by the machine's own key (chain reset-lock, I4 follow-ups).
 type PolicyHistoryItemSource string
 
-// PortalKeyPinAccepted defines model for PortalKeyPinAccepted.
-type PortalKeyPinAccepted struct {
-	IssuedAt time.Time `json:"issuedAt"`
-	Kids     []string  `json:"kids"`
-	Online   bool      `json:"online"`
-}
-
 // Problem RFC 9457 problem details with a stable `code`.
 type Problem struct {
 	// Code Stable machine-readable code, for example `policy_rollback`, `signer_not_in_previous_set`, `removal_replayed`. The full list is the code table in pkg/policy/errors.go and the handlers.
@@ -3014,8 +2995,8 @@ type SshCertificate struct {
 // SshCertificateRequest defines model for SshCertificateRequest.
 type SshCertificateRequest struct {
 	// DeviceKeyId A device key or a terminal key (`TerminalKeyRegistered.id`).
-	DeviceKeyId *openapi_types.UUID `json:"deviceKeyId,omitempty"`
-	MachineId   openapi_types.UUID  `json:"machineId"`
+	DeviceKeyId openapi_types.UUID `json:"deviceKeyId"`
+	MachineId   openapi_types.UUID `json:"machineId"`
 
 	// PublicKey OpenSSH public key line (ed25519 or ecdsa-sha2-nistp256).
 	PublicKey string `json:"publicKey"`
@@ -3347,9 +3328,6 @@ type PostMachineLinkJSONRequestBody = Envelope
 
 // UploadMachinePolicyJSONRequestBody defines body for UploadMachinePolicy for application/json ContentType.
 type UploadMachinePolicyJSONRequestBody = Envelope
-
-// PostPortalKeyPinJSONRequestBody defines body for PostPortalKeyPin for application/json ContentType.
-type PostPortalKeyPinJSONRequestBody = Envelope
 
 // CreateReductionJSONRequestBody defines body for CreateReduction for application/json ContentType.
 type CreateReductionJSONRequestBody CreateReductionJSONBody

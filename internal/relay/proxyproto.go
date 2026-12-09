@@ -3,8 +3,9 @@ package relay
 // PROXY protocol (v1 and v2, HAProxy specification) on the public TCP port. A load balancer in front of
 // the relay sends the real client address first. The relay reads that header only from peers inside
 // HSULAB_RELAY_PROXY_TRUSTED_CIDRS. A header from any other peer is refused, so a client cannot choose
-// its own address. With no trusted CIDRs configured, every PROXY header is refused. A trusted peer that
-// sends no header is served with its own address.
+// its own address. With no trusted CIDRs configured, every PROXY header is refused. A trusted peer must send a
+// header (audit F7): without one every client behind the proxy would share the proxy's address, and with it one
+// admission bucket and one penalty.
 
 import (
 	"bufio"
@@ -37,6 +38,8 @@ var (
 	errProxyUntrusted = errors.New("relay: PROXY header from an untrusted peer")
 	// errProxyMalformed: the PROXY header does not follow the specification.
 	errProxyMalformed = errors.New("relay: malformed PROXY header")
+	// errProxyRequired: a trusted proxy sent no PROXY header.
+	errProxyRequired = errors.New("relay: trusted proxy sent no PROXY header")
 )
 
 // proxiedConn serves the bytes after a PROXY header (or the peeked bytes when there was none) and
@@ -63,12 +66,16 @@ func resolveProxy(conn net.Conn, trusted []netip.Prefix) (net.Conn, error) {
 	}
 	isV2 := bytes.Equal(head, proxyV2Signature)
 	isV1 := bytes.HasPrefix(head, []byte(proxyV1Prefix))
+	peer, ok := addrPortOfNet(conn.RemoteAddr())
+	isTrusted := ok && trustedBy(trusted, peer.Addr())
 	if !isV1 && !isV2 {
 		// No header: a TLS ClientHello begins with 0x16, which can never be a PROXY signature.
+		if isTrusted {
+			return nil, errProxyRequired
+		}
 		return &proxiedConn{Conn: conn, r: br, remote: conn.RemoteAddr()}, nil
 	}
-	peer, ok := addrPortOfNet(conn.RemoteAddr())
-	if !ok || !trustedBy(trusted, peer.Addr()) {
+	if !isTrusted {
 		return nil, errProxyUntrusted
 	}
 	var remote net.Addr

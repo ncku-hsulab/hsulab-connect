@@ -117,7 +117,6 @@ type Querier interface {
 	GetOpenAuthorityChangeForMachine(ctx context.Context, machineID uuid.UUID) (MachineAuthorityChange, error)
 	GetPendingDecision(ctx context.Context, arg GetPendingDecisionParams) (PendingDecision, error)
 	GetPendingDecisionByCode(ctx context.Context, arg GetPendingDecisionByCodeParams) (PendingDecision, error)
-	GetPortalKeyPin(ctx context.Context, machineID uuid.UUID) (MachinePortalKeyPin, error)
 	GetRelayHeartbeat(ctx context.Context) (pgtype.Timestamptz, error)
 	GetSessionKey(ctx context.Context, id uuid.UUID) (SessionKey, error)
 	GetTerminalKey(ctx context.Context, id uuid.UUID) (TerminalKey, error)
@@ -326,7 +325,6 @@ type Querier interface {
 	SetMachineAutoUpdate(ctx context.Context, arg SetMachineAutoUpdateParams) (int64, error)
 	// The daemon's version and OS from its Hello, written when they change.
 	SetMachineDaemonInfo(ctx context.Context, arg SetMachineDaemonInfoParams) (int64, error)
-	SetMachineDirectoryStatus(ctx context.Context, arg SetMachineDirectoryStatusParams) (int64, error)
 	// Written only when the inventory hash changed (relay inventory reports).
 	SetMachineInventory(ctx context.Context, arg SetMachineInventoryParams) (int64, error)
 	// Presence is batched from relay memory; only real transitions reach Postgres: online or offline,
@@ -364,8 +362,6 @@ type Querier interface {
 	UpsertMachineSession(ctx context.Context, arg UpsertMachineSessionParams) error
 	// Mirrors a grant of an accepted signed policy. A revoked grant is never re-activated.
 	UpsertPolicyGrant(ctx context.Context, arg UpsertPolicyGrantParams) error
-	// Zero rows means the stored pin is newer than this one (a rollback), so nothing changes.
-	UpsertPortalKeyPin(ctx context.Context, arg UpsertPortalKeyPinParams) (int64, error)
 	// The relay posts every 10 s; relayHealthy allows 60 s. Writing at most every 25 s keeps it well inside that window
 	// and saves two of every three writes.
 	UpsertRelayHeartbeat(ctx context.Context) error

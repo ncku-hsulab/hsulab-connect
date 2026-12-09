@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -27,12 +28,20 @@ import (
 // EnrollmentTTL is how long a pending enrollment waits for approval (10 minutes, design 4.1).
 const EnrollmentTTL = 10 * time.Minute
 
-// Method A (device code on the machine) is rate limited without a token: 10 per minute per IP and
-// 100 per hour in total.
+// Method A (device code on the machine) is rate limited without a token: 10 per minute per IP and 60 per hour per
+// network block (an IPv4 /24 or IPv6 /48). There is no global bound, so one source cannot block method A for everyone
+// (audit F10).
 const (
-	methodAPerIPPerMinute = 10
-	methodAGlobalPerHour  = 100
+	methodAPerIPPerMinute  = 10
+	methodAPerBlockPerHour = 60
 )
+
+// codeLookupsPerMinute bounds GET /enrollments/by-code per user, so guessing a code is impractical (audit F10).
+const codeLookupsPerMinute = 10
+
+// userCodeLength is the number of code characters: 10 from the 31-letter alphabet is about 49.5 bits (at least 48,
+// audit F10). The code is shown as XXXXX-XXXXX.
+const userCodeLength = 10
 
 // userCodeAlphabet has no look-alike characters (no 0, O, 1, I, L).
 const userCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -60,17 +69,40 @@ func normalizeUserCode(code string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
 }
 
-// newUserCode returns XXXX-XXXX from the unambiguous alphabet.
+// newUserCode returns XXXXX-XXXXX from the unambiguous alphabet. Each character is drawn uniformly: random bytes at
+// or above the largest multiple of the alphabet size are discarded (rejection sampling), so no character is likelier.
 func newUserCode() (string, error) {
-	raw, err := newToken(8)
+	n := len(userCodeAlphabet)
+	limit := 256 - 256%n
+	buf := make([]byte, 0, userCodeLength)
+	var raw [32]byte
+	for len(buf) < userCodeLength {
+		if _, err := rand.Read(raw[:]); err != nil {
+			return "", err
+		}
+		for _, b := range raw {
+			if int(b) < limit && len(buf) < userCodeLength {
+				buf = append(buf, userCodeAlphabet[int(b)%n])
+			}
+		}
+	}
+	half := userCodeLength / 2
+	return string(buf[:half]) + "-" + string(buf[half:]), nil
+}
+
+// networkBlock is the rate-limit block of an address: its IPv4 /24 or IPv6 /48.
+func networkBlock(ip string) string {
+	a, err := netip.ParseAddr(ip)
 	if err != nil {
-		return "", err
+		return ip
 	}
-	buf := make([]byte, 8)
-	for i := range buf {
-		buf[i] = userCodeAlphabet[int(raw[i%len(raw)])%len(userCodeAlphabet)]
+	a = a.Unmap()
+	bits := 48
+	if a.Is4() {
+		bits = 24
 	}
-	return string(buf[:4]) + "-" + string(buf[4:]), nil
+	p, _ := a.Prefix(bits)
+	return p.String()
 }
 
 func enrollmentStatus(e db.MachineEnrollment, now time.Time) string {
@@ -193,16 +225,17 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 		Hostname string `json:"hostname"`
 		OS       string `json:"os"`
 	}
-	if err := readJSON(r, &body); err != nil {
-		s.fail(w, err)
-		return
-	}
+	// The rate limits come before the body is read, and the body is small: this route is unauthenticated (audit F6).
 	ip := s.clientIP(r)
 	if err := s.rateLimited("enrollA-ip:"+ip, methodAPerIPPerMinute, time.Minute); err != nil {
 		s.fail(w, err)
 		return
 	}
-	if err := s.rateLimited("enrollA-global", methodAGlobalPerHour, time.Hour); err != nil {
+	if err := s.rateLimited("enrollA-block:"+networkBlock(ip), methodAPerBlockPerHour, time.Hour); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := readJSONLimit(r, &body, maxPublicBodyBytes); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -863,6 +896,10 @@ func signerChainFingerprint(signers []policy.SignerChain) string {
 // roots, the chain fingerprint as words, and an unsigned genesis draft (payload and challenge).
 // The draft is a convenience; the approver checks it and signs it, and approval re-verifies it.
 func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.rateLimited("code-lookup:"+p.UserID.String(), codeLookupsPerMinute, time.Minute); err != nil {
+		s.fail(w, err)
+		return
+	}
 	code := normalizeUserCode(r.PathValue("userCode"))
 	ctx := r.Context()
 	q := s.st.Queries()

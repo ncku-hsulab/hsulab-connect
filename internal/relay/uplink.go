@@ -11,14 +11,28 @@ import (
 	"time"
 )
 
-// Uplink batches (PROTOCOL.md section 7): presence, audit and reports go to connect-api at most
-// every uplinkInterval. Presence goes every interval even when empty, as the relay heartbeat. A failed batch is kept and retried. A batch that connect-api rejects with
-// a client error is dropped, so one bad item cannot block the queue.
+// Uplink batches (PROTOCOL.md section 7, 12.21): presence, audit and reports go to connect-api at most every
+// uplinkInterval. Presence goes every interval even when empty, as the relay heartbeat. A failed batch is kept and
+// retried. A batch is cut to connect-api's limits by count and by bytes. A batch connect-api rejects with a client error
+// is split and resent in halves, so only the item it refuses is dropped, never the others (audit F4).
 const (
 	uplinkInterval   = 10 * time.Second
-	uplinkBatchLimit = 1000
 	uplinkQueueLimit = 10000
 	uplinkPostLimit  = 2 * time.Second
+	// uplinkBatchBytes keeps a batch under connect-api's 4 MiB body limit (internalfeed decodeList).
+	uplinkBatchBytes = 3 << 20
+	// maxReportItemBytes refuses one report above this size before it is queued.
+	maxReportItemBytes = 1 << 20
+	// maxQueuedReportsPerMachine bounds the reports one machine holds in the queue, so one machine cannot crowd out
+	// the others' results.
+	maxQueuedReportsPerMachine = 200
+)
+
+// Batch counts: connect-api's MaxPresenceBatch, MaxAuditBatch and MaxReportBatch.
+const (
+	presenceBatchLimit = 1000
+	auditBatchLimit    = 1000
+	reportBatchLimit   = 500
 )
 
 // errPermanent marks a batch that connect-api rejected for good.
@@ -60,13 +74,21 @@ type uplink struct {
 
 	presenceQ []presenceItem
 	auditQ    []auditItem
-	reportQ   []map[string]any
+	reportQ   []queuedReport
+	// reportsOf counts the queued reports of each machine (uplinkMu).
+	reportsOf map[string]int
 	// auditDroppedUnlogged counts audit events dropped at the queue limit since the last log line (uplinkMu).
 	auditDroppedUnlogged uint64
 }
 
+// queuedReport is one report with its encoded form, so the batch is cut by bytes without encoding it twice.
+type queuedReport struct {
+	machineID string
+	raw       json.RawMessage
+}
+
 func newUplink(r *Relay, base string, client *http.Client) *uplink {
-	return &uplink{r: r, base: base, client: client}
+	return &uplink{r: r, base: base, client: client, reportsOf: map[string]int{}}
 }
 
 // presence queues a transition. Presence is sent only on change, as connect-api writes only changes.
@@ -100,11 +122,35 @@ func (u *uplink) auditEvent(item auditItem) {
 }
 
 // report queues a typed report (inventory, host keys, policy results, command results, grant
-// notices, route state). Each item carries a "type" field.
+// notices, route state). Each item carries a "type" field. A report above maxReportItemBytes, or one more from a
+// machine that already holds maxQueuedReportsPerMachine, is dropped and counted.
 func (u *uplink) report(item map[string]any) {
+	raw, err := json.Marshal(item)
+	if err != nil || len(raw) > maxReportItemBytes {
+		u.r.metrics.uplinkDropped.Add(1)
+		return
+	}
+	machineID, _ := item["machineId"].(string)
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
-	u.reportQ = appendBounded(u.reportQ, item, u.r.metrics.uplinkDropped)
+	if u.reportsOf[machineID] >= maxQueuedReportsPerMachine {
+		u.r.metrics.uplinkDropped.Add(1)
+		return
+	}
+	if len(u.reportQ) >= uplinkQueueLimit {
+		u.forgetReport(u.reportQ[0])
+		u.reportQ = u.reportQ[1:]
+		u.r.metrics.uplinkDropped.Add(1)
+	}
+	u.reportQ = append(u.reportQ, queuedReport{machineID: machineID, raw: raw})
+	u.reportsOf[machineID]++
+}
+
+// forgetReport takes a report off its machine's count (uplinkMu).
+func (u *uplink) forgetReport(q queuedReport) {
+	if u.reportsOf[q.machineID]--; u.reportsOf[q.machineID] <= 0 {
+		delete(u.reportsOf, q.machineID)
+	}
 }
 
 // appendBounded appends to a queue and drops the oldest item at the limit.
@@ -141,9 +187,9 @@ func (u *uplink) flush(ctx context.Context) {
 		u.auditDroppedUnlogged = 0
 		u.r.log.Warn("audit events dropped at the uplink queue limit", "count", n)
 	}
-	presence := takeBatch(&u.presenceQ)
-	audit := takeBatch(&u.auditQ)
-	reports := takeBatch(&u.reportQ)
+	presence := takeBatch(&u.presenceQ, presenceBatchLimit)
+	audit := takeBatch(&u.auditQ, auditBatchLimit)
+	reports := u.takeReports()
 	u.r.uplinkMu.Unlock()
 
 	// Presence is posted on every flush, empty or not: connect-api reads any presence batch as the
@@ -151,22 +197,44 @@ func (u *uplink) flush(ctx context.Context) {
 	if presence == nil {
 		presence = []presenceItem{}
 	}
-	u.post(ctx, "presence", "/internal/presence", presence, func() { u.restorePresence(presence) })
+	postSplit(ctx, u, "presence", "/internal/presence", presence, u.restorePresence)
 	if len(audit) > 0 {
-		u.post(ctx, "audit", "/internal/audit", audit, func() { u.restoreAudit(audit) })
+		postSplit(ctx, u, "audit", "/internal/audit", audit, u.restoreAudit)
 	}
 	if len(reports) > 0 {
-		u.post(ctx, "reports", "/internal/reports", reports, func() { u.restoreReports(reports) })
+		postSplit(ctx, u, "reports", "/internal/reports", reports, u.restoreReports)
 	}
 }
 
-// takeBatch removes up to uplinkBatchLimit items from the front of a queue.
-func takeBatch[T any](q *[]T) []T {
-	n := min(len(*q), uplinkBatchLimit)
+// takeBatch removes up to limit items from the front of a queue. Presence and audit items are small and fixed in
+// shape, so their count bounds their bytes.
+func takeBatch[T any](q *[]T, limit int) []T {
+	n := min(len(*q), limit)
 	out := append([]T(nil), (*q)[:n]...)
 	*q = (*q)[n:]
 	return out
 }
+
+// takeReports removes the next report batch: at most reportBatchLimit items and uplinkBatchBytes (uplinkMu).
+func (u *uplink) takeReports() []queuedReport {
+	n, size := 0, 0
+	for n < len(u.reportQ) && n < reportBatchLimit {
+		if n > 0 && size+len(u.reportQ[n].raw)+1 > uplinkBatchBytes {
+			break
+		}
+		size += len(u.reportQ[n].raw) + 1
+		n++
+	}
+	out := append([]queuedReport(nil), u.reportQ[:n]...)
+	u.reportQ = u.reportQ[n:]
+	for _, q := range out {
+		u.forgetReport(q)
+	}
+	return out
+}
+
+// MarshalJSON sends a queued report as the item it encodes.
+func (q queuedReport) MarshalJSON() ([]byte, error) { return q.raw, nil }
 
 // restore puts a failed batch back at the front of its queue, respecting the queue limit.
 func (u *uplink) restorePresence(items []presenceItem) {
@@ -185,10 +253,21 @@ func (u *uplink) restoreAudit(items []auditItem) {
 	u.auditQ = prependBounded(items, u.auditQ, u.r.metrics.uplinkDropped)
 }
 
-func (u *uplink) restoreReports(items []map[string]any) {
+func (u *uplink) restoreReports(items []queuedReport) {
 	u.r.uplinkMu.Lock()
 	defer u.r.uplinkMu.Unlock()
-	u.reportQ = prependBounded(items, u.reportQ, u.r.metrics.uplinkDropped)
+	for _, q := range items {
+		u.reportsOf[q.machineID]++
+	}
+	all := append(append([]queuedReport(nil), items...), u.reportQ...)
+	if over := len(all) - uplinkQueueLimit; over > 0 {
+		for _, q := range all[:over] {
+			u.forgetReport(q)
+		}
+		all = all[over:]
+		u.r.metrics.uplinkDropped.Add(uint64(over))
+	}
+	u.reportQ = all
 }
 
 func prependBounded[T any](front, q []T, dropped *counter) []T {
@@ -200,9 +279,22 @@ func prependBounded[T any](front, q []T, dropped *counter) []T {
 	return out
 }
 
-// post sends one batch. A client error drops the batch; a server or network error calls restore.
-func (u *uplink) post(ctx context.Context, channel, path string, body any, restore func()) {
-	err := u.send(ctx, path, body)
+// postSplit sends one batch. A server or network error restores it. A client error splits it into halves that are sent
+// on their own, so only the item connect-api refuses is dropped (audit F4).
+func postSplit[T any](ctx context.Context, u *uplink, channel, path string, items []T, restore func([]T)) {
+	err := u.send(ctx, path, items)
+	if errors.Is(err, errPermanent) && len(items) > 1 {
+		half := len(items) / 2
+		postSplit(ctx, u, channel, path, items[:half], restore)
+		postSplit(ctx, u, channel, path, items[half:], restore)
+		return
+	}
+	u.settle(channel, err, func() { restore(items) })
+}
+
+// settle records the outcome of one post. A client error drops the (single-item) batch; a server or network error
+// calls restore.
+func (u *uplink) settle(channel string, err error, restore func()) {
 	switch {
 	case err == nil:
 		if u.r.uplinkFailures.Recover(channel) {
@@ -210,7 +302,7 @@ func (u *uplink) post(ctx context.Context, channel, path string, body any, resto
 		}
 		return
 	case errors.Is(err, errPermanent):
-		u.r.log.Warn("uplink batch dropped", "channel", channel, "error", err.Error())
+		u.r.log.Warn("uplink item dropped", "channel", channel, "error", err.Error())
 		u.r.metrics.uplinkFailures.Inc(channel)
 	default:
 		u.r.metrics.uplinkFailures.Inc(channel)

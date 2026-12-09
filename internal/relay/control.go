@@ -103,7 +103,7 @@ func acceptWithin(ctx context.Context, sess transport.Session, d time.Duration) 
 // readHello reads the first control frame, which must be Hello.
 func readHello(ctrl transport.Stream) (*controlv1.Hello, error) {
 	var env controlv1.Envelope
-	if err := readFrame(ctrl, &env); err != nil {
+	if err := readFrame(ctrl, &env, maxHelloBytes); err != nil {
 		return nil, err
 	}
 	h := env.GetHello()
@@ -145,9 +145,6 @@ func (r *Relay) catchUp(c *carrier) {
 		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_AccountRemoval{AccountRemoval: &controlv1.AccountRemovalOut{
 			Document: rm.document,
 		}}})
-	}
-	if doc, ok := r.dir.portalPinOf(id); ok {
-		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_PortalKeyPin{PortalKeyPin: &controlv1.PortalKeyPin{Document: doc}}})
 	}
 	if pol, ok := r.dir.currentPolicy(id); ok {
 		h := c.hello
@@ -212,11 +209,15 @@ func (r *Relay) closeControl(c *carrier) {
 func (r *Relay) controlLoop(c *carrier) error {
 	for {
 		var env controlv1.Envelope
-		if err := readFrame(c.ctrl, &env); err != nil {
+		if err := readFrame(c.ctrl, &env, maxFrameBytes); err != nil {
 			return err
 		}
 		c.touch()
 		r.metrics.controlMessages.Inc(controlType(&env))
+		if !c.ctrlBucket.take(time.Now()) {
+			r.metrics.refused.Inc("control_rate_limited")
+			continue
+		}
 		if err := r.dispatchControl(c, &env); err != nil {
 			return err
 		}
@@ -279,10 +280,13 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 	case *controlv1.Envelope_HostKeys:
 		r.handleHostKeys(c, body.HostKeys)
 	case *controlv1.Envelope_Inventory, *controlv1.Envelope_Metrics, *controlv1.Envelope_LocalAccounts,
-		*controlv1.Envelope_RouteState, *controlv1.Envelope_DirectoryStatus, *controlv1.Envelope_SshdStatus,
+		*controlv1.Envelope_RouteState, *controlv1.Envelope_SshdStatus,
 		*controlv1.Envelope_CommandResult, *controlv1.Envelope_PolicyResult, *controlv1.Envelope_AccountRemovalResult,
 		*controlv1.Envelope_AccountCreateResult:
 		r.handleReport(c, env)
+	case *controlv1.Envelope_DirectoryStatus:
+		// The daemon trusts only the Portal key set it fetches from Portal (PROTOCOL.md 12.22); Connect keeps no
+		// directory status, so the report is read and dropped.
 	case *controlv1.Envelope_GrantNoticeOut:
 		r.handleGrantNotice(c, body.GrantNoticeOut)
 	case *controlv1.Envelope_AccessViewRequest:
@@ -303,6 +307,9 @@ func sampleFromProto(m *controlv1.Metrics) sample {
 		NetworkRxBytesPerSec: m.GetNetworkRxBytesPerSec(), NetworkTxBytesPerSec: m.GetNetworkTxBytesPerSec(),
 	}
 	for _, g := range m.GetGpus() {
+		if len(s.GPUs) == maxSampleGPUs {
+			break
+		}
 		u := gpuUsage{
 			MemoryUsedBytes:    g.GetMemoryUsedBytes(),
 			UtilizationPercent: finite(g.UtilizationPercent),
@@ -314,7 +321,14 @@ func sampleFromProto(m *controlv1.Metrics) sample {
 		s.GPUs = append(s.GPUs, u)
 	}
 	for _, d := range m.GetDisks() {
-		s.Disks = append(s.Disks, diskUsage{Mount: d.GetMount(), UsedBytes: d.GetUsedBytes()})
+		if len(s.Disks) == maxSampleDisks {
+			break
+		}
+		mount := d.GetMount()
+		if mount == "" || len(mount) > maxDiskMount || !utf8.ValidString(mount) {
+			continue
+		}
+		s.Disks = append(s.Disks, diskUsage{Mount: mount, UsedBytes: d.GetUsedBytes()})
 	}
 	s.Load1, s.Load5, s.Load15 = finite(m.Load1), finite(m.Load5), finite(m.Load15)
 	s.SwapUsedBytes, s.SwapTotalBytes = copyOf(m.SwapUsedBytes), copyOf(m.SwapTotalBytes)
@@ -361,11 +375,16 @@ func boolLabel(b bool) string {
 
 func nowString() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }
 
-// penalizeUnknownKey applies the failed-mTLS penalty to a source address whose valid TLS handshake
-// presented a key the relay does not know (PROTOCOL.md 12.1a, unknown keys). The daemon or CLI gets
-// Goodbye{unknown_key} from attach; this only blocks the address for the penalty duration.
+// penalizeUnknownKey blocks a key the relay does not know from its source address, with backoff (PROTOCOL.md 12.1a,
+// 12.21). Other keys behind the same address (a shared NAT) are not affected. The daemon or CLI gets
+// Goodbye{unknown_key} from attach.
 func (r *Relay) penalizeUnknownKey(c *carrier) {
 	if c.remote.IsValid() {
-		r.adm.Failed(c.remote.Addr())
+		r.adm.FailedKey(c.remote.Addr(), c.keyID)
 	}
+}
+
+// unknownKeyBlocked reports whether c's key is under an unknown-key penalty from its source address.
+func (r *Relay) unknownKeyBlocked(c *carrier) bool {
+	return c.remote.IsValid() && r.adm.KeyBlocked(c.remote.Addr(), c.keyID)
 }

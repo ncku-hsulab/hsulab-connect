@@ -164,8 +164,6 @@ type Machine struct {
 	AppliedPolicyVersion pgtype.Int8
 	AutoUpdate           bool
 	HostKeysEnvelope     []byte
-	DirectoryTrusted     bool
-	DirectoryKid         pgtype.Text
 	SshdStatus           []byte
 	SshdStatusAt         pgtype.Timestamptz
 }
@@ -270,14 +268,6 @@ type MachinePolicyVersion struct {
 	Envelope         []byte
 	IssuedAt         pgtype.Timestamptz
 	CreatedAt        pgtype.Timestamptz
-}
-
-type MachinePortalKeyPin struct {
-	MachineID        uuid.UUID
-	IssuedAt         pgtype.Timestamptz
-	Document         []byte
-	UploadedByUserID uuid.UUID
-	UpdatedAt        pgtype.Timestamptz
 }
 
 type MachineRouteState struct {

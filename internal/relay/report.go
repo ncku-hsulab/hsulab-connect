@@ -72,11 +72,6 @@ func (r *Relay) handleReport(c *carrier, env *controlv1.Envelope) {
 			"confirmationId": body.AccountCreateResult.GetConfirmationId(), "ok": body.AccountCreateResult.GetOk(),
 			"errorCode": body.AccountCreateResult.GetCode(),
 		}
-	case *controlv1.Envelope_DirectoryStatus:
-		item = map[string]any{
-			"type": "directory_status", "machineId": id, "at": at,
-			"trusted": body.DirectoryStatus.GetTrusted(), "kid": body.DirectoryStatus.GetKid(),
-		}
 	case *controlv1.Envelope_SshdStatus:
 		item = sshdItem(body.SshdStatus, id, at)
 	default:

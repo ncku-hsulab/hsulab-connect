@@ -36,7 +36,7 @@ func (s *writeOnlyStream) frames(t *testing.T) []*controlv1.Envelope {
 	var out []*controlv1.Envelope
 	for r.Len() > 0 {
 		var env controlv1.Envelope
-		if err := readFrame(r, &env); err != nil {
+		if err := readFrame(r, &env, maxFrameBytes); err != nil {
 			t.Fatalf("frame %d: %v", len(out), err)
 		}
 		out = append(out, &env)

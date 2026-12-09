@@ -3,6 +3,7 @@ package transportserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -41,24 +42,82 @@ func TestAdmissionTokenBucket(t *testing.T) {
 	}
 }
 
-func TestAdmissionPenaltyAfterFailedMTLS(t *testing.T) {
+// TestAdmissionPenaltyBacksOff: one failed handshake blocks the source for a second; repeated failures double the
+// block up to FailedMTLSPenalty, and the count is forgotten after a quiet period (audit F7).
+func TestAdmissionPenaltyBacksOff(t *testing.T) {
 	clock := newFakeClock()
 	adm := NewAdmission(clock.Now)
 	ip := netip.MustParseAddr("198.51.100.1")
+	want := []time.Duration{1, 2, 4, 8, 16, 32, 60, 60}
+	for i, w := range want {
+		adm.Failed(ip)
+		if err := adm.Admit(ip); !errors.Is(err, ErrPenalized) {
+			t.Fatalf("failure %d: %v, want ErrPenalized", i+1, err)
+		}
+		clock.Advance(w*time.Second - 10*time.Millisecond)
+		if !adm.Blocked(ip) {
+			t.Fatalf("failure %d: block ended before %v", i+1, w*time.Second)
+		}
+		clock.Advance(20 * time.Millisecond)
+		if adm.Blocked(ip) {
+			t.Fatalf("failure %d: block outlasted %v", i+1, w*time.Second)
+		}
+	}
+	clock.Advance(failureMemory + time.Second)
 	adm.Failed(ip)
-	if !adm.Blocked(ip) {
-		t.Fatal("address not blocked after a failed handshake")
+	clock.Advance(FirstFailurePenalty + time.Millisecond)
+	if adm.Blocked(ip) {
+		t.Fatal("the failure count was not forgotten after a quiet period")
 	}
-	if err := adm.Admit(ip); !errors.Is(err, ErrPenalized) {
-		t.Fatalf("during penalty: %v, want ErrPenalized", err)
+}
+
+// TestUnknownKeyPenaltyIsPerKey: an unknown key is blocked from its source, other keys and the address are not.
+func TestUnknownKeyPenaltyIsPerKey(t *testing.T) {
+	clock := newFakeClock()
+	adm := NewAdmission(clock.Now)
+	ip := netip.MustParseAddr("203.0.113.9")
+	adm.FailedKey(ip, "sha256:stranger")
+	if !adm.KeyBlocked(ip, "sha256:stranger") || adm.KeyBlocked(ip, "sha256:friend") || adm.Blocked(ip) {
+		t.Fatal("unknown-key penalty is not scoped to the key")
 	}
-	clock.Advance(FailedMTLSPenalty - time.Second)
-	if err := adm.Admit(ip); !errors.Is(err, ErrPenalized) {
-		t.Fatalf("1s before the end: %v, want ErrPenalized", err)
-	}
-	clock.Advance(2 * time.Second)
 	if err := adm.Admit(ip); err != nil {
-		t.Fatalf("after the penalty: %v", err)
+		t.Fatalf("the address was blocked by an unknown key: %v", err)
+	}
+}
+
+// TestAdmissionTableIsBounded: spoofed or many distinct sources never grow the table past its bound, and each
+// insert stays O(1) (audit F2: 40k sources took 209 µs per insert before).
+func TestAdmissionTableIsBounded(t *testing.T) {
+	adm := NewAdmission(nil)
+	start := time.Now()
+	const n = maxTrackedSources + 20000
+	for i := range n {
+		var b [4]byte
+		b[0], b[1], b[2], b[3] = 11, byte(i>>16), byte(i>>8), byte(i)
+		_ = adm.Admit(netip.AddrFrom4(b))
+	}
+	if got := adm.tracked(); got != maxTrackedSources {
+		t.Fatalf("tracked %d sources, want the bound %d", got, maxTrackedSources)
+	}
+	if per := time.Since(start) / n; per > 20*time.Microsecond {
+		t.Fatalf("%v per insert", per)
+	}
+}
+
+// TestIPv6SourceIsSlash64: addresses in one IPv6 /64 share a bucket (audit F8).
+func TestIPv6SourceIsSlash64(t *testing.T) {
+	adm := NewAdmission(newFakeClock().Now)
+	for i := range HandshakesPerSecondPerIP {
+		a := netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2::%x", i+1))
+		if err := adm.Admit(a); err != nil {
+			t.Fatalf("handshake %d: %v", i, err)
+		}
+	}
+	if err := adm.Admit(netip.MustParseAddr("2001:db8:1:2::ffff")); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("same /64: %v, want ErrRateLimited", err)
+	}
+	if err := adm.Admit(netip.MustParseAddr("2001:db8:1:3::1")); err != nil {
+		t.Fatalf("other /64: %v", err)
 	}
 }
 

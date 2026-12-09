@@ -26,8 +26,10 @@ import (
 // never sees plaintext. Every refusal closes the WebSocket with close code 4403 and the code as its reason.
 const (
 	browserPath = "/v1/browser"
-	// browserHelloTimeout bounds the wait for BrowserHello after the challenge.
-	browserHelloTimeout = 10 * time.Second
+	// browserHelloTimeout bounds the wait for BrowserHello after the challenge. The page signs the hello with a key it
+	// already holds (no prompt), so a short wait suffices, and an unauthenticated connection holds its pending slot
+	// for at most this long (audit F8; was 10 s).
+	browserHelloTimeout = 4 * time.Second
 	// maxBrowserStreamsPerUser is the number of open browser streams one user may hold.
 	maxBrowserStreamsPerUser = 8
 	// browserRefusalStatus is the WebSocket close code of every refusal.
@@ -187,8 +189,10 @@ type browserPending struct {
 	mu         sync.Mutex
 	total      int
 	perSource  map[netip.Addr]int
+	perBlock   map[netip.Addr]int
 	limitTotal int
 	limitSrc   int
+	limitBlock int
 }
 
 // Defaults of the pending bounds, used when the configuration leaves them zero (DefaultConfig sets the same).
@@ -204,7 +208,23 @@ func newBrowserPending(total, perSource int) *browserPending {
 	if perSource <= 0 {
 		perSource = defaultBrowserPendingPerSource
 	}
-	return &browserPending{perSource: make(map[netip.Addr]int), limitTotal: total, limitSrc: perSource}
+	return &browserPending{
+		perSource: make(map[netip.Addr]int), perBlock: make(map[netip.Addr]int),
+		limitTotal: total, limitSrc: perSource, limitBlock: browserBlockFactor * perSource,
+	}
+}
+
+// browserBlockFactor sets the bound of one IPv6 /48 (an IPv4 /24) to this many sources' worth of pending
+// connections, so one allocation cannot fill the endpoint with many /64s (audit F8).
+const browserBlockFactor = 4
+
+// pendingBlock is the wider block an address counts against: its IPv6 /48 or IPv4 /24.
+func pendingBlock(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 48).Masked().Addr()
+	}
+	return netip.PrefixFrom(ip, 24).Masked().Addr()
 }
 
 // pendingSource is the bucket an address counts against.
@@ -222,14 +242,15 @@ func (p *browserPending) acquire(ip netip.Addr) (release func(), ok bool) {
 	if !ip.IsValid() {
 		return nil, false
 	}
-	src := pendingSource(ip)
+	src, block := pendingSource(ip), pendingBlock(ip)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.total >= p.limitTotal || p.perSource[src] >= p.limitSrc {
+	if p.total >= p.limitTotal || p.perSource[src] >= p.limitSrc || p.perBlock[block] >= p.limitBlock {
 		return nil, false
 	}
 	p.total++
 	p.perSource[src]++
+	p.perBlock[block]++
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -239,6 +260,10 @@ func (p *browserPending) acquire(ip netip.Addr) (release func(), ok bool) {
 			p.perSource[src]--
 			if p.perSource[src] <= 0 {
 				delete(p.perSource, src)
+			}
+			p.perBlock[block]--
+			if p.perBlock[block] <= 0 {
+				delete(p.perBlock, block)
 			}
 		})
 	}, true

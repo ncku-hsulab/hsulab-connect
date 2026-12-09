@@ -36,7 +36,7 @@ func TestSSHCertificates(t *testing.T) {
 		p.SSH.Enabled = true
 		p.SSH.PortalCert = true
 	}), http.StatusCreated, "enable portal cert, no map")
-	r := f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{"machineId": gpu.String(), "publicKey": pub})
+	r := f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["owner"].dkID.String()})
 	f.expect(r, http.StatusOK, "same-name certificate")
 	var same struct {
 		Principals []string `json:"principals"`
@@ -83,8 +83,21 @@ func TestSSHCertificates(t *testing.T) {
 		}}
 	}), http.StatusCreated, "enable portal cert")
 
-	r = f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
+	// A certificate is bound to the requesting device key; a MACHINE key gets none (PROTOCOL.md 12.22).
+	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
 		"machineId": gpu.String(), "publicKey": pub,
+	}), http.StatusUnprocessableEntity, "device_key_required")
+	var machineKey string
+	if err := f.st.Pool().QueryRow(t.Context(), `SELECT id::text FROM user_device_keys WHERE user_id = $1 AND kind = 'MACHINE' AND revoked_at IS NULL LIMIT 1`,
+		f.users["owner"].id).Scan(&machineKey); err != nil {
+		t.Fatalf("the enrolled machine has no MACHINE key: %v", err)
+	}
+	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
+		"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": machineKey,
+	}), http.StatusForbidden, "machine_key_no_ssh")
+
+	r = f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
+		"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["owner"].dkID.String(),
 	})
 	f.expect(r, http.StatusOK, "owner certificate")
 	var cert struct {
@@ -113,7 +126,7 @@ func TestSSHCertificates(t *testing.T) {
 	}
 
 	// Administrators hold no implicit SSH.
-	r = f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": gpu.String(), "publicKey": pub})
+	r = f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String()})
 	expectProblem(t, r, http.StatusForbidden, "ssh_not_granted")
 
 	// The CA public key is served without a token.

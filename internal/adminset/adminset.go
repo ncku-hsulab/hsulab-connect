@@ -7,6 +7,7 @@ package adminset
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -20,6 +21,11 @@ func Trusted(ctx context.Context, q *db.Queries) (map[uuid.UUID]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return trustedOf(pins)
+}
+
+// trustedOf keys the administrators of pins by user ID.
+func trustedOf(pins []policy.SignerChain) (map[uuid.UUID]bool, error) {
 	out := make(map[uuid.UUID]bool, len(pins))
 	for _, p := range pins {
 		id, err := uuid.Parse(p.UserID)
@@ -64,4 +70,49 @@ func activeChainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// Cache keeps the administrator set for one inputs version: the newest access_view hint (PROTOCOL.md 12.17), which
+// every input of the set moves (directory_users admin, status and Passkeys; user_device_keys inserts, deletes and
+// revocations). A request then costs one indexed query instead of one per administrator. The zero value is ready.
+type Cache struct {
+	mu      sync.Mutex
+	valid   bool
+	version int64
+	pins    []policy.SignerChain
+}
+
+// Pins is Pins for the current inputs version.
+func (c *Cache) Pins(ctx context.Context, q *db.Queries) ([]policy.SignerChain, error) {
+	version, err := q.AccessViewInputsVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.valid && c.version == version {
+		pins := slices.Clone(c.pins)
+		c.mu.Unlock()
+		return pins, nil
+	}
+	c.mu.Unlock()
+	// The set is read after the version, so it is at least as new as the version it is stored under.
+	pins, err := Pins(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if !c.valid || version >= c.version {
+		c.valid, c.version, c.pins = true, version, slices.Clone(pins)
+	}
+	c.mu.Unlock()
+	return pins, nil
+}
+
+// Trusted is Trusted for the current inputs version.
+func (c *Cache) Trusted(ctx context.Context, q *db.Queries) (map[uuid.UUID]bool, error) {
+	pins, err := c.Pins(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return trustedOf(pins)
 }

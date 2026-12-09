@@ -36,8 +36,6 @@ type directory struct {
 	// pendingRemovals holds the account removals of each machine that the daemon has not answered yet,
 	// keyed by removalId. They are replayed on every Welcome until a result or expiry (PROTOCOL.md 12.1a).
 	pendingRemovals map[string]map[string]pendingRemoval
-	// portalPins is the newest Portal key pin envelope of each machine, replayed on every Welcome.
-	portalPins map[string][]byte
 	// terminalKeys holds the live browser terminal keys by key ID (PROTOCOL.md 12.8).
 	terminalKeys map[string]terminalKeyRec
 	lastSeq      uint64
@@ -124,7 +122,6 @@ func newDirectory() *directory {
 		staleViews:      make(map[string]bool),
 		changes:         make(map[string]changeRec),
 		pendingRemovals: make(map[string]map[string]pendingRemoval),
-		portalPins:      make(map[string][]byte),
 		terminalKeys:    make(map[string]terminalKeyRec),
 	}
 }
@@ -553,19 +550,4 @@ func (d *directory) pendingRemovalsFor(machineID string, now time.Time) []pendin
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
-}
-
-// setPortalPin stores the newest Portal key pin of a machine.
-func (d *directory) setPortalPin(machineID string, doc []byte) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.portalPins[machineID] = doc
-}
-
-// portalPinOf returns the stored Portal key pin of a machine, if any.
-func (d *directory) portalPinOf(machineID string) ([]byte, bool) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	doc, ok := d.portalPins[machineID]
-	return doc, ok
 }

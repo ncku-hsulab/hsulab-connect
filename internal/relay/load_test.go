@@ -179,7 +179,7 @@ func runFakeDaemon(r *testRelay, key ed25519.PrivateKey, machineID string, welco
 	}
 	_ = ctrl.SetDeadline(time.Now().Add(20 * time.Second))
 	var env controlv1.Envelope
-	if err := readFrame(ctrl, &env); err != nil {
+	if err := readFrame(ctrl, &env, maxFrameBytes); err != nil {
 		return sess, err
 	}
 	_ = ctrl.SetDeadline(time.Time{})

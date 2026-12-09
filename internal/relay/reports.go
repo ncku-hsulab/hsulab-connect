@@ -63,6 +63,10 @@ func (r *Relay) handleGrantNotice(c *carrier, out *controlv1.GrantNoticeOut) {
 		r.metrics.refused.Inc("grant_notice_invalid")
 		return
 	}
+	if !r.notices.allow(c.machineID, owner, out.GetNotice(), time.Now()) {
+		r.metrics.refused.Inc("grant_notice_limited")
+		return
+	}
 	r.uplink.report(map[string]any{
 		"type": "grant_notice", "machineId": c.machineID, "at": nowString(),
 		"notice": policy.EncodeBase64URL(out.GetNotice()),

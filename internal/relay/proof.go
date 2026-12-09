@@ -39,7 +39,7 @@ func (r *Relay) serveDirectoryProof(c *carrier) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		doc, err := r.fetchDirectoryProof(ctx)
+		doc, err := r.sharedDirectoryProof(ctx)
 		if err != nil {
 			r.log.Warn("directory proof not served", "code", "directory_proof_unavailable", "machine", c.machineID)
 			return
@@ -57,6 +57,39 @@ type proofBundle struct {
 	signature []byte
 	kid       string
 	jwks      []byte
+}
+
+// sharedDirectoryProof returns the cached proof when it is fresh, or joins the one fetch in flight, so that many
+// machines asking at once cause one connect-api request (audit F5).
+func (r *Relay) sharedDirectoryProof(ctx context.Context) (proofBundle, error) {
+	p := &r.proofs
+	for {
+		p.mu.Lock()
+		if !p.at.IsZero() && time.Since(p.at) < proofCacheFor {
+			b, err := p.bundle, p.err
+			p.mu.Unlock()
+			return b, err
+		}
+		if wait := p.inflight; wait != nil {
+			p.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return proofBundle{}, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		p.inflight = done
+		p.mu.Unlock()
+		b, err := r.fetchDirectoryProof(ctx)
+		p.mu.Lock()
+		p.inflight = nil
+		p.bundle, p.err, p.at = b, err, time.Now()
+		p.mu.Unlock()
+		close(done)
+		return b, err
+	}
 }
 
 // fetchDirectoryProof reads GET /internal/directory-proof from connect-api. Errors carry no body.

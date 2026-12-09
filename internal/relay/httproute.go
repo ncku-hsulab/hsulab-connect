@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,6 +145,9 @@ func (r *Relay) routePlain(ctx context.Context, w http.ResponseWriter, req *http
 			continue
 		}
 		for _, v := range values {
+			if http.CanonicalHeaderKey(name) == "Set-Cookie" {
+				v = hostOnlyCookie(v)
+			}
 			w.Header().Add(name, v)
 		}
 	}
@@ -179,7 +183,9 @@ func (r *Relay) routeUpgrade(ctx context.Context, w http.ResponseWriter, req *ht
 	}
 	p.client = &routeConn{Conn: conn, r: brw.Reader}
 	p.targetCarrier = tc
-	if !p.setTarget(t) {
+	// The target's response head is read and its cookies made host-only before the rest is spliced (audit F11).
+	target := &bufferedEndpoint{endpoint: t, r: bufio.NewReaderSize(t, 16<<10)}
+	if !p.setTarget(target) {
 		r.hub.releasePipe(p)
 		_ = t.Close()
 		_ = conn.Close()
@@ -190,8 +196,82 @@ func (r *Relay) routeUpgrade(ctx context.Context, w http.ResponseWriter, req *ht
 		r.hub.releasePipe(p)
 		return
 	}
+	_ = t.SetDeadline(time.Now().Add(targetHeadTimeout))
+	if err := copyResponseHeads(conn, target.r); err != nil {
+		p.cut("head_read")
+		r.hub.releasePipe(p)
+		return
+	}
+	_ = t.SetDeadline(time.Time{})
 	r.countPipeOpened(p)
 	r.runPipe(p)
+}
+
+// bufferedEndpoint is a target whose first bytes (the response head) were read through r.
+type bufferedEndpoint struct {
+	endpoint
+	r *bufio.Reader
+}
+
+func (b *bufferedEndpoint) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+// Response head limits of an upgrade route.
+const (
+	targetHeadTimeout = 30 * time.Second
+	maxRouteHeadSize  = 64 << 10
+)
+
+// copyResponseHeads copies the target's response heads to w: the 1xx interim heads and the final one (101 or other),
+// with every Set-Cookie made host-only. The bytes after the final head are left in br.
+func copyResponseHeads(w io.Writer, br *bufio.Reader) error {
+	size := 0
+	for {
+		var head []byte
+		status := 0
+		for first := true; ; first = false {
+			line, err := br.ReadSlice('\n')
+			if err != nil {
+				return err
+			}
+			if size += len(line); size > maxRouteHeadSize {
+				return errors.New("relay: route response head too large")
+			}
+			if first {
+				f := strings.Fields(string(line))
+				if len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") {
+					return errors.New("relay: malformed route response")
+				}
+				status, _ = strconv.Atoi(f[1])
+			} else if name, value, ok := strings.Cut(string(line), ":"); ok && strings.EqualFold(strings.TrimSpace(name), "Set-Cookie") {
+				line = []byte(name + ": " + hostOnlyCookie(strings.TrimSpace(value)) + "\r\n")
+			}
+			head = append(head, line...)
+			if len(line) <= 2 && strings.TrimSpace(string(line)) == "" {
+				break
+			}
+		}
+		if _, err := w.Write(head); err != nil {
+			return err
+		}
+		if status < 100 || status >= 200 || status == http.StatusSwitchingProtocols {
+			return nil
+		}
+	}
+}
+
+// hostOnlyCookie removes the Domain attribute of a Set-Cookie value, so the cookie belongs to the route host alone
+// and a route cannot set cookies on hsulab.net, Portal or other apps (audit F11).
+func hostOnlyCookie(v string) string {
+	parts := strings.Split(v, ";")
+	out := parts[:1]
+	for _, a := range parts[1:] {
+		name, _, _ := strings.Cut(a, "=")
+		if strings.EqualFold(strings.TrimSpace(name), "domain") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return strings.Join(out, ";")
 }
 
 // readFinalResponse reads the response to req, skipping 1xx interim responses.

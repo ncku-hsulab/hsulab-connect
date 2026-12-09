@@ -642,6 +642,9 @@ func grantUntil(ctx context.Context, q *db.Queries, gid uuid.UUID) (pgtype.Times
 	return g.ExpiresAt, nil
 }
 
+// denyTokenPerIPPerMinute bounds the token-only deny calls from one source address.
+const denyTokenPerIPPerMinute = 30
+
 // denyRequest handles POST /requests/{id}/deny. It accepts either the bearer token of an approver,
 // or a one-time action token from a push notification in the body (D4).
 func (s *Server) denyRequest(w http.ResponseWriter, r *http.Request) {
@@ -659,10 +662,15 @@ func (s *Server) denyRequest(w http.ResponseWriter, r *http.Request) {
 		s.decideDeny(w, r, id, &p, "", uuid.Nil)
 		return
 	}
+	// Unauthenticated: the source rate limit comes before the small body is read (audit F6).
+	if err := s.rateLimited("deny-ip:"+s.clientIP(r), denyTokenPerIPPerMinute, time.Minute); err != nil {
+		s.fail(w, err)
+		return
+	}
 	var body struct {
 		ActionToken string `json:"actionToken"`
 	}
-	raw, err := readRaw(r)
+	raw, err := readRawLimit(r, maxPublicBodyBytes)
 	if err != nil {
 		s.fail(w, err)
 		return

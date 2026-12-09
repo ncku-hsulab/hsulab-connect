@@ -118,22 +118,39 @@ func (p *pipe) cut(reason string) {
 	}
 }
 
+// maxPendingHeaders bounds the streams of one carrier whose StreamHeader has not arrived yet (audit F1). Spliced
+// streams are bounded by the stream budgets; this bounds the goroutines and buffers before a header is read.
+const maxPendingHeaders = 64
+
 // acceptDataStreams accepts streams a client opens toward the relay: requests for a target.
 func (r *Relay) acceptDataStreams(ctx context.Context, c *carrier) {
+	pending := make(chan struct{}, maxPendingHeaders)
 	for {
 		s, err := c.sess.AcceptStream(ctx)
 		if err != nil {
 			return
 		}
-		go r.handleClientStream(c, s)
+		select {
+		case pending <- struct{}{}:
+		default:
+			r.refuse(refuseHeader)
+			_ = s.Close()
+			continue
+		}
+		go func() {
+			r.handleClientStream(c, s, func() { <-pending })
+		}()
 	}
 }
 
-// handleClientStream reads the StreamHeader of a client request and opens the target stream.
-func (r *Relay) handleClientStream(c *carrier, s transport.Stream) {
+// handleClientStream reads the StreamHeader of a client request and opens the target stream. headerRead releases the
+// stream's pending-header slot once the header is in or the read failed.
+func (r *Relay) handleClientStream(c *carrier, s transport.Stream, headerRead func()) {
 	_ = s.SetDeadline(time.Now().Add(helloTimeout))
 	var h controlv1.StreamHeader
-	if err := readFrame(s, &h); err != nil {
+	err := readFrame(s, &h, maxHeaderBytes)
+	headerRead()
+	if err != nil {
 		r.refuse(refuseHeader)
 		_ = s.Close()
 		return

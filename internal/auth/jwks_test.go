@@ -71,3 +71,59 @@ func TestParseJWKSSkipsUnusableKeys(t *testing.T) {
 		t.Fatalf("expected no usable keys")
 	}
 }
+
+// TestJWKSFailsClosedAndShared (audit F9): while Portal is down, requests share one fetch and are spaced by backoff
+// instead of each waiting on its own; stale keys keep working until JWKSMaxAge, then every token is refused.
+func TestJWKSFailsClosedAndShared(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	fetches, down := 0, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		fetches++
+		isDown := down
+		mu.Unlock()
+		if isDown {
+			time.Sleep(50 * time.Millisecond)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "EC", "crv": "P-256", "kid": "k1", "x": policy.EncodeBase64URL(pad(key.X)), "y": policy.EncodeBase64URL(pad(key.Y)),
+		}}})
+	}))
+	defer srv.Close()
+	var cmu sync.Mutex
+	clock := time.Now()
+	now := func() time.Time { cmu.Lock(); defer cmu.Unlock(); return clock }
+	advance := func(d time.Duration) { cmu.Lock(); clock = clock.Add(d); cmu.Unlock() }
+	src := auth.NewJWKSSource(srv.URL, nil, now)
+	if _, err := src.Key(t.Context(), "k1"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	down, fetches = true, 0
+	mu.Unlock()
+	advance(auth.JWKSCacheTTL + time.Second)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if _, err := src.Key(t.Context(), "k1"); err != nil {
+				t.Errorf("stale key refused before the maximum age: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	mu.Lock()
+	if fetches != 1 {
+		t.Fatalf("%d fetches for 20 concurrent stale lookups, want 1", fetches)
+	}
+	mu.Unlock()
+	advance(auth.JWKSMaxAge)
+	if _, err := src.Key(t.Context(), "k1"); err == nil {
+		t.Fatal("a key older than JWKSMaxAge was used")
+	}
+}

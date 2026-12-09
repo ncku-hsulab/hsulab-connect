@@ -16,8 +16,3 @@ USING machine_account_removals r
 WHERE r.removal_id = t.removal_id
   AND (r.status <> 'queued' OR r.expires_at <= now() OR t.expires_at <= now());
 
--- name: GetPortalKeyPin :one
-SELECT * FROM machine_portal_key_pins WHERE machine_id = @machine_id;
-
--- name: SetMachineDirectoryStatus :execrows
-UPDATE machines SET directory_trusted = @trusted, directory_kid = @kid WHERE id = @machine_id;

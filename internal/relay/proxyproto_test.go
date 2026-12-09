@@ -90,11 +90,20 @@ func TestProxyFromUntrustedPeerIsRefused(t *testing.T) {
 	}
 }
 
-// TestTrustedPeerWithoutHeaderKeepsItsAddress: a load balancer's health check or a direct client sends no
-// header, so the peer address stays and the bytes are untouched.
-func TestTrustedPeerWithoutHeaderKeepsItsAddress(t *testing.T) {
+// TestTrustedPeerWithoutHeaderIsRefused: a trusted proxy must name the client (audit F7). Otherwise every client
+// behind it would share its address, admission bucket and penalty.
+func TestTrustedPeerWithoutHeaderIsRefused(t *testing.T) {
 	hello := []byte("\x16\x03\x01\x00\x20 client hello bytes")
-	conn, err := proxyPair(t, hello, loopbackTrusted)
+	if _, err := proxyPair(t, hello, loopbackTrusted); !errors.Is(err, errProxyRequired) {
+		t.Fatalf("trusted peer without a header: err = %v, want errProxyRequired", err)
+	}
+}
+
+// TestUntrustedPeerWithoutHeaderKeepsItsAddress: a direct client sends no header, so the peer address stays and the
+// bytes are untouched.
+func TestUntrustedPeerWithoutHeaderKeepsItsAddress(t *testing.T) {
+	hello := []byte("\x16\x03\x01\x00\x20 client hello bytes")
+	conn, err := proxyPair(t, hello, nil)
 	if err != nil {
 		t.Fatalf("resolveProxy: %v", err)
 	}

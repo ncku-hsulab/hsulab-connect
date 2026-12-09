@@ -28,23 +28,6 @@ func (q *Queries) DeleteSettledTombstones(ctx context.Context) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
-const getPortalKeyPin = `-- name: GetPortalKeyPin :one
-SELECT machine_id, issued_at, document, uploaded_by_user_id, updated_at FROM machine_portal_key_pins WHERE machine_id = $1
-`
-
-func (q *Queries) GetPortalKeyPin(ctx context.Context, machineID uuid.UUID) (MachinePortalKeyPin, error) {
-	row := q.db.QueryRow(ctx, getPortalKeyPin, machineID)
-	var i MachinePortalKeyPin
-	err := row.Scan(
-		&i.MachineID,
-		&i.IssuedAt,
-		&i.Document,
-		&i.UploadedByUserID,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const insertMachineTombstone = `-- name: InsertMachineTombstone :exec
 INSERT INTO machine_tombstones (machine_id, owner_user_id, public_key, noise_key, removal_id, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -105,22 +88,4 @@ func (q *Queries) ListActiveTombstones(ctx context.Context) ([]MachineTombstone,
 		return nil, err
 	}
 	return items, nil
-}
-
-const setMachineDirectoryStatus = `-- name: SetMachineDirectoryStatus :execrows
-UPDATE machines SET directory_trusted = $1, directory_kid = $2 WHERE id = $3
-`
-
-type SetMachineDirectoryStatusParams struct {
-	Trusted   bool
-	Kid       pgtype.Text
-	MachineID uuid.UUID
-}
-
-func (q *Queries) SetMachineDirectoryStatus(ctx context.Context, arg SetMachineDirectoryStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setMachineDirectoryStatus, arg.Trusted, arg.Kid, arg.MachineID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

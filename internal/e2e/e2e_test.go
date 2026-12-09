@@ -926,22 +926,6 @@ func TestRelayEndToEnd(t *testing.T) {
 		})
 	})
 
-	t.Run("portal key pin is delivered and replayed on welcome", func(t *testing.T) {
-		ctx := t.Context()
-		env := json.RawMessage(`{"type":"hsulab.portal-key-pin/1","payload":"cGF5bG9hZA","signatures":[]}`)
-		if _, err := store.AppendFeed(ctx, f.st.Queries(), "portal_key_pin", &f.machineA, map[string]any{"envelope": env}); err != nil {
-			t.Fatalf("append pin: %v", err)
-		}
-		f.daemonA.waitFor(t, "portal key pin", func(e *controlv1.Envelope) bool { return e.GetPortalKeyPin() != nil })
-		seen := f.daemonA.count(func(e *controlv1.Envelope) bool { return e.GetPortalKeyPin() != nil })
-		welcomes := f.daemonA.count(isWelcome)
-		f.daemonA.drop()
-		eventually(t, waitShort, "welcome after drop", func() bool { return f.daemonA.count(isWelcome) > welcomes })
-		eventually(t, waitShort, "pin replayed on welcome", func() bool {
-			return f.daemonA.count(func(e *controlv1.Envelope) bool { return e.GetPortalKeyPin() != nil }) > seen
-		})
-	})
-
 	t.Run("mount preference reaches the access view", func(t *testing.T) {
 		ctx := t.Context()
 		q := f.st.Queries()

@@ -61,6 +61,11 @@ type interfaceUsage struct {
 const (
 	maxSampleInterfaces = 8
 	maxInterfaceName    = 64
+	// GPUs, disks and mount paths are bounded the same way, so one stored sample stays a few KiB and a machine's
+	// 24 h ring a few MiB, whatever a daemon sends (audit F3).
+	maxSampleGPUs  = 16
+	maxSampleDisks = 64
+	maxDiskMount   = 256
 )
 
 type diskUsage struct {

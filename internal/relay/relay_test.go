@@ -95,8 +95,8 @@ func gotGoodbye(in *inbox, timeout time.Duration) (string, bool) {
 // TestUnknownKeysGetGoodbye checks identity at Hello: an unknown machine key and an unknown CLI key
 // are told why, and a protocol version the relay does not speak is refused.
 func TestUnknownKeysGetGoodbye(t *testing.T) {
-	// Each case has its own relay: an unknown key penalizes the source address for 60 s (PROTOCOL.md
-	// 12.1a), and every client in this test dials from the same loopback address.
+	// Each case has its own relay. An unknown key is blocked from its source address (PROTOCOL.md 12.1a, 12.21),
+	// and every client in this test dials from the same loopback address.
 	t.Run("daemon", func(t *testing.T) {
 		r := startRelay(t, nil)
 		stranger := newClientIdentity(t, 0x31, r.pki.roots)
@@ -105,9 +105,10 @@ func TestUnknownKeysGetGoodbye(t *testing.T) {
 		if reason, ok := gotGoodbye(in, 5*time.Second); !ok || reason != goodbyeUnknownKey {
 			t.Fatalf("daemon with unknown key: goodbye=%q ok=%v, want %q", reason, ok, goodbyeUnknownKey)
 		}
-		// The unknown key penalizes its source address like a failed mTLS check.
-		if !r.adm.Blocked(netip.MustParseAddr("127.0.0.1")) {
-			t.Fatal("source address of an unknown key is not penalized")
+		// Only the unknown key is blocked from the address (transportserver TestUnknownKeyPenaltyIsPerKey), not the
+		// address: other clients behind the same NAT keep working (audit F7).
+		if r.adm.Blocked(netip.MustParseAddr("127.0.0.1")) {
+			t.Fatal("an unknown key blocked its whole source address")
 		}
 	})
 
@@ -565,7 +566,7 @@ func TestGrantNoticeFansOutToOwnerOnly(t *testing.T) {
 		r.uplinkMu.Lock()
 		defer r.uplinkMu.Unlock()
 		for _, item := range r.uplink.reportQ {
-			if item["type"] == "grant_notice" {
+			if strings.Contains(string(item.raw), `"type":"grant_notice"`) {
 				return true
 			}
 		}

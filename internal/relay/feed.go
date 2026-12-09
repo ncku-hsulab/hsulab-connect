@@ -37,10 +37,8 @@ const (
 	// signed account-removal envelope for the machine.
 	kindMachineSettings = "machine_settings"
 	kindAccountRemoval  = "account_removal"
-	// kindAccountConfirm carries a shared-server account confirmation; kindPortalKeyPin the signed Portal
-	// key pin of a machine (T-B3, PROTOCOL.md 12.1a).
+	// kindAccountConfirm carries a shared-server account confirmation.
 	kindAccountConfirm = "account_confirm"
-	kindPortalKeyPin   = "portal_key_pin"
 )
 
 // feedHead is the part of every feed item the dispatcher reads before decoding the kind.
@@ -159,8 +157,6 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 		return r.applyAccountRemoval(head, raw)
 	case kindAccountConfirm:
 		return r.applyAccountConfirm(head, raw)
-	case kindPortalKeyPin:
-		return r.applyPortalKeyPin(head, raw)
 	case kindTerminalKey:
 		return r.applyTerminalKey(head, raw)
 	default:
@@ -433,24 +429,6 @@ func (r *Relay) applyAccountConfirm(head feedHead, raw []byte) []func() {
 		ConfirmationId: p.ConfirmationID, UserId: p.UserID, GrantId: p.GrantID, Account: p.Account,
 		ExpiresAt: timestamppb.New(expires),
 	}}}
-	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
-}
-
-// applyPortalKeyPin stores the newest Portal key pin of a machine and forwards it. The relay replays the
-// stored pin on every Welcome, so a daemon that was offline still receives it.
-func (r *Relay) applyPortalKeyPin(head feedHead, raw []byte) []func() {
-	var p struct {
-		Envelope json.RawMessage `json:"envelope"`
-	}
-	if json.Unmarshal(raw, &p) != nil || head.MachineID == "" || !isJSONObject(p.Envelope) {
-		r.log.Warn("portal key pin item rejected", "seq", head.Seq, "code", "portal_key_pin_invalid")
-		r.metrics.feedErrors.Inc()
-		return nil
-	}
-	machineID := head.MachineID
-	doc := []byte(p.Envelope)
-	r.dir.setPortalPin(machineID, doc)
-	msg := &controlv1.Envelope{Body: &controlv1.Envelope_PortalKeyPin{PortalKeyPin: &controlv1.PortalKeyPin{Document: doc}}}
 	return []func(){func() { _ = r.hub.sendToMachine(machineID, msg) }}
 }
 

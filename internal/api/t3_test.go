@@ -2,13 +2,13 @@ package api_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 )
 
 // enableSharedServer turns on shared-server mode and maps account alice to the owner.
@@ -91,21 +91,18 @@ func TestAccountConfirmationPendingAndApprove(t *testing.T) {
 	expectProblem(t, f.call("POST", base, "owner", map[string]any{"account": "alice"}), http.StatusUnprocessableEntity, "shared_server_disabled")
 }
 
-// TestPortalKeyPinRollback: a signed pin is stored and delivered; an older pin is refused as a rollback.
-func TestPortalKeyPinRollback(t *testing.T) {
+// TestPortalKeyPinsRemoved: the daemon trusts only the Portal key set it fetches from Portal (PROTOCOL.md 12.22), so
+// Connect has no pin route and no pin feed kind.
+func TestPortalKeyPinsRemoved(t *testing.T) {
 	f := newFixture(t)
 	gpu := f.enrollMachine("owner", "gpu1", "PERSONAL")
-	kid := "sha256:" + strings.Repeat("a", 64)
-	pin := func(at time.Time) policy.Envelope {
-		return f.signEd(f.users["owner"], policy.PortalKeyPin{Type: policy.TypePortalKeyPin, Kids: []string{kid}, IssuedAt: policy.NewTimestamp(at)})
+	rec := f.call("POST", "/api/v1/machines/"+gpu.String()+"/portal-key-pins", "owner", map[string]any{})
+	if rec.status != http.StatusNotFound && rec.status != http.StatusMethodNotAllowed {
+		t.Fatalf("pin route answered %d, want it gone", rec.status)
 	}
-	base := "/api/v1/machines/" + gpu.String() + "/portal-key-pins"
-	f.expect(f.call("POST", base, "owner", pin(time.Now())), http.StatusAccepted, "pin")
-	expectProblem(t, f.call("POST", base, "owner", pin(time.Now().Add(-time.Hour))), http.StatusConflict, "portal_key_pin_rollback")
-	if n := feedCount(t, f, "portal_key_pin", gpu); n != 1 {
-		t.Fatalf("portal_key_pin feed items = %d, want 1", n)
+	if _, err := store.AppendFeed(t.Context(), f.st.Queries(), "portal_key_pin", &gpu, map[string]any{}); err == nil {
+		t.Fatal("a portal_key_pin feed item was accepted")
 	}
-	expectProblem(t, f.call("POST", base, "member", pin(time.Now())), http.StatusNotFound, "not_found")
 }
 
 // TestAccountRemovalStatusIsQueued: a removal is queued (not dropped when the machine is offline) and its

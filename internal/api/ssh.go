@@ -134,24 +134,26 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		s.fail(w, err)
 		return
 	}
-	deviceKey := "none"
+	// Every certificate is bound to the device key that requests it: hsulabd accepts a login only through a tunnel
+	// that this device key opened (PROTOCOL.md 12.22).
+	if body.DeviceKeyID == "" {
+		s.fail(w, unprocessable("device_key_required", "deviceKeyId is required"))
+		return
+	}
 	var signing sshca.Request
 	signing.PublicKey, signing.Principals = body.PublicKey, accounts
-	if body.DeviceKeyID != "" {
-		dk, err := s.certificateDeviceKey(ctx, q, p, m.ID, body.DeviceKeyID)
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
-		deviceKey = dk.keyID
-		if dk.terminal {
-			// A terminal key's certificate ends with the key and only works through loopback, where hsulabd dials
-			// sshd (PROTOCOL.md 12.8). The key ID is the sha256 key ID, so revoking the key revokes the certificate.
-			signing.ValidUntil = dk.expiresAt
-			signing.SourceAddress = terminalSourceAddress
-		}
+	dk, err := s.certificateDeviceKey(ctx, q, p, m.ID, body.DeviceKeyID)
+	if err != nil {
+		s.fail(w, err)
+		return
 	}
-	keyID := fmt.Sprintf("%s:%s:%s", p.UserID, grantID, deviceKey)
+	if dk.terminal {
+		// A terminal key's certificate ends with the key and only works through loopback, where hsulabd dials
+		// sshd (PROTOCOL.md 12.8). The key ID is the sha256 key ID, so revoking the key revokes the certificate.
+		signing.ValidUntil = dk.expiresAt
+		signing.SourceAddress = terminalSourceAddress
+	}
+	keyID := fmt.Sprintf("%s:%s:%s", p.UserID, grantID, dk.keyID)
 	signing.KeyID = keyID
 	res, err := s.ssh.Sign(ctx, signing)
 	if err != nil {
@@ -233,6 +235,11 @@ func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p prin
 	if key, err := q.GetDeviceKey(ctx, id); err == nil {
 		if key.UserID != p.UserID || key.RevokedAt.Valid {
 			return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId is not an active key of the caller")
+		}
+		// A machine's own key acts for its owner for service access only, never SSH (PROTOCOL.md 12.22), as hsulabd
+		// decides.
+		if key.Kind == "MACHINE" {
+			return certificateDevice{}, forbidden("machine_key_no_ssh")
 		}
 		return certificateDevice{keyID: policy.KeyIDFor(key.PublicKey)}, nil
 	} else if !noRows(err) {

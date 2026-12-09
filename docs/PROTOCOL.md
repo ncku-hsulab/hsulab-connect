@@ -561,7 +561,7 @@ is removed (section 12.14).
 | `local_accounts` (`LocalAccounts`) | none | `local_accounts` `{accounts}` |
 | `account_removal_result` (`AccountRemovalResult`) | terminal for `removalId` | `account_removal_result` `{removalId, ok, errorCode ← code}` |
 | `account_create_result` (`AccountCreateResult`) | none | `account_create_result` `{confirmationId, ok, errorCode ← code}` |
-| `directory_status` (`DirectoryStatus`) | none | `directory_status` `{trusted, kid}` |
+| `directory_status` (`DirectoryStatus`) | none | none: read and dropped by the relay (12.22) |
 | `sshd_status` (`SshdStatus`) | none | `sshd_status` `{listening, hostKeys, accounts, loginAccounts, loginAccountsReported}` |
 
 `host_keys` and `grant_notice_out` keep their own machine signatures (sections 3 and 7). `metrics` is not uploaded.
@@ -1185,11 +1185,8 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
 - **Portal stream-key rotation.** P1 `body.streamKeys` is validated when present (at most 14 entries, `kid` of the form
   `sha256:<hex>`, unique, with `x` and `notBefore`). The body is stored and forwarded unchanged. Endorsements are verified by
   the daemon, not by Connect (JCS of `{kid, notBefore, prevKid, x}`, per Portal).
-  - `hsulab.portal-key-pin/1` is `{type, kids: [sha256:<hex>, 1–16 unique], issuedAt}`, signed by a machine signer, and
-    checked with `AcceptPortalKeyPin` (`portal_key_pin_invalid` for shape). The trusted set becomes exactly the pinned kids.
-  - `POST /machines/{id}/portal-key-pins` (owner or administrator; the body is the envelope) returns 202
-    `{issuedAt, kids, online}`. A pin older than the stored one is refused with 409 `portal_key_pin_rollback`.
-    The feed item `portal_key_pin {envelope}` is stored as the newest pin and replayed on every Welcome.
+  - Portal key pins (`hsulab.portal-key-pin/1`, `POST /machines/{id}/portal-key-pins`, the `portal_key_pin` feed item)
+    are removed (12.22).
 - **Reset-lock (local root authority, I4).**
   - `MachineState` pins the machine's own Ed25519 key (`WithMachineKey`). A version signed by that key is accepted as a
     signer change, so `hsulabd` can re-pin the signers after a chain reset. A state without a pinned machine key refuses it
@@ -1624,7 +1621,7 @@ Implemented (hsulab-connect working tree, not committed):
 - `DELETE`-style removal: `POST /machines/{id}/delete` takes `accountRemovalId` and `accounts` (`keep` | `queue`). A succeeded removal deletes at once; a queued one with `queue` leaves a tombstone (the daemon keeps its key admitted through the snapshot with `removed: true`) until the removal reports a result or expires; other combinations answer 409 or 422 (`account_removal_pending`, `account_removal_not_done`, `account_removal_required`, `account_removal_unknown`). `DeletionResult.accountsQueued`. The retention job reaps settled tombstones every minute.
 - AccessRequest: `requesterName`, `requesterChainRootKeyId`, `machineName`, `decidedByName` (plus the existing `requesterDevice`).
 - MachineDetail: `reductions` (active), `services` as ServiceView (`routes`, `users`, `mounted`), grants with `granteeName` and `deviceLabel`.
-- Machine list and detail (full views): `ownerName`, `canSign`, `pendingRequestCount`, `myGrantExpiresAt`, `needsPortalKeyRepin`.
+- Machine list and detail (full views): `ownerName`, `canSign`, `pendingRequestCount`, `myGrantExpiresAt`. (`needsPortalKeyRepin` is removed, 12.22.)
 - Activity: `deviceLabel`. `GET /people?include=roles` adds `roles`.
 - CLI `hsulab machine requests list|approve|deny` (requests.go, with unit tests). The approve review shows who, machine, permissions, accounts, end, and grant words, then signs with the CLI device key. The CLI client is regenerated from the new contract; authcmd call sites use the new `DeviceKeyBody` union helper.
 - e2e harness: owner-b made devportal admin; machine-c added to compose; the approval step now calls `hsulab machine requests approve`; a LAB check block is added before machine remove. `TestE2EApproveRequest` removed.
@@ -3005,3 +3002,81 @@ outbox, `machine_change`, sent by the same outbox loop as `notify` and `machine_
     Clearing by its local `issuedAt` rule (12.2 follow-ups) keeps a reduction longer than Connect does, which only
     errs on the restrictive side.
   - CLI and dashboard: no change.
+
+### 12.21 Relay and API resource limits (2026-12-09, owner approved; audit F1–F11)
+
+Each limit has a regression test. None changes a message format.
+
+- **F1, relay frames.** A frame is read in 32 KiB chunks up to its limit, so a peer that announces a large frame and
+  stalls holds no memory for it. Limits: Hello 64 KiB, control frames `maxFrameBytes`, stream headers
+  `clientstream.MaxHeader`. At most 64 data streams per carrier wait for their header at once.
+- **F2, handshakes.**
+  - QUIC verifies the source address with a Retry before any TLS work (`VerifySourceAddress`), and refuses an
+    unverified address.
+  - The admission table is a bounded LRU (65 536 sources, O(1) eviction). A source is an IPv4 address or an IPv6 /64.
+- **F3, metrics samples.** At most 16 GPUs, 64 disks and 8 interfaces per sample. A mount path is at most 256 bytes
+  of valid UTF-8; others are dropped.
+- **F4, uplink.**
+  - Batches follow connect-api's limits: 1000 presence or audit items, 500 reports, and at most 3 MiB.
+  - A batch refused with a 4xx is split in halves and resent, so only the refused item is lost.
+  - A report above 1 MiB is dropped, and one machine holds at most 200 queued reports.
+- **F5, daemon control messages.**
+  - Each carrier may send 20 control messages a second, burst 100. Messages over the limit are dropped and counted
+    (`control_rate_limited`); the carrier stays up.
+  - Directory proof requests share one connect-api fetch, and its answer is reused for 5 s.
+  - A grant notice is forwarded once (a repeat within 10 minutes is dropped). An owner gets at most 10 at once, then
+    one every 6 s, across all of the owner's machines.
+- **F6, connect-api bodies.**
+  - Each request must send its body within 60 s (a per-request read deadline). The live metrics stream clears it.
+  - The unauthenticated routes (`POST /enrollments` without a token, token-only `POST /requests/{id}/deny`) check
+    their source rate limit first, then read at most 16 KiB.
+  - Token-only deny: 30 per minute per source address.
+- **F7, penalties.**
+  - A failed mTLS handshake blocks its source for 1 s, doubling per further failure up to 60 s. The count is forgotten
+    after 10 quiet minutes.
+  - An unknown key at Hello is blocked from its source with the same backoff, but only that key: other clients behind
+    the same NAT are not affected.
+  - A peer in `HSULAB_RELAY_PROXY_TRUSTED_CIDRS` must send a PROXY header. Without one the connection is refused,
+    because every client behind the proxy would share its address. Traefik sends PROXY v2, so production is unchanged.
+- **F8, browser endpoint.** Pending connections are bounded per /64 (8), per /48 or IPv4 /24 (32) and in total
+  (256). The hello must arrive within 4 s (was 10 s).
+- **F9, Portal JWKS.**
+  - The fetch runs outside the lock, and concurrent callers share it.
+  - After a failure, attempts back off from 1 s to 1 minute.
+  - A key set older than 24 h (`JWKSMaxAge`) is not used, so a key Portal removed stops working within a day even
+    while Portal cannot be reached.
+- **F10, enrollment codes.**
+  - A method A user code is 10 characters from the 31-letter alphabet (about 49.5 bits), drawn by rejection sampling
+    and shown as `XXXXX-XXXXX` (was 8 characters, about 38 bits, biased).
+  - `GET /enrollments/by-code/{code}` allows 10 lookups per minute per user.
+  - Method A creation allows 10 per minute per IP and 60 per hour per IPv4 /24 or IPv6 /48. The global 100-per-hour
+    bound is removed, so one source cannot block method A for everyone.
+- **F11, HTTP routes.** `Set-Cookie` from a route target loses its `Domain` attribute, in plain responses and in the
+  head of an upgrade. The cookie belongs to the route host alone, so a route cannot set cookies on `hsulab.net`, Portal
+  or other apps.
+- **Administrator set cache.** The trusted administrator set (`adminset`) is cached per inputs version: the newest
+  `access_view` hint (12.17), which every input of the set moves. An authenticated request then costs one indexed query
+  instead of one per administrator.
+- **Wire.**
+  - hsulabd: nothing new. A daemon that sends more than 20 control messages a second loses the excess.
+  - CLI and Portal: `userCode` is 10 characters (`XXXXX-XXXXX`). Portal's code field must accept 10 characters.
+    `by-code` can answer 429. The unauthenticated bodies are limited to 16 KiB.
+
+### 12.22 No Portal key pins; certificates bound to the device key (2026-12-09, owner approved)
+
+- **Portal key pins are removed.** hsulabd trusts only the Portal key set it fetches from the Portal origin over TLS.
+  - Removed: `POST /machines/{id}/portal-key-pins`, the `portal_key_pin` feed item and its relay replay on Welcome,
+    the `PortalKeyPin` control frame, and the table `machine_portal_key_pins` (migration 00044).
+  - Removed with them: the `directory_status` report, `machines.directory_trusted` and `directory_kid`, and the
+    machine field `needsPortalKeyRepin`. The relay reads a `DirectoryStatus` frame and drops it.
+- **SSH certificates are bound to the requesting device key.**
+  - `POST /ssh/certificates` requires `deviceKeyId` (422 `device_key_required`). The key ID is
+    `userId:grantId:<sha256 key ID>`, never `...:none`. hsulabd accepts a login only through a tunnel that this
+    device key opened.
+  - A MACHINE device key gets no certificate (403 `machine_key_no_ssh`). hsulabd gives a MACHINE requester key no
+    owner or administrator pseudo-grant and no SSH on any machine; it matches its owner's grants for service access
+    only.
+- **Wire.**
+  - hsulabd: no `PortalKeyPin` frames. `DirectoryStatus` is no longer used and may be dropped.
+  - CLI: send `deviceKeyId` with every certificate request.
+  - Portal: remove the pin screen and `needsPortalKeyRepin`.

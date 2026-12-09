@@ -71,8 +71,7 @@ func activeUserCount(a access, now time.Time) int {
 }
 
 // machineListExtras adds the owner-facing list fields to a full Machine: owner name, whether the caller
-// signs for it, the pending requests the caller may decide, the expiry of the caller's grant, and whether the
-// daemon must re-pin the Portal key (needsPortalKeyRepin).
+// signs for it, the pending requests the caller may decide and the expiry of the caller's grant.
 func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p principal, a access, m db.Machine, out map[string]any) error {
 	out["ownerName"] = s.userName(ctx, q, m.OwnerUserID)
 	out["ownerUsername"] = s.userUsername(ctx, q, m.OwnerUserID)
@@ -103,8 +102,6 @@ func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p princip
 			}
 		}
 	}
-	// True while the daemon's latest directory_status report does not trust the Portal signing kid (PROTOCOL.md 12.1a).
-	out["needsPortalKeyRepin"] = !m.DirectoryTrusted
 	return nil
 }
 

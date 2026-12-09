@@ -348,6 +348,8 @@ func (s *Server) streamLive(w http.ResponseWriter, r *http.Request, p principal)
 		s.fail(w, internalErr(errors.New("streaming unsupported")))
 		return
 	}
+	// The stream outlives bodyReadTimeout; it has no body to read.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

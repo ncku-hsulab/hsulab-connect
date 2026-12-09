@@ -12,6 +12,7 @@ import (
 
 // QUICListener accepts hsulab-connect/1 sessions over QUIC on one UDP socket.
 type QUICListener struct {
+	tr     *quic.Transport
 	ln     *quic.Listener
 	adm    *Admission
 	verify PeerVerifier
@@ -37,6 +38,11 @@ func ListenQUICWithCert(pc net.PacketConn, getCert CertFunc, verify PeerVerifier
 	}
 	cfg := transport.QUICConfig()
 	cfg.GetConfigForClient = func(info *quic.ClientInfo) (*quic.Config, error) {
+		// Only a source address proven by a Retry or NEW_TOKEN round trip reaches admission, so spoofed Initials
+		// never create admission state or cost a certificate signature (audit F2).
+		if !info.AddrVerified {
+			return nil, ErrRateLimited
+		}
 		ip, ok := addrOf(info.RemoteAddr)
 		if !ok {
 			return nil, ErrRateLimited
@@ -46,11 +52,13 @@ func ListenQUICWithCert(pc net.PacketConn, getCert CertFunc, verify PeerVerifier
 		}
 		return transport.QUICConfig(), nil
 	}
-	ln, err := quic.Listen(pc, serverTLSConfig(getCert), cfg)
+	// Every new connection without a valid token first goes through a stateless Retry (RFC 9000 8.1.2).
+	tr := &quic.Transport{Conn: pc, VerifySourceAddress: func(net.Addr) bool { return true }}
+	ln, err := tr.Listen(serverTLSConfig(getCert), cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &QUICListener{ln: ln, adm: adm, verify: verify}, nil
+	return &QUICListener{tr: tr, ln: ln, adm: adm, verify: verify}, nil
 }
 
 // Accept returns the next connection whose client certificate verifies. Connections that fail
@@ -83,4 +91,11 @@ func (l *QUICListener) Addr() net.Addr { return l.ln.Addr() }
 func (l *QUICListener) Kind() transport.Kind { return transport.KindQUIC }
 
 // Close stops accepting. Sessions already returned by Accept stay open until their owner closes them.
-func (l *QUICListener) Close() error { return l.ln.Close() }
+func (l *QUICListener) Close() error {
+	err := l.ln.Close()
+	// The transport does not close pc, which belongs to the caller.
+	if terr := l.tr.Close(); err == nil {
+		err = terr
+	}
+	return err
+}

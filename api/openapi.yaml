@@ -69,8 +69,6 @@ tags:
     description: Live samples, metrics, activity and host keys reported by machines.
   - name: accounts
     description: Local accounts on machines, account removals and shared-server account confirmations.
-  - name: portal-keys
-    description: Portal stream key pins delivered to machines.
   - name: people
     description: Directory search for granting access.
   - name: mounts
@@ -113,8 +111,9 @@ paths:
           `machineId`. The CLI builds the genesis document for that ID before approval. LAB kind needs
           an administrator, or a `joinSecret` of a LAB join token.
         - Without a token (method A, the device code on the machine): needs `noiseKey`. Returns
-          `userCode`, `verificationUri` and `pollSecret`. Limits: 10 per minute per IP and 100 per hour
-          in total. The enrollment lives 10 minutes.
+          `userCode` (10 characters shown as `XXXXX-XXXXX`, about 49.5 bits), `verificationUri` and
+          `pollSecret`. Limits: 10 per minute per IP and 60 per hour per IPv4 /24 or IPv6 /48, checked before
+          the body (at most 16 KiB) is read. The enrollment lives 10 minutes.
       security:
         - bearerAuth: []
         - {}
@@ -146,6 +145,7 @@ paths:
         chains, a join token: its own signers), each with its name and chain root, the chain
         fingerprint and its six words, and an unsigned genesis draft (`payload`, `challenge`). A LAB
         kind needs an administrator approver. The approval re-verifies everything.
+        At most 10 lookups per minute per user (429). Separators and case in the code are ignored.
       security:
         - bearerAuth: []
       parameters:
@@ -192,6 +192,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
         default: {$ref: "#/components/responses/Error"}
 
   /enrollments/{id}:
@@ -978,39 +979,6 @@ paths:
               schema: {$ref: "#/components/schemas/AccountConfirmationStatus"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
-        default: {$ref: "#/components/responses/Error"}
-
-  /machines/{id}/portal-key-pins:
-    post:
-      tags: [portal-keys]
-      operationId: postPortalKeyPin
-      summary: "Pin the Portal stream keys a machine accepts. Owner or administrator."
-      description: |
-        The body is a signed `hsulab.portal-key-pin/1` envelope whose payload is
-        `{type, kids: ["sha256:<hex>", ...] (1 to 16 unique), issuedAt}`. It is verified against the machine's
-        current signers and stored as the newest pin. An `issuedAt` older than the stored pin is a rollback
-        (409 `portal_key_pin_rollback`). Connect never produces the signature.
-      security:
-        - bearerAuth: []
-      parameters:
-        - {$ref: "#/components/parameters/Id"}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/Envelope"}
-      responses:
-        "202":
-          description: Pin stored and delivered to the machine.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/PortalKeyPinAccepted"}
-        "400": {$ref: "#/components/responses/BadRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "422": {$ref: "#/components/responses/Unprocessable"}
         default: {$ref: "#/components/responses/Error"}
 
   /machines/{id}/authority-changes:
@@ -1807,6 +1775,8 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
         default: {$ref: "#/components/responses/Error"}
 
   /requests/{id}/undo-deny:
@@ -2106,8 +2076,10 @@ paths:
       description: |
         Principals are the local accounts allowed by the machine's signed policy and the caller's
         grant. The key ID is `userId:grantId:deviceKeyId`. The server refuses when the machine has
-        Portal-certificate login disabled. `deviceKeyId` is the row ID of an active device key of the caller, or of
-        a live terminal key of the caller for this machine (PROTOCOL.md 12.8).
+        Portal-certificate login disabled. `deviceKeyId` is required: the row ID of an active CLI or Passkey
+        device key of the caller, or of a live terminal key of the caller for this machine (PROTOCOL.md 12.8). The
+        certificate is bound to that key: hsulabd accepts it only through a tunnel that key opened (12.22). Without
+        it the answer is 422 `device_key_required`; a MACHINE key gets 403 `machine_key_no_ssh`.
       security:
         - bearerAuth: []
       requestBody:
@@ -2440,9 +2412,6 @@ components:
           type: [string, "null"]
           format: date-time
           description: "Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none."
-        needsPortalKeyRepin:
-          type: boolean
-          description: "Full views only. True when the daemon's latest directory_status report does not trust the Portal directory signing kid (an emergency rotation broke the endorsement chain). The signer then re-pins with POST /machines/{id}/portal-key-pins. False when the daemon trusts the kid or has not reported yet."
 
     MachineByName:
       description: The MachineDetail of the matched machine (the same view as GET /machines/{id}), plus redirectedFrom.
@@ -3143,19 +3112,6 @@ components:
         machineId: {type: string, format: uuid}
         keyId: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
 
-    PortalKeyPinAccepted:
-      type: object
-      required: [issuedAt, kids, online]
-      properties:
-        issuedAt: {type: string, format: date-time}
-        kids:
-          type: array
-          minItems: 1
-          maxItems: 16
-          uniqueItems: true
-          items: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
-        online: {type: boolean}
-
     HostKeysDocument:
       type: object
       description: >-
@@ -3609,7 +3565,7 @@ components:
 
     SshCertificateRequest:
       type: object
-      required: [machineId, publicKey]
+      required: [machineId, publicKey, deviceKeyId]
       properties:
         machineId: {type: string, format: uuid}
         publicKey:

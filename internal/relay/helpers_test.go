@@ -463,7 +463,7 @@ func newInbox(s transport.Stream) *inbox {
 		defer close(in.ch)
 		for {
 			var env controlv1.Envelope
-			if err := readFrame(s, &env); err != nil {
+			if err := readFrame(s, &env, maxFrameBytes); err != nil {
 				return
 			}
 			in.ch <- &env
@@ -568,7 +568,7 @@ func acceptTargetStreams(t *testing.T, sess transport.Session, handle func(*cont
 			go func() {
 				_ = s.SetDeadline(time.Now().Add(5 * time.Second))
 				var h controlv1.StreamHeader
-				if err := readFrame(s, &h); err != nil {
+				if err := readFrame(s, &h, maxHeaderBytes); err != nil {
 					_ = s.Close()
 					return
 				}

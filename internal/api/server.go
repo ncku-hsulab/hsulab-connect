@@ -6,6 +6,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -38,8 +40,13 @@ const APIPrefix = "/api/v1"
 // maxBodyBytes caps request bodies. The largest signed document is a revocation envelope with up to
 // policy.MaxChainProofs (8) chain proofs of policy.MaxChainLinks (1024) links each. A link is at most about 1 KiB of JSON
 // (base64url payload and signatures), so the chains add up to about 8 MiB; 16 MiB leaves room for the envelope itself.
-// Every other body is far smaller, and the limit is applied only after authentication.
+// Every other body is far smaller. An unauthenticated route reads at most maxPublicBodyBytes, and only after its source
+// rate limit (audit F6).
 const maxBodyBytes = 16 << 20
+
+// maxPublicBodyBytes bounds the body of the unauthenticated routes (POST /enrollments without a token, POST
+// /requests/{id}/deny with an action token).
+const maxPublicBodyBytes = 16 << 10
 
 // Config holds the deployment values the API needs. Validation happens in the command.
 type Config struct {
@@ -85,7 +92,9 @@ type SSHSigner interface {
 
 // Server holds the dependencies of every handler.
 type Server struct {
-	st       *store.Store
+	st *store.Store
+	// admins caches the trusted administrator set per inputs version (audit: one query per request).
+	admins   adminset.Cache
 	verifier *auth.Verifier
 	cfg      Config
 	log      *slog.Logger
@@ -125,7 +134,19 @@ func New(cfg Config, d Deps) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRoutes(func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) })
-	return s.cors(mux)
+	return bodyDeadline(s.cors(mux))
+}
+
+// bodyReadTimeout bounds the time a request may take to send its body (audit F6). It is a per-request read deadline
+// instead of http.Server.ReadTimeout, because the live metrics stream (streamLive) clears it to stay open.
+var bodyReadTimeout = 60 * time.Second
+
+// bodyDeadline sets the read deadline of each request, so a client that trickles a body cannot hold a handler.
+func bodyDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyReadTimeout))
+		next.ServeHTTP(w, r)
+	})
 }
 
 // registerRoutes declares every route as "METHOD /api/v1/path". It is the only place routes are
@@ -173,7 +194,6 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("GET "+APIPrefix+"/machines/{id}/account-removals/{removalId}", auth(s.getAccountRemoval))
 	route("POST "+APIPrefix+"/machines/{id}/account-confirmations", auth(s.postAccountConfirmation))
 	route("GET "+APIPrefix+"/machines/{id}/account-confirmations/{cid}", auth(s.getAccountConfirmation))
-	route("POST "+APIPrefix+"/machines/{id}/portal-key-pins", auth(s.postPortalKeyPin))
 	route("POST "+APIPrefix+"/machines/{id}/machine-links", auth(s.postMachineLink))
 	route("POST "+APIPrefix+"/machines/{id}/account-confirmations/{cid}/approve", auth(s.approveAccountConfirmation))
 	route("GET "+APIPrefix+"/people", auth(s.searchPeople))
@@ -430,16 +450,21 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// readJSON decodes a bounded JSON body. An empty body is an error unless allowEmpty is set.
+// readJSON decodes a JSON body of at most maxBodyBytes.
 func readJSON(r *http.Request, out any) error {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-	if err != nil || len(raw) > maxBodyBytes {
+	return readJSONLimit(r, out, maxBodyBytes)
+}
+
+// readJSONLimit decodes a JSON body of at most limit bytes.
+func readJSONLimit(r *http.Request, out any, limit int) error {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
+	if err != nil || len(raw) > limit {
 		return badRequest("body_too_large", "Request body is too large or unreadable")
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return badRequest("body_required", "A JSON body is required")
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(out); err != nil {
 		return badRequest("body_json", "Request body is not valid JSON for this operation")
 	}
@@ -544,16 +569,21 @@ func (l *limiter) sweepLocked(now time.Time) {
 	}
 }
 
-// readRaw reads a bounded request body without decoding it.
+// readRaw reads a request body of at most maxBodyBytes without decoding it.
 func readRaw(r *http.Request) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	return readRawLimit(r, maxBodyBytes)
+}
+
+// readRawLimit reads a request body of at most limit bytes without decoding it.
+func readRawLimit(r *http.Request, limit int) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
 		return nil, badRequest("body_unreadable", "Request body could not be read")
 	}
-	if len(raw) > maxBodyBytes {
+	if len(raw) > limit {
 		return nil, &problemError{status: http.StatusRequestEntityTooLarge, code: "body_too_large", title: "Body too large"}
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, badRequest("body_required", "A JSON body is required")
 	}
 	return raw, nil

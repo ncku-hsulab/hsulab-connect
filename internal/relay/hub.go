@@ -86,6 +86,8 @@ type carrier struct {
 	held     []*controlv1.Envelope
 	// lastRecv is the UnixNano time of the last inbound frame, read by the watchdog.
 	lastRecv atomic.Int64
+	// ctrlBucket bounds the control messages the carrier sends (controllimits.go). Only controlLoop uses it.
+	ctrlBucket controlBucket
 
 	// draining is set on the control carrier that was replaced by a migration. Guarded by hub.mu.
 	draining bool
@@ -227,6 +229,10 @@ type attachResult struct {
 // path rules: a new path activates, the same path with resume migrates control, the same path
 // without resume is an additional carrier, and a different path replaces the old session.
 func (h *hub) attach(c *carrier, hello *controlv1.Hello) attachResult {
+	// A key that was just refused as unknown from this address is refused again without a lookup until its penalty ends.
+	if h.r.unknownKeyBlocked(c) {
+		return attachResult{goodbye: goodbyeUnknownKey}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c.client == clientCLI {

@@ -158,7 +158,19 @@ func TestByCodeShowsRequesterAndCertNotOfferedIsFree(t *testing.T) {
 	}
 	for i := 0; i < 25; i++ {
 		expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
-			"machineId": gpu.String(), "publicKey": pub,
+			"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["owner"].dkID.String(),
 		}), http.StatusConflict, "portal_cert_not_offered")
 	}
+}
+
+// TestCodeLookupIsRateLimited (audit F10): one user may look up at most 10 codes a minute, so codes cannot be guessed.
+func TestCodeLookupIsRateLimited(t *testing.T) {
+	f := newFixture(t)
+	for i := range 10 {
+		r := f.call("GET", "/api/v1/enrollments/by-code/AAAAA-AAAA"+string(rune('A'+i)), "member", nil)
+		expectProblem(t, r, http.StatusNotFound, "not_found")
+	}
+	expectProblem(t, f.call("GET", "/api/v1/enrollments/by-code/BBBBB-BBBBB", "member", nil), http.StatusTooManyRequests, "rate_limited")
+	// Another user has their own budget.
+	expectProblem(t, f.call("GET", "/api/v1/enrollments/by-code/BBBBB-BBBBB", "owner", nil), http.StatusNotFound, "not_found")
 }
