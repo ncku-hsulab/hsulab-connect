@@ -63,6 +63,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Sigstore keyless signing: the certificate names this workflow at this tag.
+      id-token: write
     outputs:
       image: ghcr.io/ncku-hsulab/hsulab-connect@${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
     steps:
@@ -109,6 +111,28 @@ jobs:
           digest=$(docker buildx imagetools inspect "ghcr.io/ncku-hsulab/hsulab-connect:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      # The production receiver deploys only images this workflow signed at their version tag
+      # (hsulab-portal deploy/k8s/receive-release.sh); Flux applies only signed release metadata.
+      - name: Sign the image (Sigstore keyless)
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          IMAGE: ghcr.io/ncku-hsulab/hsulab-connect@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ @sha256:[a-f0-9]{64}$ ]]
+          cosign sign --yes "$IMAGE"
+      - name: Recovery reuses only an image signed by this workflow at the tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
+          IMAGE: ghcr.io/ncku-hsulab/hsulab-connect@${{ steps.existing.outputs.digest }}
+        run: |
+          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$VERSION" \
+            "$IMAGE" > /dev/null
   publish:
     needs: [verify, image]
     if: always() && needs.image.result == 'success' && vars.PRODUCTION_DEPLOY_ENABLED == 'true' && !github.event.release.prerelease
@@ -118,6 +142,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Signs the release metadata; Flux's OCIRepository verifies it (hsulab-portal deploy/k8s/flux.mjs).
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -136,6 +162,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
       - name: Refuse to publish if the release tag moved after verification
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -160,7 +189,11 @@ jobs:
           jq -n --arg version "$VERSION" --arg image "$IMAGE" --arg actor "$GITHUB_ACTOR" --arg id "$release_id" --arg revision "$(git rev-parse HEAD)" \
             '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"hsulab-connect-release",namespace:"hsulab-production"},data:{repo:"hsulab-connect",version:$version,image:$image,dashboard:"",actor:$actor,releaseID:$id,revision:$revision}}' > "$dir/release.yaml"
           artifact="oci://ghcr.io/ncku-hsulab/hsulab-connect-release:$VERSION"
-          mise exec flux2@2.9.6 -- flux push artifact "$artifact" --path="$dir" --source="https://github.com/$GITHUB_REPOSITORY" --revision="$VERSION@sha1:$(git rev-parse HEAD)" \
-            --annotations="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          pushed=$(mise exec flux2@2.9.6 -- flux push artifact "$artifact" --path="$dir" --source="https://github.com/$GITHUB_REPOSITORY" --revision="$VERSION@sha1:$(git rev-parse HEAD)" \
+            --annotations="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --output json)
+          signed=$(jq -r '.repository + "@" + .digest' <<< "$pushed")
+          [[ "$signed" =~ ^ghcr\.io/ncku-hsulab/hsulab-connect-release@sha256:[a-f0-9]{64}$ ]]
+          # Signed before it becomes `stable`: Flux never sees unsigned metadata.
+          cosign sign --yes "$signed"
           mise exec flux2@2.9.6 -- flux tag artifact "$artifact" --tag=stable
           printf 'Published %s for Flux. Check the production Kustomization for deployment status.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
