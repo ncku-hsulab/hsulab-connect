@@ -46,6 +46,8 @@ relay_streams_cut_total
 relay_streams_open
 relay_streams_opened_total
 relay_streams_refused_total
+relay_tunnel_handshakes_total
+relay_tunnel_pending
 relay_uplink_dropped_total
 relay_uplink_failures_total
 relay_uplink_queue_items

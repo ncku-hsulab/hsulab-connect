@@ -458,6 +458,47 @@ A feed item that is not a signed document is still checked by the target machine
   After a fallback, QUIC is re-probed every `ReprobeInterval` (5 min) and only new streams move to it.
 - **QUIC settings**: keepalive 15 s, idle timeout 60 s, handshake timeout 5 s.
 - **yamux**: keepalive 15 s, `MaxStreamWindowSize` 8 MiB.
+- **WebSocket tunnel** (`ws-tunnel`, 8.1a) joins the race one stagger after WebSocket (900 ms) when the client
+  knows a tunnel URL.
+
+### 8.1a WebSocket tunnel (TLS-inspecting proxies)
+
+Some egress proxies end every TLS connection and re-sign it with their own CA (installed in the client's system
+store). Through them, the client certificate of QUIC, TCP and `/v1/ws` never reaches the relay: the proxy answers with
+its own error (for example Envoy's 503). The tunnel moves the relay's TLS inside a WebSocket the proxy may read.
+
+- **Outer leg.** `wss://connect.hsulab.net/v1/tunnel`. apps-wan Traefik ends TLS with the public certificate and sends
+  the request to the relay's plain-HTTP tunnel listener (`HSULAB_RELAY_TUNNEL_ADDR`, `:8091`). The client checks the
+  outer certificate against the system roots (so a proxy CA installed there is accepted), sends no client certificate,
+  and honours `HTTPS_PROXY`/`NO_PROXY`. The outer request carries no identity and no data.
+- **Inner leg.** Inside the WebSocket (binary messages as a byte stream) the client runs a full TLS 1.3 handshake with
+  server name `relay.hsulab.net`, ALPN `hsulab-connect/1` and its client certificate, as on TCP. The relay's inner
+  certificate (`HSULAB_RELAY_TUNNEL_CERT_FILE`) is signed by the **tunnel CA**. The client verifies it only against the
+  tunnel CA embedded in `pkg/transport` (`tunnel_ca.pem`), never against the system roots, so the proxy's CA cannot
+  stand in for the relay. The CA is name-constrained to `relay.hsulab.net`, path length 0. Its key is kept offline
+  (owner's login Keychain, `net.hsulab.connect-tunnel-ca`); `tools/tunnelcert` in the protocol repository makes the
+  relay's leaf. In TLS 1.3 the client verifies the relay before it sends its certificate, so a failed check reveals
+  nothing about the client.
+- After the inner handshake the session is exactly an `hsulab-connect/1` session: Hello, admission after Hello,
+  streams, Noise. Hello reports `TRANSPORT_WS_TUNNEL`; presence, the machines table and the API record `ws-tunnel`, and
+  metrics label it `ws-tunnel` (`relay_sessions_admitted_total`, `relay_control_rtt_seconds`).
+- **Isolation.** The tunnel listener serves only `GET /v1/tunnel`; every other path is 404 and the upgrade alone
+  reaches nothing. `relay.hsulab.net` keeps its listener unchanged: client certificate required at the TLS layer, no
+  tunnel path.
+- **Limits.** Each upgrade takes an admission token for the client address (the right-most untrusted
+  `X-Forwarded-For` hop from the trusted Traefik). A connection may hold a pending slot until its inner handshake
+  ends: 256 in total, 8 per source (IPv6 /64), and a /48 or IPv4 /24 at most 4 sources' worth. The inner handshake must
+  finish within `TunnelHandshakeTimeout` (10 s); a timeout or a failed handshake closes the connection and penalizes the
+  source like a failed mTLS handshake (8.2).
+- **Metrics.** `relay_tunnel_handshakes_total{result}` (`opened`, `admission`, `pending`, `upgrade`, `timeout`,
+  `inner_tls`, `identity`); failures also count in `relay_handshake_failures_total{reason="tunnel_<result>"}`.
+  `relay_tunnel_pending` is the number of unfinished handshakes.
+- **Keepalive.** The client sends a WebSocket ping every `TunnelPingInterval` (20 s), under the 60 s idle timeout of
+  common proxies; yamux keepalive (15 s) runs inside as on the other transports.
+- **What the proxy sees.** The destination host (`connect.hsulab.net`), the upgrade request, the timing and the volume
+  of the traffic. It never sees the client certificate, the relay protocol, or stream content.
+- **Rotation.** The leaf is replaced like any certificate (the relay reloads it). A new CA ships in client releases
+  first (more than one CA may be listed in `tunnel_ca.pem`), then the relay's leaf moves to it.
 
 ### 8.2 Client authentication
 

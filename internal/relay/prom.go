@@ -38,6 +38,7 @@ type relayMetrics struct {
 
 	sessionsAdmitted *counterVec
 	handshakeFail    *counterVec
+	tunnelHandshakes *counterVec
 	goodbyes         *counterVec
 	carrierCloses    *counterVec
 	machineSessions  *counterVec
@@ -70,6 +71,7 @@ func newRelayMetrics() *relayMetrics {
 	m := &relayMetrics{
 		sessionsAdmitted: promtext.NewCounterVec("relay_sessions_admitted_total", "Sessions admitted after Hello, by role (daemon or cli) and transport.", "role", "transport"),
 		handshakeFail:    promtext.NewCounterVec("relay_handshake_failures_total", "Sessions refused before admission, by reason.", "reason"),
+		tunnelHandshakes: promtext.NewCounterVec("relay_tunnel_handshakes_total", "WebSocket tunnel upgrades, by result: opened or the refusal (admission, pending, upgrade, timeout, inner_tls, identity).", "result"),
 		goodbyes:         promtext.NewCounterVec("relay_goodbye_total", "Goodbye messages sent to admitted sessions, by reason.", "reason"),
 		carrierCloses:    promtext.NewCounterVec("relay_carrier_closes_total", "Admitted sessions that ended, by role and reason (goodbye_<code>, idle_timeout, drained, peer_closed, transport_error).", "role", "reason"),
 		machineSessions:  promtext.NewCounterVec("relay_machine_sessions_total", "Daemon sessions admitted, by machine: reconnect hot spots. Removed with the machine.", "machine_id"),
@@ -97,7 +99,7 @@ func newRelayMetrics() *relayMetrics {
 		limitDrops:       promtext.NewCounterVec("relay_limit_drops_total", "Work refused or dropped by a resource limit (PROTOCOL.md 12.21), by limit.", "limit"),
 		controlRTT:       promtext.NewHistogramVec("relay_control_rtt_seconds", "Round trip of the relay's control Ping to Pong, by transport of the control carrier.", rttBuckets, "transport"),
 	}
-	m.reg.Register(m.sessionsAdmitted, m.handshakeFail, m.goodbyes, m.carrierCloses, m.machineSessions, m.refused,
+	m.reg.Register(m.sessionsAdmitted, m.handshakeFail, m.tunnelHandshakes, m.goodbyes, m.carrierCloses, m.machineSessions, m.refused,
 		m.opened, m.browserStreams, m.bytes, m.userOpened, m.userBytes, m.replacements, m.migrations, m.cut,
 		m.streamDuration, m.feedItems, m.feedDisconnects, m.feedItemErrors, m.snapshotLoads, m.accessChanges,
 		m.policyResults, m.samples, m.uplinkFailures, m.uplinkDropped, m.controlMessages, m.controlThrottled,

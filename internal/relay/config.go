@@ -42,6 +42,15 @@ type Config struct {
 	BrowserPendingLimit     int
 	BrowserPendingPerSource int
 
+	// TunnelAddr is the plain-HTTP listener of the WebSocket tunnel /v1/tunnel (PROTOCOL.md 8.1a). apps-wan Traefik
+	// ends the outer TLS for connect.hsulab.net in front of it; the relay's own TLS runs inside the WebSocket. Empty
+	// disables the tunnel.
+	TunnelAddr string
+	// TunnelCertFile and TunnelKeyFile are the relay's inner certificate, signed by the tunnel CA that clients pin.
+	// Required when TunnelAddr is set; reloaded like the public certificate.
+	TunnelCertFile string
+	TunnelKeyFile  string
+
 	// CertFile and KeyFile are the public relay certificate (cert-manager). Read at start.
 	CertFile string
 	KeyFile  string
@@ -89,6 +98,8 @@ type Config struct {
 	// admissionClock replaces the clock of the handshake guard. Tests use it so that loopback
 	// clients are not throttled; production leaves it nil.
 	admissionClock func() time.Time
+	// tunnelHandshakeTimeout replaces the tunnel's inner handshake bound in tests; zero is the protocol value.
+	tunnelHandshakeTimeout time.Duration
 }
 
 // DefaultConfig returns the production defaults for the ports and limits. Certificates and the
@@ -124,6 +135,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		"INTERNAL_ADDR":           &cfg.InternalAddr,
 		"METRICS_ADDR":            &cfg.MetricsAddr,
 		"BROWSER_ADDR":            &cfg.BrowserAddr,
+		"TUNNEL_ADDR":             &cfg.TunnelAddr,
+		"TUNNEL_CERT_FILE":        &cfg.TunnelCertFile,
+		"TUNNEL_KEY_FILE":         &cfg.TunnelKeyFile,
 		"CERT_FILE":               &cfg.CertFile,
 		"KEY_FILE":                &cfg.KeyFile,
 		"INTERNAL_CERT_FILE":      &cfg.InternalCertFile,
@@ -239,6 +253,14 @@ func (c Config) Validate() error {
 	}
 	if err := c.validateBrowser(); err != nil {
 		return err
+	}
+	if c.TunnelAddr != "" {
+		if _, _, err := net.SplitHostPort(c.TunnelAddr); err != nil {
+			return fmt.Errorf("%sTUNNEL_ADDR: must be host:port: %w", EnvPrefix, err)
+		}
+		if c.TunnelCertFile == "" || c.TunnelKeyFile == "" {
+			return fmt.Errorf("%sTUNNEL_CERT_FILE and %sTUNNEL_KEY_FILE are required with %sTUNNEL_ADDR", EnvPrefix, EnvPrefix, EnvPrefix)
+		}
 	}
 	for _, lan := range c.LANCandidates {
 		if _, port, err := net.SplitHostPort(lan); err != nil || port == "" {

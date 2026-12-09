@@ -584,6 +584,7 @@ const (
 	EnrollmentApprovalTransportQuic        EnrollmentApprovalTransport = "quic"
 	EnrollmentApprovalTransportTcp         EnrollmentApprovalTransport = "tcp"
 	EnrollmentApprovalTransportWs          EnrollmentApprovalTransport = "ws"
+	EnrollmentApprovalTransportWsTunnel    EnrollmentApprovalTransport = "ws-tunnel"
 )
 
 // Valid indicates whether the value is a known member of the EnrollmentApprovalTransport enum.
@@ -596,6 +597,8 @@ func (e EnrollmentApprovalTransport) Valid() bool {
 	case EnrollmentApprovalTransportTcp:
 		return true
 	case EnrollmentApprovalTransportWs:
+		return true
+	case EnrollmentApprovalTransportWsTunnel:
 		return true
 	default:
 		return false
@@ -758,6 +761,7 @@ const (
 	MachineTransportQuic        MachineTransport = "quic"
 	MachineTransportTcp         MachineTransport = "tcp"
 	MachineTransportWs          MachineTransport = "ws"
+	MachineTransportWsTunnel    MachineTransport = "ws-tunnel"
 )
 
 // Valid indicates whether the value is a known member of the MachineTransport enum.
@@ -770,6 +774,8 @@ func (e MachineTransport) Valid() bool {
 	case MachineTransportTcp:
 		return true
 	case MachineTransportWs:
+		return true
+	case MachineTransportWsTunnel:
 		return true
 	default:
 		return false
@@ -932,6 +938,7 @@ const (
 	MachineByNameTransportQuic        MachineByNameTransport = "quic"
 	MachineByNameTransportTcp         MachineByNameTransport = "tcp"
 	MachineByNameTransportWs          MachineByNameTransport = "ws"
+	MachineByNameTransportWsTunnel    MachineByNameTransport = "ws-tunnel"
 )
 
 // Valid indicates whether the value is a known member of the MachineByNameTransport enum.
@@ -944,6 +951,8 @@ func (e MachineByNameTransport) Valid() bool {
 	case MachineByNameTransportTcp:
 		return true
 	case MachineByNameTransportWs:
+		return true
+	case MachineByNameTransportWsTunnel:
 		return true
 	default:
 		return false
@@ -1127,6 +1136,7 @@ const (
 	MachineDetailTransportQuic        MachineDetailTransport = "quic"
 	MachineDetailTransportTcp         MachineDetailTransport = "tcp"
 	MachineDetailTransportWs          MachineDetailTransport = "ws"
+	MachineDetailTransportWsTunnel    MachineDetailTransport = "ws-tunnel"
 )
 
 // Valid indicates whether the value is a known member of the MachineDetailTransport enum.
@@ -1139,6 +1149,8 @@ func (e MachineDetailTransport) Valid() bool {
 	case MachineDetailTransportTcp:
 		return true
 	case MachineDetailTransportWs:
+		return true
+	case MachineDetailTransportWsTunnel:
 		return true
 	default:
 		return false

@@ -213,7 +213,8 @@ func (h *handler) presence(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		transport := pgtype.Text{}
-		if it.Transport == "quic" || it.Transport == "tcp" || it.Transport == "ws" {
+		switch it.Transport {
+		case "quic", "tcp", "ws", "ws-tunnel":
 			transport = pgtype.Text{String: it.Transport, Valid: true}
 		}
 		if _, err := q.SetMachineOnlineState(r.Context(), db.SetMachineOnlineStateParams{Online: it.Online, Transport: transport, ID: id}); err != nil {
