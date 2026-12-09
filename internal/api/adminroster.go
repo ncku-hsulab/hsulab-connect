@@ -15,6 +15,8 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -92,39 +94,58 @@ func latestRoster(ctx context.Context, q *db.Queries) (*db.AdminRosterVersion, e
 	return &row, nil
 }
 
-// activeChainRootKeyID returns the chain root of a user's rows when it is not revoked. A user without an active chain
-// cannot be named by a roster (admin_has_no_chain).
-func activeChainRootKeyID(rows []db.UserDeviceKey) (string, bool) {
+// activeChainRoot returns the chain root of a user's rows (its key ID and kind) when it is not revoked. A user without an
+// active chain cannot be named by a roster (admin_has_no_chain).
+func activeChainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
 	for _, k := range rows {
 		if k.ChainSeq == 0 {
 			if k.RevokedAt.Valid {
-				return "", false
+				return "", "", false
 			}
-			return policy.KeyIDFor(k.PublicKey), true
+			return policy.KeyIDFor(k.PublicKey), k.Kind, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
-// rosterPins resolves the pinned chain of every user from Connect's stored chains, sorted by userId. A user without an
-// active chain is reported in one 409 (admin_has_no_chain) with every such userId.
+// rosterPins resolves the pinned chain of every user from Connect's stored chains, sorted by userId. Three 409s, each
+// listing every user concerned, in this order: no active chain (admin_has_no_chain); a root that is not a Passkey
+// (admin_root_not_passkey, M3: the roster is signed by Passkeys only); a root that Portal's directory does not list
+// among the user's passkeys (admin_root_not_in_portal, H3).
 func rosterPins(ctx context.Context, q *db.Queries, ids []uuid.UUID) ([]policy.SignerChain, error) {
 	pins := make([]policy.SignerChain, 0, len(ids))
-	var missing []string
+	var missing, notPasskey, notPortal []string
 	for _, id := range ids {
 		rows, err := q.ListDeviceKeysForUser(ctx, id)
 		if err != nil {
 			return nil, internalErr(err)
 		}
-		root, ok := activeChainRootKeyID(rows)
+		root, kind, ok := activeChainRoot(rows)
 		if !ok {
 			missing = append(missing, id.String())
 			continue
 		}
+		if kind != "PASSKEY" {
+			notPasskey = append(notPasskey, id.String())
+			continue
+		}
+		du, err := q.GetDirectoryUser(ctx, id)
+		if err != nil && !noRows(err) {
+			return nil, internalErr(err)
+		}
+		if noRows(err) || !slices.Contains(du.PasskeyKeyIds, root) {
+			notPortal = append(notPortal, id.String())
+			continue
+		}
 		pins = append(pins, policy.SignerChain{UserID: id.String(), RootKeyID: root})
 	}
-	if len(missing) > 0 {
+	switch {
+	case len(missing) > 0:
 		return nil, rosterConflict("admin_has_no_chain", "an administrator has no active chain to sign with", rosterUserIDs(missing))
+	case len(notPasskey) > 0:
+		return nil, rosterConflict("admin_root_not_passkey", "an administrator's chain root must be a Passkey", rosterUserIDs(notPasskey))
+	case len(notPortal) > 0:
+		return nil, rosterConflict("admin_root_not_in_portal", "an administrator's chain root is not one of the Passkeys Portal lists for the user", rosterUserIDs(notPortal))
 	}
 	slices.SortFunc(pins, func(a, b policy.SignerChain) int { return strings.Compare(a.UserID, b.UserID) })
 	return pins, nil
@@ -259,7 +280,8 @@ func (s *Server) requireRosterAdmin(ctx context.Context, q *db.Queries, p princi
 	return nil
 }
 
-// listAdminRoster handles GET /admin-roster: the whole chain, ascending, and the current version.
+// listAdminRoster handles GET /admin-roster: the whole chain, ascending, the current version, and the device-key
+// revocations with their roster version (revoked) and chain position (chainRevoked).
 func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, _ principal) {
 	ctx := r.Context()
 	rows, err := s.st.Queries().ListAdminRosterVersions(ctx)
@@ -281,7 +303,15 @@ func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, _ princ
 		}
 		current = map[string]any{"version": last.Version, "hash": last.Hash, "admins": st.Admins}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"versions": versions, "current": current})
+	rev, err := adminroster.LoadRevocations(ctx, s.st.Queries())
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"versions": versions, "current": current,
+		"revoked": rev.RosterList(), "chainRevoked": rev.ChainList(),
+	})
 }
 
 // draftAdminRoster handles POST /admin-roster/drafts: the signable next version for the administrators named. The
@@ -431,15 +461,20 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 	if err != nil {
 		return 0, "", err
 	}
+	// Serialized with device-key revocations: the version and the revocations it is verified against cannot change
+	// before this transaction commits (PROTOCOL.md 3.5.6).
+	if err := q.LockAdminRoster(ctx); err != nil {
+		return 0, "", internalErr(err)
+	}
 	cur, err := latestRoster(ctx, q)
 	if err != nil {
 		return 0, "", err
 	}
-	// The revocations the verifier needs: the keys of the current administrators and of those the document names.
-	// The document is parsed before it is verified only to find those users; the verifier checks everything else.
-	named, err := rosterNamed(env)
+	// The revocations come only from Connect's stored rows, never from the document: each device key with its chain
+	// position and its roster position (protocol v0.8.0 treats a revoked signer without a roster position as revoked at 0).
+	rev, err := adminroster.LoadRevocations(ctx, q)
 	if err != nil {
-		return 0, "", err
+		return 0, "", internalErr(err)
 	}
 	var previous []policy.SignerChain
 	if cur != nil {
@@ -448,22 +483,21 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 			return 0, "", err
 		}
 		previous = st.Admins
-		named = append(named, st.Admins...)
-	}
-	revoked, err := revokedSignerKeys(ctx, q, named)
-	if err != nil {
-		return 0, "", err
 	}
 	v := s.policyVerifier()
 	var next policy.RosterState
 	if cur == nil {
-		// The genesis is anchored in the hash of its own payload here. Machines pin that hash in their release, and that
-		// pin is the trust anchor; Connect only refuses a genesis that does not name the current administrators.
+		// The genesis is pinned to AdminRosterGenesis (M4). Until that is fixed, Connect takes the genesis it is given
+		// (trust on first use); machines pin the hash in their release, and that pin is the trust anchor.
 		hash, err := policy.RosterHash(env)
 		if err != nil {
 			return 0, "", unprocessable("document_invalid", err.Error())
 		}
-		next, err = v.AcceptGenesisRoster(env, hash, revoked, s.now())
+		pin := s.rosterGenesisPin()
+		if pin == "" {
+			pin = hash
+		}
+		next, err = v.AcceptGenesisRoster(env, pin, rev.ChainRevoked, rev.RosterRevokedAt, s.now())
 		if err != nil {
 			return 0, "", rejectRoster(nil, err)
 		}
@@ -472,7 +506,7 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 		if err != nil {
 			return 0, "", err
 		}
-		next, err = v.AcceptRoster(st, env, revoked, s.now())
+		next, err = v.AcceptRoster(st, env, rev.ChainRevoked, rev.RosterRevokedAt, s.now())
 		if err != nil {
 			return 0, "", rejectRoster(cur, err)
 		}
@@ -504,30 +538,33 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 	}); err != nil {
 		return 0, "", err
 	}
+	// hsulabd gets the full chain over the relay feed as well as from Portal, so a compromised Portal cannot freeze
+	// roster updates (protocol v0.8.0 defines the control message). The item carries every version ascending.
+	chain, err := q.ListAdminRosterVersions(ctx)
+	if err != nil {
+		return 0, "", internalErr(err)
+	}
+	envelopes := make([]json.RawMessage, 0, len(chain))
+	for _, row := range chain {
+		envelopes = append(envelopes, json.RawMessage(row.Envelope))
+	}
+	if _, err := store.AppendFeed(ctx, q, "admin_roster", nil, map[string]any{
+		"version": stored, "envelopes": envelopes,
+	}); err != nil {
+		return 0, "", internalErr(err)
+	}
 	if err := s.recordSessionSigned(ctx, q, p, sessions, nil, true); err != nil {
 		return 0, "", err
 	}
 	return next.Version, next.Hash, nil
 }
 
-// rosterNamed returns the user IDs the document names, from its unverified payload. Unknown or malformed entries are
-// ignored here: the verifier rejects them.
-func rosterNamed(env policy.Envelope) ([]policy.SignerChain, error) {
-	raw, err := policy.DecodeBase64URL(env.Payload)
-	if err != nil {
-		return nil, unprocessable("payload_encoding", "payload is not base64url")
+// rosterGenesisPin is the genesis hash this deployment accepts: the configured one, else AdminRosterGenesis.
+func (s *Server) rosterGenesisPin() string {
+	if s.cfg.RosterGenesis != "" {
+		return s.cfg.RosterGenesis
 	}
-	var doc policy.AdminRoster
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, unprocessable("document_invalid", "admin roster: "+err.Error())
-	}
-	out := make([]policy.SignerChain, 0, len(doc.Admins))
-	for _, a := range doc.Admins {
-		if _, err := uuid.Parse(a.UserID); err == nil {
-			out = append(out, a)
-		}
-	}
-	return out, nil
+	return adminroster.AdminRosterGenesis
 }
 
 // checkRosterSignatureIsCallers requires every signature of the version to come from the submitter's own keys: their

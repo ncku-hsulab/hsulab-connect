@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/api"
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
@@ -115,6 +116,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		IdleTimeout:       2 * time.Minute,
 	}
 
+	checkAdminRoster(ctx, cfg, st, log)
 	if cfg.BridgeToken == "" {
 		log.Warn("Portal bridge disabled: HSULAB_PORTAL_BRIDGE_TOKEN is not set")
 	} else {
@@ -195,6 +197,21 @@ func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Ser
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 	}
 	return srv, nil
+}
+
+// checkAdminRoster replays the stored administrator roster from the pinned genesis at startup (M4). A chain that no
+// longer verifies is logged as an error: hsulabd and Portal were given that chain, so it needs an operator.
+func checkAdminRoster(ctx context.Context, cfg apiConfig, st *store.Store, log *slog.Logger) {
+	v := policy.Verifier{RPID: cfg.WebAuthnRPID, Origins: cfg.WebAuthnOrigins, Now: time.Now}
+	n, err := adminroster.CheckStored(ctx, st.Queries(), v, adminroster.AdminRosterGenesis, time.Now())
+	switch {
+	case err != nil:
+		log.Error("admin roster does not verify against the pinned genesis", "code", "admin_roster_genesis_mismatch", "versions", n, "error", err.Error())
+	case adminroster.AdminRosterGenesis == "":
+		log.Warn("admin roster genesis is not pinned yet (adminroster.AdminRosterGenesis)", "versions", n)
+	case n > 0:
+		log.Info("admin roster verified against the pinned genesis", "versions", n)
+	}
 }
 
 // startWorkers runs the Portal bridge consumers and senders.

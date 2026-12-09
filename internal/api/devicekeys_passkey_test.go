@@ -112,6 +112,12 @@ func (p *testPasskey) assert(t *testing.T, payload []byte, flags byte, origin, c
 
 func newPKFixture(t *testing.T) *pkFixture {
 	t.Helper()
+	return newPKFixtureOpts(t, nil)
+}
+
+// newPKFixtureOpts is newPKFixture with a hook that changes the server configuration first.
+func newPKFixtureOpts(t *testing.T, mutate func(*api.Config)) *pkFixture {
+	t.Helper()
 	st := storetest.Open(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -119,7 +125,7 @@ func newPKFixture(t *testing.T) *pkFixture {
 	}
 	verifier := auth.NewVerifier(auth.VerifierConfig{Issuer: testIssuer, Audience: testAudience},
 		auth.StaticKeys{testKid: &key.PublicKey}, nil)
-	srv := api.New(api.Config{
+	cfg := api.Config{
 		Audience:        testAudience,
 		Issuer:          testIssuer,
 		CORSOrigin:      testPortal,
@@ -128,7 +134,11 @@ func newPKFixture(t *testing.T) *pkFixture {
 		ActionTokenKey:  bytes.Repeat([]byte{7}, 32),
 		PublicAPIBase:   "https://connect.hsulab.net/api/v1",
 		PortalOrigin:    testPortal,
-	}, api.Deps{Store: st, Verifier: verifier})
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	srv := api.New(cfg, api.Deps{Store: st, Verifier: verifier})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &pkFixture{t: t, st: st, ts: ts, key: key, users: map[string]*pkUser{}}

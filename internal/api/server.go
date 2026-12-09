@@ -50,7 +50,9 @@ type Config struct {
 	CORSOrigin      string
 	WebAuthnRPID    string
 	WebAuthnOrigins []string
-	ActionTokenKey  []byte
+	// RosterGenesis pins the hash of the version-1 administrator roster (empty: adminroster.AdminRosterGenesis).
+	RosterGenesis  string
+	ActionTokenKey []byte
 	// PublicAPIBase is the externally visible API base, used in push action URLs (D4).
 	PublicAPIBase string
 	// PortalOrigin is the Portal origin, used in enrollment verification links.

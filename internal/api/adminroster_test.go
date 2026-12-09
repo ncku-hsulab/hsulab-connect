@@ -8,6 +8,9 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/api"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
 // rosterRoot gives u a passkey chain root through the API (as the passkey setup does).
@@ -150,7 +153,7 @@ func TestAdminRosterGenesisAndNextVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := policy.Verifier{RPID: passkeyTestRPID, Origins: []string{testPortal}, Now: time.Now}
-	state, err := v.VerifyRosterChain(genesisHash, list.Versions, nil, time.Now())
+	state, err := v.VerifyRosterChain(genesisHash, list.Versions, nil, nil, time.Now())
 	if err != nil {
 		t.Fatalf("served chain does not verify: %v", err)
 	}
@@ -192,29 +195,123 @@ func TestAdminRosterDraftRefusals(t *testing.T) {
 	f.expectCode(status, body, http.StatusForbidden, "admin_required")
 }
 
-// TestAdminRosterGenesisRefusesDeviceKeySigner: a signature by a plain Ed25519 chain key is refused by the protocol, even
-// for the chain's own administrator.
-func TestAdminRosterGenesisRefusesDeviceKeySigner(t *testing.T) {
+// TestAdminRosterDraftRefusesCLIRoot: an administrator whose chain root is a CLI device key cannot be named (M3); the
+// roster is signed by Passkeys only.
+func TestAdminRosterDraftRefusesCLIRoot(t *testing.T) {
 	f := newPKFixture(t)
 	frank := f.addUser("frank", false)
-	cli := cliRootedChain(t, f, frank)
+	cliRootedChain(t, f, frank)
 	setAdmins(t, f, frank)
 
-	draft := rosterDraft(t, f, frank, frank)
-	var payload string
-	mustJSON(t, draft["payload"], &payload)
-	raw, err := policy.DecodeBase64URL(payload)
-	if err != nil {
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster/drafts", frank, map[string]any{"admins": []string{frank.id.String()}})
+	f.expectCode(status, body, http.StatusConflict, "admin_root_not_passkey")
+	var problem struct {
+		UserIDs []string `json:"userIds"`
+	}
+	mustJSON(t, body, &problem)
+	if len(problem.UserIDs) != 1 || problem.UserIDs[0] != frank.id.String() {
+		t.Fatalf("admin_root_not_passkey should name frank: %s", body)
+	}
+}
+
+// TestAdminRosterRootMustBeListedByPortal: a Passkey root that Portal's directory does not list (H3) is refused.
+func TestAdminRosterRootMustBeListedByPortal(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	rosterRoot(t, f, alice)
+	setAdmins(t, f, alice)
+	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE directory_users SET passkey_key_ids = '{}' WHERE id = $1", alice.id); err != nil {
 		t.Fatal(err)
 	}
-	key := policy.PinnedKey{ID: policy.KeyIDFor(cli.pub), Type: policy.KeyTypeEd25519, Public: cli.pub}
-	sig, err := policy.SignEd25519(key, cli.priv, raw)
-	if err != nil {
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster/drafts", alice, map[string]any{"admins": []string{alice.id.String()}})
+	f.expectCode(status, body, http.StatusConflict, "admin_root_not_in_portal")
+}
+
+// TestAdminRosterGenesisPin: with a pinned genesis (M4), a different genesis is refused with roster_pin_mismatch.
+func TestAdminRosterGenesisPin(t *testing.T) {
+	f := newPKFixtureOpts(t, func(c *api.Config) { c.RosterGenesis = "sha256-pinned-elsewhere" })
+	alice := f.addUser("alice", true)
+	rosterRoot(t, f, alice)
+	setAdmins(t, f, alice)
+	draft := rosterDraft(t, f, alice, alice)
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
+	f.expectCode(status, body, http.StatusUnprocessableEntity, "roster_pin_mismatch")
+}
+
+// TestAdminRosterRevocationPosition: a device-key revocation records the roster version current at that moment. The
+// position is in the stored row, in the relay feed item, and in GET /admin-roster (revoked, chainRevoked); the
+// genesis is announced on the feed for hsulabd.
+func TestAdminRosterRevocationPosition(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	bob := f.addUser("bob", true)
+	rosterRoot(t, f, alice)
+	rosterRoot(t, f, bob)
+	setAdmins(t, f, alice, bob)
+	draft := rosterDraft(t, f, alice, alice, bob)
+	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
+	if status != http.StatusCreated {
+		t.Fatalf("genesis: %d %s", status, body)
+	}
+	if n := countFeed(t, f, "admin_roster"); n != 1 {
+		t.Fatalf("admin_roster feed items after the genesis: %d", n)
+	}
+
+	// Revoke bob's chain (as a chain reset or a removed user would) while version 1 is current.
+	if err := f.st.InTx(t.Context(), func(q *db.Queries) error {
+		_, _, err := devicechain.RevokeChain(t.Context(), q, alice.id, bob.id, devicechain.RevokeOptions{})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]any{"payload": payload, "signatures": []policy.Signature{sig}, "chains": draft["chains"]}
-	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", frank, map[string]any{"envelope": env})
-	f.expectCode(status, body, http.StatusUnprocessableEntity, policy.CodeRosterSignerWeak)
+	var position int64
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT max(revoked_at_roster_version) FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NOT NULL", bob.id).Scan(&position); err != nil {
+		t.Fatal(err)
+	}
+	if position != 1 {
+		t.Fatalf("revoked_at_roster_version = %d, want 1", position)
+	}
+	var payload []byte
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT payload FROM feed_items WHERE kind = 'revocation' ORDER BY seq DESC LIMIT 1").Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var item struct {
+		RosterVersion uint64 `json:"rosterVersion"`
+	}
+	mustJSON(t, payload, &item)
+	if item.RosterVersion != 1 {
+		t.Fatalf("revocation feed item rosterVersion %d, want 1", item.RosterVersion)
+	}
+
+	status, body = f.do(http.MethodGet, "/api/v1/admin-roster", alice, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET: %d %s", status, body)
+	}
+	var got struct {
+		Revoked []struct {
+			KeyID         string
+			RosterVersion uint64
+		} `json:"revoked"`
+		ChainRevoked []struct {
+			KeyID             string
+			RevokedAtChainSeq uint64
+			RevokedAtHeadHash string
+		} `json:"chainRevoked"`
+	}
+	mustJSON(t, body, &got)
+	if len(got.Revoked) == 0 || got.Revoked[0].RosterVersion != 1 || len(got.ChainRevoked) != len(got.Revoked) {
+		t.Fatalf("GET revocations: %s", body)
+	}
+}
+
+// countFeed counts feed items of one kind.
+func countFeed(t *testing.T, f *pkFixture, kind string) int {
+	t.Helper()
+	var n int
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM feed_items WHERE kind = $1", kind).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // countAudit counts audit rows of one action.
