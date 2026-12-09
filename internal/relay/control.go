@@ -126,9 +126,11 @@ func (r *Relay) welcome(c *carrier) {
 // catchUp sends the state a newly active daemon needs, on every Welcome including a resume: the full
 // revocation list (it does not depend on Hello.revocations_seen, so feed retention cannot lose it),
 // the current policy when it differs, routes, the owner's access view, pending commands and the
-// metrics mode.
+// metrics mode, then ReplayComplete.
 func (r *Relay) catchUp(c *carrier) {
 	id := c.machineID
+	// Read before the state: what follows reflects every feed item up to it (later items may be in it too).
+	feedSeq := r.dir.lastFeedSeq()
 	if revs := r.dir.revocationsFor(id); len(revs) > 0 {
 		items := make([]*controlv1.Revocation, 0, len(revs))
 		for _, rv := range revs {
@@ -169,6 +171,10 @@ func (r *Relay) catchUp(c *carrier) {
 	if r.meta.watching(id) {
 		_ = c.send(metricsModeEnvelope(metricsLiveMS))
 	}
+	// The replay is whole (PROTOCOL.md 12.25). The AccessView above may follow on its own; it is not part of it.
+	_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_ReplayComplete{ReplayComplete: &controlv1.ReplayComplete{
+		FeedSeq: feedSeq,
+	}}})
 }
 
 // metricsModeEnvelope builds a MetricsMode message.

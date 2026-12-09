@@ -1018,6 +1018,7 @@ Everything below is implemented and covered by tests in this repository (`mise r
     feed item `{reductionId, cleared: true}`; the relay stops replaying it. The snapshot lists only active reductions.
   - **Relay.** Active reductions are pushed to an online daemon as `Reduction` and replayed on every `Welcome`
     after the revocations (`catchUp`). The daemon keeps its own overlay (hsulab-cli), which is not in this repository.
+    `ReplayComplete` ends the replay (12.25).
 - **Enrollment kind and signers (12.1a, "Machine kind").**
   - The genesis document's `kind` decides the kind. The approval body may repeat it as `kind`; a mismatch is `kind_mismatch`.
   - LAB needs an administrator approver (`admin_required`). A join token fixes the kind to LAB (`kind_fixed`).
@@ -3073,9 +3074,10 @@ Each limit has a regression test. None changes a message format.
   - `POST /ssh/certificates` requires `deviceKeyId` (422 `device_key_required`). The key ID is
     `userId:grantId:<sha256 key ID>`, never `...:none`. hsulabd accepts a login only through a tunnel that this
     device key opened.
-  - A MACHINE device key gets no certificate (403 `machine_key_no_ssh`). hsulabd gives a MACHINE requester key no
-    owner or administrator pseudo-grant and no SSH on any machine; it matches its owner's grants for service access
-    only.
+  - A MACHINE device key gets no certificate (403 `machine_key_no_ssh`). hsulabd lets a MACHINE requester key forward
+    only to declared services: on the owner's other personal machines, and through the owner's user and role grants
+    with `FORWARD`. Arbitrary ports (`ownerAnyPort`), SSH, administrator access and owner access to lab machines are
+    refused (12.24).
 - **Wire.**
   - hsulabd: no `PortalKeyPin` frames. `DirectoryStatus` is no longer used and may be dropped.
   - CLI: send `deviceKeyId` with every certificate request.
@@ -3117,3 +3119,18 @@ Each limit has a regression test. None changes a message format.
   - hsulabd: AccessView entries leave `any_port`, `ssh` and `ssh_accounts` unset. Never send `DirectoryStatus`.
   - CLI and Portal: device-link codes are `XXXXX-XXXXX` (10 characters). `GET /device-link-requests/{code}`,
     `POST /device-keys/pending/{code}/link` and `GET /enrollments/by-code/{code}` can answer 429 after 10 misses.
+
+### 12.25 ReplayComplete ends the Welcome catch-up (2026-12-09, owner approved; protocol v0.17.0)
+
+- **Frame.** `Envelope.replay_complete` (field 39), relay to daemon: `ReplayComplete { uint64 feed_seq = 1; }`.
+- **When.** On every Welcome, a resume included, the relay replays the machine's state (`catchUp`): revocations,
+  reductions, account removals, the policy when it differs, machine settings, routes, pending commands and the
+  metrics mode. `ReplayComplete` is the last frame of that replay; every replayed frame comes before it on the control
+  stream.
+- **`feed_seq`.** The relay's feed position, read before the replayed state. The replay reflects every feed item up
+  to and including `feed_seq`. Later items may be in it too, and also arrive as live frames before or after
+  `ReplayComplete`, so applying them is idempotent as before.
+- **Not part of the replay.** The AccessView can arrive on its own, before or after `ReplayComplete`.
+- **Wire.** hsulabd treats `ReplayComplete` as the end of the replay, for example to rebuild its reduction overlay. It
+  no longer infers the end from `MachineSettings` or any other frame order. Connect: `go.mod` moves to protocol v0.17.0
+  (`TestReplayCompleteEndsCatchUp`).
