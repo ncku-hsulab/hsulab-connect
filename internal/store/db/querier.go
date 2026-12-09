@@ -66,7 +66,8 @@ type Querier interface {
 	DeleteMachineSessionsOverCap(ctx context.Context, keep int64) (int64, error)
 	DeleteRevokedSessionsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteRouteStateForMachine(ctx context.Context, machineID uuid.UUID) error
-	// Removes a change once Portal took it, unless it merged a newer change meanwhile (rev moved).
+	// Removes a machine change (bridge_outbox channel machine_change) once Portal took it, unless a newer change merged into
+	// it meanwhile (the payload moved).
 	DeleteSentMachineChange(ctx context.Context, arg DeleteSentMachineChangeParams) (int64, error)
 	DeleteSessionKeysExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Expiry job: drops tombstones whose removal reported a result, expired, or whose window ended.
@@ -225,8 +226,6 @@ type Querier interface {
 	// Who may see each machine now: its owner, and the people and roles of active grants with VIEW (the rule of
 	// ListMachinesVisibleToUser). Administrators are added by Portal. Removed machines have no row.
 	ListMachineAudiences(ctx context.Context, machineIds []uuid.UUID) ([]ListMachineAudiencesRow, error)
-	// The pending machine changes (P8), oldest first. Each row is one machine with its merged kinds.
-	ListMachineChanges(ctx context.Context, maxRows int32) ([]MachineChange, error)
 	ListMachineInfoMetrics(ctx context.Context) ([]ListMachineInfoMetricsRow, error)
 	// Machines with an accepted policy, for the services resync (PROTOCOL.md 6, P5).
 	ListMachinePolicyVersions(ctx context.Context) ([]ListMachinePolicyVersionsRow, error)

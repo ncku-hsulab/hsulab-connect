@@ -9,17 +9,15 @@ import (
 )
 
 // WakeChannel is the NOTIFY channel the wake triggers of db/migrations use. The payload is a topic: TopicFeed,
-// TopicMachineChange, TopicPortalSync, or TopicOutbox followed by the outbox channel. It carries no data; readers query as before.
+// TopicPortalSync, or TopicOutbox followed by the outbox channel. It carries no data; readers query as before.
 const WakeChannel = "connect_wake"
 
 // Wake topics.
 const (
 	// TopicFeed is notified when feed_items gets rows (the relay feed, PROTOCOL.md section 7).
 	TopicFeed = "feed"
-	// TopicOutbox prefixes the bridge_outbox channel that got rows: "outbox:notify", "outbox:machine_event".
+	// TopicOutbox prefixes the bridge_outbox channel that got rows: "outbox:notify", "outbox:machine_event", "outbox:machine_change".
 	TopicOutbox = "outbox:"
-	// TopicMachineChange is notified when machine_changes gets a change (P8, internal/machinechanges).
-	TopicMachineChange = "machine_change"
 	// TopicPortalSync is notified when a device-key revocation or a chain root changes (internal/portalsync sends them to Portal).
 	TopicPortalSync = "portal_sync"
 )

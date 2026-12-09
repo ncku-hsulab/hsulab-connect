@@ -1,4 +1,4 @@
-package machinechanges_test
+package notifybridge_test
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/machinechanges"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -56,20 +56,45 @@ func exec(t *testing.T, st *store.Store, sql string, args ...any) {
 	}
 }
 
-func pending(t *testing.T, st *store.Store) map[uuid.UUID]db.MachineChange {
+// pendingChange is one machine_change outbox row, decoded.
+type pendingChange struct {
+	MachineID uuid.UUID
+	Kinds     []string    `json:"kinds"`
+	UserIDs   []uuid.UUID `json:"userIds"`
+	RoleIDs   []uuid.UUID `json:"roleIds"`
+}
+
+func pending(t *testing.T, st *store.Store) map[uuid.UUID]pendingChange {
 	t.Helper()
-	rows, err := st.Queries().ListMachineChanges(context.Background(), 100)
+	rows, err := st.Pool().Query(context.Background(),
+		`SELECT machine_id, payload FROM bridge_outbox WHERE channel = 'machine_change' AND done_at IS NULL`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[uuid.UUID]db.MachineChange{}
-	for _, r := range rows {
-		out[r.MachineID] = r
+	defer rows.Close()
+	out := map[uuid.UUID]pendingChange{}
+	for rows.Next() {
+		var c pendingChange
+		var raw []byte
+		if err := rows.Scan(&c.MachineID, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		out[c.MachineID] = c
 	}
 	return out
 }
 
-func clearChanges(t *testing.T, st *store.Store) { exec(t, st, "DELETE FROM machine_changes") }
+// due makes every pending machine change due now (a change is due 300 ms after it is first noted).
+func due(t *testing.T, st *store.Store) {
+	exec(t, st, "UPDATE bridge_outbox SET next_attempt_at = now() WHERE channel = 'machine_change'")
+}
+
+func clearChanges(t *testing.T, st *store.Store) {
+	exec(t, st, "DELETE FROM bridge_outbox WHERE channel = 'machine_change'")
+}
 
 // TestTriggersNoteChanges: real changes of what pages show are noted once per machine with merged kinds; writes
 // that change nothing a page shows are not; grantees and requesters are noted with the change.
@@ -98,13 +123,13 @@ func TestTriggersNoteChanges(t *testing.T) {
 	g := insertGrant(t, st, m, friend, []string{"VIEW", "SSH"})
 	exec(t, st, "INSERT INTO machine_services (machine_id, name, protocol, port) VALUES ($1, 'ssh', 'TCP', 22)", m)
 	got = pending(t, st)
-	if !slices.Equal(got[m].Kinds, []string{"access", "services"}) || !slices.Contains(got[m].UserIds, friend) {
+	if !slices.Equal(got[m].Kinds, []string{"access", "services"}) || !slices.Contains(got[m].UserIDs, friend) {
 		t.Fatalf("grant and service: %+v", got[m])
 	}
 
 	clearChanges(t, st)
 	exec(t, st, "UPDATE machine_grants SET revoked_at = now(), revoked_by_id = $2 WHERE id = $1", g, owner)
-	if got := pending(t, st)[m]; !slices.Contains(got.UserIds, friend) || !slices.Equal(got.Kinds, []string{"access"}) {
+	if got := pending(t, st)[m]; !slices.Contains(got.UserIDs, friend) || !slices.Equal(got.Kinds, []string{"access"}) {
 		t.Fatalf("revoked grant names the former grantee: %+v", got)
 	}
 
@@ -120,8 +145,19 @@ func TestTriggersNoteChanges(t *testing.T) {
 	exec(t, st, `INSERT INTO pending_decisions (kind, machine_id, user_id, body, expires_at)
 		VALUES ('access_request', $1, $2, jsonb_build_object('deviceKeyId', $3::uuid, 'permissions', '["VIEW"]'::jsonb, 'reason', 'please'),
 		        now() + interval '1 hour')`, m, asker, key)
-	if got := pending(t, st)[m]; !slices.Contains(got.UserIds, asker) || !slices.Equal(got.Kinds, []string{"requests"}) {
+	if got := pending(t, st)[m]; !slices.Contains(got.UserIDs, asker) || !slices.Equal(got.Kinds, []string{"requests"}) {
 		t.Fatalf("request names the requester: %+v", got)
+	}
+
+	clearChanges(t, st)
+	// An owner reduction is an access change of the machine (the trigger that replaced machine_reductions').
+	if _, err := accesschange.Record(context.Background(), st.Queries(), accesschange.Change{
+		Kind: accesschange.KindDisableSSH, MachineID: m,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(t, st)[m]; !slices.Equal(got.Kinds, []string{"access"}) {
+		t.Fatalf("reduction noted as access: %+v", got)
 	}
 
 	clearChanges(t, st)
@@ -129,7 +165,7 @@ func TestTriggersNoteChanges(t *testing.T) {
 	clearChanges(t, st)
 	exec(t, st, "DELETE FROM machines WHERE id = $1", m)
 	got = pending(t, st)
-	if !slices.Contains(got[m].Kinds, "removed") || !slices.Contains(got[m].UserIds, owner) || !slices.Contains(got[m].UserIds, friend) {
+	if !slices.Contains(got[m].Kinds, "removed") || !slices.Contains(got[m].UserIDs, owner) || !slices.Contains(got[m].UserIDs, friend) {
 		t.Fatalf("removal names the owner and active grantees: %+v", got[m])
 	}
 }
@@ -139,13 +175,13 @@ func TestTriggersNoteChanges(t *testing.T) {
 func TestBuildAudience(t *testing.T) {
 	m, removed := uuid.New(), uuid.New()
 	owner, viewer, former, role := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	rows := []db.MachineChange{
-		{MachineID: m, Kinds: []string{"state", "access", "state"}, UserIds: []uuid.UUID{former, viewer}},
-		{MachineID: removed, Kinds: []string{"removed", "access"}, UserIds: []uuid.UUID{owner}},
+	rows := []notifybridge.PendingChange{
+		{MachineID: m, Kinds: []string{"state", "access", "state"}, UserIDs: []uuid.UUID{former, viewer}},
+		{MachineID: removed, Kinds: []string{"removed", "access"}, UserIDs: []uuid.UUID{owner}},
 	}
 	audiences := []db.ListMachineAudiencesRow{{MachineID: m, OwnerUserID: owner, UserIds: []uuid.UUID{viewer}, RoleIds: []uuid.UUID{role}}}
-	got := machinechanges.Build(rows, audiences, quiet)
-	want := []machinechanges.Change{
+	got := notifybridge.BuildMachineChanges(rows, audiences, quiet)
+	want := []notifybridge.Change{
 		{MachineID: m.String(), Kinds: []string{"access", "state"}, UserIDs: []string{owner.String(), viewer.String()}, RoleIDs: []string{role.String()}},
 		{MachineID: m.String(), Kinds: []string{"access"}, UserIDs: []string{former.String()}, RoleIDs: []string{}},
 		{MachineID: removed.String(), Kinds: []string{"access", "removed"}, UserIDs: []string{}, RoleIDs: []string{}},
@@ -168,14 +204,14 @@ func TestFlushDelivery(t *testing.T) {
 	exec(t, st, "UPDATE machines SET online = true WHERE id = ANY($1)", []uuid.UUID{a, b})
 
 	var mu sync.Mutex
-	var bodies []map[string][]machinechanges.Change
+	var bodies []map[string][]notifybridge.Change
 	status, retryAfter := http.StatusOK, ""
 	var during func()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != machinechanges.Path || r.Header.Get("Authorization") != "Bearer t" {
+		if r.URL.Path != notifybridge.MachineChangePath || r.Header.Get("Authorization") != "Bearer t" {
 			t.Errorf("request %s", r.URL.Path)
 		}
-		var body map[string][]machinechanges.Change
+		var body map[string][]notifybridge.Change
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
 		bodies = append(bodies, body)
@@ -190,8 +226,9 @@ func TestFlushDelivery(t *testing.T) {
 	}))
 	defer srv.Close()
 	clock := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	s := machinechanges.NewSender(st, notifybridge.NewBridge(srv.URL, "t"), quiet, func() time.Time { return clock })
+	s := notifybridge.NewMachineChangeSender(st, notifybridge.NewBridge(srv.URL, "t"), quiet, func() time.Time { return clock })
 
+	due(t, st)
 	// A change to b lands while the request is in flight: it is not lost.
 	during = func() { exec(t, st, "UPDATE machines SET transport = 'tcp' WHERE id = $1", b); during = nil }
 	next, err := s.Flush(context.Background())
@@ -204,14 +241,14 @@ func TestFlushDelivery(t *testing.T) {
 	if left := pending(t, st); len(left) != 1 || left[b].MachineID != b {
 		t.Fatalf("only the merged change stays: %+v", left)
 	}
-	if next != machinechanges.Pace {
+	if next != notifybridge.Pace {
 		t.Fatalf("more is pending, next try after the pace: %v", next)
 	}
-	if wait, _ := s.Flush(context.Background()); wait != machinechanges.Pace || len(bodies) != 1 {
+	if wait, _ := s.Flush(context.Background()); wait != notifybridge.Pace || len(bodies) != 1 {
 		t.Fatalf("the pace holds the next request: %v, %d", wait, len(bodies))
 	}
 
-	clock = clock.Add(machinechanges.Pace)
+	clock = clock.Add(notifybridge.Pace)
 	status, retryAfter = http.StatusTooManyRequests, "7"
 	if wait, _ := s.Flush(context.Background()); wait != 7*time.Second {
 		t.Fatalf("429 waits Retry-After: %v", wait)
@@ -234,7 +271,7 @@ func TestFlushDelivery(t *testing.T) {
 	if wait, _ := s.Flush(context.Background()); wait != 0 || len(pending(t, st)) != 0 {
 		t.Fatalf("delivered: %v %v", wait, pending(t, st))
 	}
-	clock = clock.Add(machinechanges.Pace)
+	clock = clock.Add(notifybridge.Pace)
 	if wait, _ := s.Flush(context.Background()); wait != 0 || len(bodies) != 4 {
 		t.Fatalf("nothing pending sends nothing: %d", len(bodies))
 	}

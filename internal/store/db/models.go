@@ -209,15 +209,6 @@ type MachineAuthorityChange struct {
 	DecidedAt       pgtype.Timestamptz
 }
 
-type MachineChange struct {
-	MachineID uuid.UUID
-	Kinds     []string
-	UserIds   []uuid.UUID
-	RoleIds   []uuid.UUID
-	Rev       int64
-	ChangedAt pgtype.Timestamptz
-}
-
 type MachineEnrollment struct {
 	ID                     uuid.UUID
 	UserID                 uuid.NullUUID

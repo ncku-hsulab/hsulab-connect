@@ -12,17 +12,18 @@ import (
 )
 
 const deleteSentMachineChange = `-- name: DeleteSentMachineChange :execrows
-DELETE FROM machine_changes WHERE machine_id = $1 AND rev = $2
+DELETE FROM bridge_outbox WHERE id = $1 AND channel = 'machine_change' AND payload = $2
 `
 
 type DeleteSentMachineChangeParams struct {
-	MachineID uuid.UUID
-	Rev       int64
+	ID      string
+	Payload []byte
 }
 
-// Removes a change once Portal took it, unless it merged a newer change meanwhile (rev moved).
+// Removes a machine change (bridge_outbox channel machine_change) once Portal took it, unless a newer change merged into
+// it meanwhile (the payload moved).
 func (q *Queries) DeleteSentMachineChange(ctx context.Context, arg DeleteSentMachineChangeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSentMachineChange, arg.MachineID, arg.Rev)
+	result, err := q.db.Exec(ctx, deleteSentMachineChange, arg.ID, arg.Payload)
 	if err != nil {
 		return 0, err
 	}
@@ -67,38 +68,6 @@ func (q *Queries) ListMachineAudiences(ctx context.Context, machineIds []uuid.UU
 			&i.OwnerUserID,
 			&i.UserIds,
 			&i.RoleIds,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMachineChanges = `-- name: ListMachineChanges :many
-SELECT machine_id, kinds, user_ids, role_ids, rev, changed_at FROM machine_changes ORDER BY changed_at, machine_id LIMIT $1
-`
-
-// The pending machine changes (P8), oldest first. Each row is one machine with its merged kinds.
-func (q *Queries) ListMachineChanges(ctx context.Context, maxRows int32) ([]MachineChange, error) {
-	rows, err := q.db.Query(ctx, listMachineChanges, maxRows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []MachineChange{}
-	for rows.Next() {
-		var i MachineChange
-		if err := rows.Scan(
-			&i.MachineID,
-			&i.Kinds,
-			&i.UserIds,
-			&i.RoleIds,
-			&i.Rev,
-			&i.ChangedAt,
 		); err != nil {
 			return nil, err
 		}

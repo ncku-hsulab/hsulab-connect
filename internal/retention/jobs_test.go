@@ -131,7 +131,7 @@ func TestGrantLifecycleNotifiesOnceEach(t *testing.T) {
 	if n := count(t, st, "SELECT count(*) FROM bridge_outbox WHERE id = $1", "connect.grant_ended:"+revoked.String()); n != 1 {
 		t.Fatalf("revoked grant_ended %d, want 1", n)
 	}
-	if n := count(t, st, "SELECT count(*) FROM bridge_outbox"); n != 3 {
+	if n := count(t, st, "SELECT count(*) FROM bridge_outbox WHERE channel = 'notify'"); n != 3 {
 		t.Fatalf("outbox rows %d, want 3", n)
 	}
 }

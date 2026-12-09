@@ -1,10 +1,7 @@
--- name: ListMachineChanges :many
--- The pending machine changes (P8), oldest first. Each row is one machine with its merged kinds.
-SELECT * FROM machine_changes ORDER BY changed_at, machine_id LIMIT @max_rows;
-
 -- name: DeleteSentMachineChange :execrows
--- Removes a change once Portal took it, unless it merged a newer change meanwhile (rev moved).
-DELETE FROM machine_changes WHERE machine_id = @machine_id AND rev = @rev;
+-- Removes a machine change (bridge_outbox channel machine_change) once Portal took it, unless a newer change merged into
+-- it meanwhile (the payload moved).
+DELETE FROM bridge_outbox WHERE id = @id AND channel = 'machine_change' AND payload = @payload;
 
 -- name: ListMachineAudiences :many
 -- Who may see each machine now: its owner, and the people and roles of active grants with VIEW (the rule of

@@ -361,10 +361,10 @@ Open dashboards update when a machine changes instead of polling. Connect tells 
 administrators, and each page refetches through the Connect API, which checks access again. No machine data crosses
 the bridge or reaches the browser on this path.
 
-- **Capture.** Triggers (migration `00023_machine_changes.sql`) note a change in `machine_changes`, one UNLOGGED row
-  per machine, kinds merged: `state` (online, transport, daemon version and OS, inventory, addresses, pending
+- **Capture.** Triggers (migrations 00023, 00043) note a change as one `bridge_outbox` row per machine, channel
+  `machine_change` (12.19), kinds merged: `state` (online, transport, daemon version and OS, inventory, addresses, pending
   command, auto update, name, kind, disabled, directory trust, host keys), `policy` (accepted or applied version),
-  `services`, `access` (grants, reductions, owner), `requests` (access requests; deletes by retention are not
+  `services`, `access` (grants, access changes of the machine such as reductions, owner), `requests` (access requests; deletes by retention are not
   noted), `accounts` (local accounts and account confirmations), `removed`. Writes that change none of these note
   nothing. A grantee whose grant changed or ended, the requester of a request and the owner of a removed machine are
   noted with the change; retention deleting an already ended grant is not a change.
@@ -374,8 +374,9 @@ the bridge or reaches the browser on this path.
   every member: their limited view (name, kind) has nothing a change would update.
 - **Body.** `{"changes":[{"machineId","kinds":[…],"userIds":[…],"roleIds":[…]}]}`, at most 200 changes, 1,000 user
   IDs and 100 role IDs per change (more are cut and logged), kinds from the list above.
-- **Delivery.** The sender wakes on `connect_wake` (`machine_change`), waits 300 ms for the rest of a burst, and
-  sends every pending machine in one request, at most one request a second. A row is deleted only if it did not
+- **Delivery.** A row is due 300 ms after its first change, so the rest of a burst merges into it. The sender
+  (`notifybridge.MachineChangeSender`, an outbox loop woken by `outbox:machine_change`) sends every due machine in one
+  request, at most one request a second. A row is deleted only if it did not
   merge a newer change during the send. 200: done. 400: a bug here, logged and dropped. 404/501 (Portal without
   P8): dropped, paused 10 minutes. 401/403: kept, paused 10 minutes. 429: `Retry-After`. Else backoff 1 s → 60 s.
   Rows are hints: a crash or a drop costs a refetch on the page's next focus or stream reconnect.
@@ -784,7 +785,7 @@ to grants bound to that key.
     - The revocation feed item carries `revokedAtChainSeq`.
   - **Lab genesis.** Approved: the signed join token gains `signers: [{userId, chainRootKeyId}]`. LAB genesis pins exactly that set. Connect redeems join tokens and validates that the signers are current admin chains.
   - **`GET /device-keys`.** Approved: it returns `userId`, `chainRootKeyId` and the link envelopes (root to each key), so the CLI can build genesis inputs.
-  - **Test database for workers.** The local container is `hsulab-connect-testdb` on `127.0.0.1:55439`, database `connect_test`. Read the password with `docker inspect` (it is a disposable local test container) and build `CONNECT_TEST_DATABASE_URL` from it. Never commit it.
+  - **Test database for workers.** `mise run ci` (tools/ci/run.sh) starts a disposable PostgreSQL 17 on a free port (or `CI_PG_PORT`), runs `mise run check` with `CONNECT_TEST_DATABASE_URL` set, and removes it. CI runs the same entry point. Run it before every push.
 - **S6 follow-ups (main agent, 2026-11-29). Implemented by the integration worker after S4 and S0b land.**
   - **Machine Noise key.** It is registered at enrollment, bound by genesis `noiseKeyId`, returned in machine detail and in the relay feed, and verified by clients against the genesis document.
   - **Requester identity in the Noise handshake.** The requester sends its chain proof, the device-link envelopes from its root to the device (which carry `noiseKey`), as the first Noise payload. The target verifies:
@@ -2953,3 +2954,24 @@ clock skew, and a zero time is never recent.
     is added.
 - **Wire.** Nothing changes for hsulabd. The dashboard and the CLI may send a chain root up to 10 minutes old instead
   of 5.
+
+### 12.19 Machine changes in the bridge outbox (2026-12-09, owner approved)
+
+P8 machine changes no longer have their own table, sender package and wake topic. They are one channel of the bridge
+outbox, `machine_change`, sent by the same outbox loop as `notify` and `machine_event`.
+
+- **Row.** One pending row per machine, id `machine_change:<machine id>`, payload
+  `{noted, kinds[], userIds[], roleIds[]}`.
+  - `connect_note_machine_change` (the trigger helper, unchanged signature) inserts the row due in 300 ms, or merges
+    into the pending one: kinds and people are unioned and `noted` moves.
+  - The sender deletes a row only when its payload is the one it sent. A change merged during the request stays.
+- **Sender.** `notifybridge.MachineChangeSender`. The P8 body, limits, audience rule, pace (1 request a second) and
+  status handling are unchanged (6.2).
+- **Durable now.** `machine_changes` was UNLOGGED. Outbox rows survive a crash; this costs a little WAL per change.
+- **Reductions notify again.** Migration 00040 dropped `machine_reductions` with its `access` trigger. Every access
+  change of a machine (an `access_changes` insert or clear with a `machine_id`) now notes `access`, including reductions
+  and expired grants.
+- **Wire.** Nothing changes for Portal, hsulabd or the CLI.
+- **Migration 00043** adds the channel, replaces `connect_note_machine_change`, adds the `access_changes` trigger, and
+  drops `machine_changes` and `machine_changes_rev`. Pending hints are dropped, not moved: they are hints, and pages
+  refetch on focus.
