@@ -19,6 +19,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -928,6 +929,9 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), UnsignedReason: "reset", Admins: admins,
 		})
 		if err != nil {
+			return internalErr(err)
+		}
+		if err := adminnotify.KeysRevoked(ctx, q, p.UserID, devicechain.RevokedKeyIDs(rows, policy.KeyIDFor(pub))); err != nil {
 			return internalErr(err)
 		}
 		// The root the reset replaces: the chainSeq 0 entry of the newest generation (nil on a first chain).

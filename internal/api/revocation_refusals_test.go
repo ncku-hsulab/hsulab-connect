@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
@@ -276,5 +278,119 @@ func TestRevocationPushCarriesSignedDocument(t *testing.T) {
 	}
 	if item.ChainSeq != 2 || item.HeadHash == "" || len(item.Envelope) == 0 || item.Reason != "" {
 		t.Fatalf("phone item %+v: want chainSeq 2, a head hash, the signed envelope, and no reason", item)
+	}
+}
+
+// linkDevice links a new CLI key to the chain at seq, signed by signer (a live key of the chain), and returns its row ID,
+// public and private key, and the link's payload (the next link's previous hash).
+func linkDevice(t *testing.T, f *fixture, u *user, signerPub ed25519.PublicKey, signerPriv ed25519.PrivateKey, seq uint64, prevPayload []byte, label string) (uuid.UUID, ed25519.PublicKey, ed25519.PrivateKey, []byte) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := policy.DeviceLink{
+		Type: policy.TypeDeviceLink, UserID: u.id.String(), ChainSeq: seq, PrevHash: policy.HashBase64URL(prevPayload),
+		NewKey:   policy.SignerRef{KeyID: policy.KeyIDFor(pub), Type: "ed25519", PublicKey: policy.EncodeBase64URL(pub), Label: label},
+		NoiseKey: policy.EncodeBase64URL(make([]byte, 32)), Label: label,
+	}
+	payload, err := jcs.Marshal(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(signerPub), Type: policy.KeyTypeEd25519, Public: signerPub}, signerPriv, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := f.call("POST", "/api/v1/device-keys", u.name, map[string]any{
+		"kind": "CLI", "label": label, "publicKey": policy.EncodeBase64URL(pub), "link": policy.NewEnvelope(payload, sig),
+	})
+	f.expect(res, http.StatusCreated, "link "+label)
+	var body struct {
+		ID string `json:"id"`
+	}
+	mustJSON(t, res.body, &body)
+	return uuid.MustParse(body.ID), pub, priv, payload
+}
+
+// previewTemplates reads the revoke preview of a key (with alsoRemoveApproved when asked): its templates by key ID, and the
+// chain proof the documents attach.
+func previewTemplates(t *testing.T, f *fixture, phoneID string, alsoRemove bool) (map[string]policy.KeyRevocation, []policy.ChainProof) {
+	t.Helper()
+	path := "/api/v1/device-keys/" + phoneID + "/revoke-preview"
+	if alsoRemove {
+		path += "?alsoRemoveApproved=true"
+	}
+	r := f.call("GET", path, "owner", nil)
+	f.expect(r, http.StatusOK, "preview")
+	var pre struct {
+		Documents []struct {
+			KeyID    string               `json:"keyId"`
+			Document policy.KeyRevocation `json:"document"`
+		} `json:"documents"`
+		Chains []policy.ChainProof `json:"chains"`
+	}
+	mustJSON(t, r.body, &pre)
+	out := map[string]policy.KeyRevocation{}
+	for _, d := range pre.Documents {
+		out[d.KeyID] = d.Document
+	}
+	return out, pre.Chains
+}
+
+// TestThreeKeyRevocationRefusals: on a chain root -> A -> B (B approved by A), revoking A plainly needs only A's document;
+// revoking A with alsoRemoveApproved needs A's and B's. A document for a key the revocation does not revoke is unexpected, and
+// a missing one is incomplete.
+func TestThreeKeyRevocationRefusals(t *testing.T) {
+	f := newFixture(t)
+	owner := f.users["owner"]
+	rootPayload, err := policy.DecodeBase64URL(owner.rootLink.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idA, pubA, privA, payloadA := linkDevice(t, f, owner, owner.pub, owner.priv, 1, rootPayload, "A")
+	idB, _, _, _ := linkDevice(t, f, owner, pubA, privA, 2, payloadA, "B")
+	_ = idB
+
+	plain, _ := previewTemplates(t, f, idA.String(), false)
+	all, chains := previewTemplates(t, f, idA.String(), true)
+	keyA := policy.KeyIDFor(pubA)
+	if len(plain) != 1 || len(all) != 2 {
+		t.Fatalf("plans: plain %d documents, with approved %d; want 1 and 2", len(plain), len(all))
+	}
+	docFor := func(keyID string, m map[string]policy.KeyRevocation) json.RawMessage {
+		d := m[keyID]
+		d.IssuedAt = policy.NewTimestamp(time.Now())
+		return signedEnvelope(t, owner, d, chains)
+	}
+	keyB := ""
+	for id := range all {
+		if id != keyA {
+			keyB = id
+		}
+	}
+	if keyB == "" {
+		t.Fatal("the approved device B is not in the plan")
+	}
+
+	// Unexpected: A's document is right, and B's is a document for a key the plain revocation does not revoke.
+	r := f.call("POST", "/api/v1/device-keys/"+idA.String()+"/revoke", "owner", map[string]any{
+		"documents": []json.RawMessage{docFor(keyA, plain), docFor(keyB, all)},
+	})
+	expectProblem(t, r, http.StatusUnprocessableEntity, "revocation_document_unexpected")
+
+	// Incomplete: alsoRemoveApproved revokes B too, and only A's document is given.
+	r = f.call("POST", "/api/v1/device-keys/"+idA.String()+"/revoke", "owner", map[string]any{
+		"alsoRemoveApproved": true, "documents": []json.RawMessage{docFor(keyA, all)},
+	})
+	expectProblem(t, r, http.StatusUnprocessableEntity, "revocation_documents_incomplete")
+
+	// Neither refusal revoked anything.
+	var live int
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM user_device_keys WHERE user_id = $1 AND revoked_at IS NULL", owner.id).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live != 3 {
+		t.Fatalf("live keys %d after refused revocations, want 3 (root, A, B)", live)
 	}
 }

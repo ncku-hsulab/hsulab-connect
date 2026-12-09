@@ -253,3 +253,17 @@ func feedGrantRevocation(ctx context.Context, q *db.Queries, admins accessview.A
 	}
 	return accessview.Recompute(ctx, q, admins, owners)
 }
+
+// RevokedKeyIDs returns the key IDs a RevokeChain call revoked, given the rows it returned: the live keys, except the
+// carried key (closed without a revocation, see RevokeOptions.Carry).
+func RevokedKeyIDs(rows []db.UserDeviceKey, carry string) []string {
+	var ids []string
+	for _, k := range rows {
+		id := policy.KeyIDFor(k.PublicKey)
+		if k.RevokedAt.Valid || id == carry {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}

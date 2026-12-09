@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"time"
 	"unicode"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -537,8 +536,12 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return err
 		}
-		if err := s.notifyAdminKeysRevoked(ctx, q, p.UserID, plan); err != nil {
-			return err
+		planIDs := make([]string, 0, len(plan))
+		for _, k := range plan {
+			planIDs = append(planIDs, policy.KeyIDFor(k.PublicKey))
+		}
+		if err := adminnotify.KeysRevoked(ctx, q, p.UserID, planIDs); err != nil {
+			return internalErr(err)
 		}
 		if err := s.audit(ctx, q, p.UserID, nil, "device_key.revoked", id.String(), map[string]any{
 			"revoked": len(revokedIDs), "grants": grantCount, "lost": opts.Lost,
@@ -625,39 +628,6 @@ func (s *Server) currentRosterState(ctx context.Context, q *db.Queries) (policy.
 		return policy.RosterState{}, nil
 	}
 	return rosterStateOf(*cur)
-}
-
-// notifyAdminKeysRevoked tells every current roster administrator about each revoked key of an administrator (now or
-// before) that the current roster does not list yet. The event ID carries the key, so each key notifies once per recipient.
-func (s *Server) notifyAdminKeysRevoked(ctx context.Context, q *db.Queries, userID uuid.UUID, keys []db.UserDeviceKey) error {
-	history, err := adminroster.AdminHistory(ctx, q)
-	if err != nil {
-		return internalErr(err)
-	}
-	if !history[userID.String()] {
-		return nil
-	}
-	roster, err := s.currentRosterState(ctx, q)
-	if err != nil {
-		return err
-	}
-	for _, k := range keys {
-		keyID := policy.KeyIDFor(k.PublicKey)
-		if slices.ContainsFunc(roster.RevokedSigners, func(e policy.RevokedSigner) bool { return e.KeyID == keyID }) {
-			continue
-		}
-		for _, a := range roster.Admins {
-			if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
-				ID:        fmt.Sprintf("%s:%s:%s", notifybridge.TopicAdminKeyRevoked, keyID, a.UserID),
-				Topic:     notifybridge.TopicAdminKeyRevoked,
-				Recipient: a.UserID,
-				Data:      map[string]any{"userId": userID.String(), "keyId": keyID},
-			}); err != nil {
-				return internalErr(err)
-			}
-		}
-	}
-	return nil
 }
 
 // revocationDocuments is what a client signs to revoke a key (with alsoRemoveApproved, the devices it approved too): one

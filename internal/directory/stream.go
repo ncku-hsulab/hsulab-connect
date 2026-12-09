@@ -37,6 +37,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
+	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminroster"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
@@ -545,8 +546,11 @@ func (c *Client) revokeAutomationChain(ctx context.Context, q *db.Queries, userI
 	if err != nil {
 		return err
 	}
-	_, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, UnsignedReason: "directory", Admins: admins})
+	rows, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, UnsignedReason: "directory", Admins: admins})
 	if err != nil {
+		return err
+	}
+	if err := adminnotify.KeysRevoked(ctx, q, userID, devicechain.RevokedKeyIDs(rows, "")); err != nil {
 		return err
 	}
 	if n == 0 {
