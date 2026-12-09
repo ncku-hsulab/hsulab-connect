@@ -354,7 +354,11 @@ func startRelayOn(t *testing.T, feed *fakeFeed, mutate func(*Config)) *testRelay
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	log := slog.New(slog.NewTextHandler(testLog{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	tl := &testLog{t: t}
+	// Registered first, so it runs last: a carrier goroutine that logs after Serve returned writes nowhere instead of
+	// panicking with "Log in goroutine after the test has completed".
+	t.Cleanup(tl.close)
+	log := slog.New(slog.NewTextHandler(tl, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r, err := New(cfg, log)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -376,12 +380,26 @@ func startRelayOn(t *testing.T, feed *fakeFeed, mutate func(*Config)) *testRelay
 	return tr
 }
 
-// testLog sends relay log lines to the test log.
-type testLog struct{ t *testing.T }
+// testLog sends relay log lines to the test log until the test ends.
+type testLog struct {
+	mu     sync.Mutex
+	t      *testing.T
+	closed bool
+}
 
-func (l testLog) Write(p []byte) (int, error) {
-	l.t.Log(string(bytes.TrimRight(p, "\n")))
+func (l *testLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.closed {
+		l.t.Log(string(bytes.TrimRight(p, "\n")))
+	}
 	return len(p), nil
+}
+
+func (l *testLog) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
 }
 
 // waitFor polls cond until it holds or the timeout ends the test.
