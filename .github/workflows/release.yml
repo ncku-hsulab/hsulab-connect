@@ -49,6 +49,7 @@ jobs:
         with:
           ref: refs/tags/${{ github.event.release.tag_name || inputs.version }}
           persist-credentials: false
+      # A successful main run may reuse CI evidence for this exact tree.
       - name: Require successful main CI for this exact release commit
         id: commit
         env:
@@ -57,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
-          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$commit" --limit 1 --json headSha,status,conclusion --jq '.[0] | [.headSha, .status, .conclusion] | @tsv')
+          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$commit" --status success --limit 1 --json headSha,status,conclusion --jq '.[0] | [.headSha, .status, .conclusion] | @tsv')
           [[ "$result" == "$commit"$'\tcompleted\tsuccess' ]] || { echo "Release requires successful main CI for $commit." >&2; exit 1; }
           printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
   image:

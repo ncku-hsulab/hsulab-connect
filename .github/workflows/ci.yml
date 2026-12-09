@@ -5,9 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -20,11 +22,39 @@ jobs:
     # Only the shared entry point runs here (AGENTS.md 「CI：推送前本機必須先綠」): `mise run ci` starts its own
     # disposable PostgreSQL on a free port, exactly as it does on a laptop.
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # Pinned mise installs Go, golangci-lint and the go tools declared in mise.toml.
+          fetch-depth: 2
+      - id: gate
+        uses: ./.github/actions/ci-gate
+        with:
+          not-docs: '^docs/PROTOCOL\.md$|^api/|^testdata/'
+      # Pinned mise installs Go, golangci-lint and the go tools declared in mise.toml (cached by the action).
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # same pin as hsulab-portal
+        if: steps.gate.outputs.mode == 'test'
         with:
           version: 2026.8.16
+      # Reuse modules, builds and eligible Go test results from successful runs.
+      - id: go-cache
+        if: steps.gate.outputs.mode == 'test'
+        shell: bash
+        run: |
+          printf 'build=%s\nmod=%s\nversion=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" "$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.gate.outputs.mode == 'test'
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.build }}
+            ${{ steps.go-cache.outputs.mod }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.version }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.version }}-
       - run: mise run ci
+        if: steps.gate.outputs.mode == 'test'
+
+      - uses: ./.github/actions/ci-record
+        if: steps.gate.outputs.mode == 'test' || steps.gate.outputs.mode == 'docs'
+        with:
+          tree: ${{ steps.gate.outputs.tree }}

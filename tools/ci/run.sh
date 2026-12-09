@@ -9,13 +9,22 @@ password="connect-ci-only"
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 
-publish="127.0.0.1::5432"
+# Let Docker pick a free port from a range outside the reserved local stack ports.
+publish="127.0.0.1:49152-55431:5432"
 if [ -n "${CI_PG_PORT:-}" ]; then
+  case "$CI_PG_PORT" in
+    3001|3002|5174|55432|32772|32773|59000)
+      echo "CI_PG_PORT belongs to another local stack" >&2
+      exit 1
+      ;;
+  esac
   publish="127.0.0.1:${CI_PG_PORT}:5432"
 fi
+# The database is disposable. Avoid flushing every test transaction to disk.
 docker run -d --rm --name "$name" \
   -e POSTGRES_USER=connect -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=connect_test \
-  -p "$publish" postgres:17-alpine >/dev/null
+  -p "$publish" postgres:17-alpine \
+  -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 port=$(docker port "$name" 5432/tcp | head -n1 | sed 's/.*://')
 
 for _ in $(seq 1 60); do
