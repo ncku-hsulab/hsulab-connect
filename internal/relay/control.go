@@ -145,8 +145,6 @@ func (r *Relay) welcome(c *carrier) {
 		RelayTime:     timestamppb.New(time.Now()),
 		LanCandidates: r.cfg.LANCandidates,
 		MaxStreams:    uint32(r.cfg.MaxStreamsPerMachine), //nolint:gosec // validated to 4096 at most
-		// targetHeader copies StreamHeader.ssh_account (PROTOCOL.md 12.28).
-		SshAccount: true,
 	}}})
 }
 

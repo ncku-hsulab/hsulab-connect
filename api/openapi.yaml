@@ -2445,7 +2445,7 @@ components:
       allOf:
         - {$ref: "#/components/schemas/Machine"}
         - type: object
-          required: [addresses, services, grants]
+          required: [addresses, services, grants, sshLogins, adminAccess]
           properties:
             services:
               type: array
@@ -2546,9 +2546,7 @@ components:
                 The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and
                 before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list;
                 forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the
-                daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a
-                Connect before v0.20.0.
-              x-omitempty: true
+                daemon has not reported it. Active reductions are in `reductions`.
               oneOf:
                 - type: "null"
                 - type: object
@@ -2656,7 +2654,7 @@ components:
 
     SshdStatus:
       type: object
-      required: [listening, hostKeys, accounts, loginAccounts, reportedAt]
+      required: [listening, hostKeys, accounts, loginAccounts, rootLogin, reportedAt]
       properties:
         listening: {type: boolean, description: "sshd accepts connections on 127.0.0.1:22."}
         hostKeys: {type: boolean, description: "The machine has SSH host keys."}
@@ -2684,7 +2682,7 @@ components:
           enum: [allowed, refused, null]
           description: >-
             Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when
-            the daemon did not report it (older than v0.20.0, or sshd -T failed). hsulabd never changes it.
+            the daemon has not reported it (sshd not listening, or sshd -T failed). hsulabd never changes it.
         reportedAt: {type: [string, "null"], format: date-time}
 
     MachinePolicySummary:
@@ -2997,7 +2995,7 @@ components:
 
     ActivitySession:
       type: object
-      required: [id, at, kind, person, service, device, deviceLabel, grantId, durationSec, bytesIn, bytesOut]
+      required: [id, at, kind, person, service, device, deviceLabel, grantId, account, durationSec, bytesIn, bytesOut]
       properties:
         id: {type: string, format: uuid}
         at: {type: string, format: date-time}
@@ -3007,7 +3005,7 @@ components:
         device: {type: [string, "null"]}
         deviceLabel: {type: [string, "null"], description: "Label of the device that the session used."}
         grantId: {type: [string, "null"], description: "The source the session came through: owner, admin (an administrator's login, PROTOCOL.md 12.28) or a grant ID."}
-        account: {type: [string, "null"], description: "SSH only: the local account the tunnel was bound to. Null for other kinds and for tunnels from clients before v0.20.0."}
+        account: {type: [string, "null"], description: "SSH only: the local account the tunnel was bound to. Null for other kinds."}
         durationSec: {type: [integer, "null"], minimum: 0, description: "Null while the session is open."}
         bytesIn: {type: integer, minimum: 0}
         bytesOut: {type: integer, minimum: 0}
@@ -3624,7 +3622,7 @@ components:
 
     SshCertificateRequest:
       type: object
-      required: [machineId, publicKey, deviceKeyId]
+      required: [machineId, publicKey, deviceKeyId, account]
       properties:
         machineId: {type: string, format: uuid}
         publicKey:
@@ -3637,8 +3635,7 @@ components:
           description: >-
             The one local account the certificate is for (PROTOCOL.md 12.28). The certificate then carries only it, from the
             first source that allows it: owner, the caller's grants, the administrators' accounts. The key ID names that
-            source. 403 `ssh_account_not_granted` when no source allows it. Without it, the answer of clients before
-            v0.20.0: the first source with any account (administrators first on a lab machine).
+            source. 403 `ssh_account_not_granted` when no source allows it; 400 `account_required` without it.
 
     SshCertificate:
       type: object

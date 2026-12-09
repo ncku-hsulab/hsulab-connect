@@ -67,7 +67,7 @@ func TestPersonalAdminSSH(t *testing.T) {
 
 	// Nothing opens without the owner's signature: an administrator gets no certificate on a personal machine whose
 	// policy lists no administrator account, and cannot sign one for themselves.
-	expectProblem(t, f.certFor("admin", gpu, pub, "", nil), http.StatusForbidden, "ssh_not_granted")
+	expectProblem(t, f.certFor("admin", gpu, pub, "bob", nil), http.StatusForbidden, "ssh_not_granted")
 	expectProblem(t, f.call("GET", "/api/v1/machines/"+gpu.String()+"/policy/draft", "admin", nil), http.StatusForbidden, "not_a_signer")
 	version, head, doc := f.draftOf("owner", gpu)
 	doc.Version, doc.PrevHash, doc.IssuedAt = uint64(version), head, policy.NewTimestamp(time.Now())
@@ -78,26 +78,21 @@ func TestPersonalAdminSSH(t *testing.T) {
 
 	// Forward on gives no SSH.
 	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { policy.SetAdminForward(p, true) }), http.StatusCreated, "forward on")
-	expectProblem(t, f.certFor("admin", gpu, pub, "", nil), http.StatusForbidden, "ssh_not_granted")
+	expectProblem(t, f.certFor("admin", gpu, pub, "bob", nil), http.StatusForbidden, "ssh_not_granted")
 
 	// Admin SSH as bob, signed by the owner. Forward stays as it was.
 	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { policy.SetAdminAccounts(p, []string{"bob"}) }), http.StatusCreated, "admin ssh bob")
-	c := f.mustCert("admin", gpu, pub, "")
-	if !slices.Equal(c.Principals, []string{"bob"}) || !strings.Contains(c.KeyID, ":admin:") {
+	if c := f.mustCert("admin", gpu, pub, "bob"); !slices.Equal(c.Principals, []string{"bob"}) || !strings.Contains(c.KeyID, ":admin:") {
 		t.Fatalf("admin certificate %+v", c)
-	}
-	if c := f.mustCert("admin", gpu, pub, "bob"); !slices.Equal(c.Principals, []string{"bob"}) {
-		t.Fatalf("account certificate %+v", c)
 	}
 	// Root only when the policy lists it.
 	expectProblem(t, f.certFor("admin", gpu, pub, "root", nil), http.StatusForbidden, "ssh_account_not_granted")
 
 	// A non-administrator does not benefit from the administrators' accounts.
-	expectProblem(t, f.certFor("member", gpu, pub, "", nil), http.StatusForbidden, "ssh_not_granted")
 	expectProblem(t, f.certFor("member", gpu, pub, "bob", nil), http.StatusForbidden, "ssh_not_granted")
 	// Nor does an administrator in a weak session (email code sign-in).
 	weak := map[string]string{"Authorization": "Bearer " + f.token("admin", func(c map[string]any) { c["amr"] = []string{"email"} })}
-	expectProblem(t, f.certFor("admin", gpu, pub, "", weak), http.StatusForbidden, "ssh_not_granted")
+	expectProblem(t, f.certFor("admin", gpu, pub, "bob", weak), http.StatusForbidden, "ssh_not_granted")
 
 	// Root on: the certificate for root names the admin source. Ownership does not move.
 	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { policy.SetAdminRoot(p, true) }), http.StatusCreated, "root on")
@@ -135,7 +130,7 @@ func TestPersonalAdminSSH(t *testing.T) {
 
 	// Admin SSH off: nothing through the admin source.
 	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { policy.SetAdminAccounts(p, nil) }), http.StatusCreated, "admin ssh off")
-	expectProblem(t, f.certFor("admin", gpu, pub, "", nil), http.StatusForbidden, "ssh_not_granted")
+	expectProblem(t, f.certFor("admin", gpu, pub, "bob", nil), http.StatusForbidden, "ssh_not_granted")
 
 	// The administrator role ends: no certificate, even where the policy still lets administrators in.
 	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { policy.SetAdminAccounts(p, []string{"bob"}) }), http.StatusCreated, "admin ssh bob again")
@@ -198,9 +193,9 @@ func TestPersonalAdminSourcesStaySeparate(t *testing.T) {
 	expectProblem(t, f.certFor("admin", gpu, pub, "bob", nil), http.StatusForbidden, "ssh_account_not_granted")
 }
 
-// TestLabAdminLegacyAnswerUnchanged: a request without an account on a lab machine still gets the administrators'
-// accounts first, as clients before v0.20.0 expect.
-func TestLabAdminLegacyAnswerUnchanged(t *testing.T) {
+// TestCertificateNeedsAnAccount: a certificate is always for one named account (PROTOCOL.md 12.28); a request without
+// one is refused, and with one an administrator on a lab machine gets root through the admin source.
+func TestCertificateNeedsAnAccount(t *testing.T) {
 	st := storetest.Open(t)
 	authority, err := sshca.Open(t.Context(), st, bytes.Repeat([]byte{9}, 32), true, nil)
 	if err != nil {
@@ -216,7 +211,8 @@ func TestLabAdminLegacyAnswerUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := f.mustCert("admin", pve, pub, ""); !slices.Equal(c.Principals, []string{"root"}) || !strings.Contains(c.KeyID, ":admin:") {
-		t.Fatalf("lab legacy %+v", c)
+	expectProblem(t, f.certFor("admin", pve, pub, "", nil), http.StatusBadRequest, "account_required")
+	if c := f.mustCert("admin", pve, pub, "root"); !slices.Equal(c.Principals, []string{"root"}) || !strings.Contains(c.KeyID, ":admin:") {
+		t.Fatalf("lab administrator %+v", c)
 	}
 }

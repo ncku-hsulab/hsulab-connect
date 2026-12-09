@@ -1769,7 +1769,7 @@ type AccountRemovalStatusStatus string
 
 // ActivitySession defines model for ActivitySession.
 type ActivitySession struct {
-	// Account SSH only: the local account the tunnel was bound to. Null for other kinds and for tunnels from clients before v0.20.0.
+	// Account SSH only: the local account the tunnel was bound to. Null for other kinds.
 	Account  *string   `json:"account"`
 	At       time.Time `json:"at"`
 	BytesIn  int       `json:"bytesIn"`
@@ -2144,7 +2144,7 @@ type EnrollmentStatus string
 type EnrollmentApproval struct {
 	Addresses []string `json:"addresses"`
 
-	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a Connect before v0.20.0.
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon has not reported it. Active reductions are in `reductions`.
 	AdminAccess *struct {
 		Accounts   []string                                `json:"accounts"`
 		Forward    bool                                    `json:"forward"`
@@ -2152,7 +2152,7 @@ type EnrollmentApproval struct {
 		Root       bool                                    `json:"root"`
 		RootLogin  *EnrollmentApprovalAdminAccessRootLogin `json:"rootLogin"`
 		SshEnabled bool                                    `json:"sshEnabled"`
-	} `json:"adminAccess,omitempty"`
+	} `json:"adminAccess"`
 	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
 	Arch                 *string `json:"arch"`
 
@@ -2254,12 +2254,12 @@ type EnrollmentApproval struct {
 	SshLogin *SshLogin `json:"sshLogin"`
 
 	// SshLogins Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators' accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
-	SshLogins *[]struct {
+	SshLogins []struct {
 		Accounts        []string                          `json:"accounts"`
 		GrantId         string                            `json:"grantId"`
 		SameNameDefault bool                              `json:"sameNameDefault"`
 		Source          EnrollmentApprovalSshLoginsSource `json:"source"`
-	} `json:"sshLogins,omitempty"`
+	} `json:"sshLogins"`
 
 	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
 	Sshd      *SshdStatus                  `json:"sshd"`
@@ -2508,7 +2508,7 @@ type MachineAccount struct {
 type MachineByName struct {
 	Addresses []string `json:"addresses"`
 
-	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a Connect before v0.20.0.
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon has not reported it. Active reductions are in `reductions`.
 	AdminAccess *struct {
 		Accounts   []string                           `json:"accounts"`
 		Forward    bool                               `json:"forward"`
@@ -2516,7 +2516,7 @@ type MachineByName struct {
 		Root       bool                               `json:"root"`
 		RootLogin  *MachineByNameAdminAccessRootLogin `json:"rootLogin"`
 		SshEnabled bool                               `json:"sshEnabled"`
-	} `json:"adminAccess,omitempty"`
+	} `json:"adminAccess"`
 	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
 	Arch                 *string `json:"arch"`
 
@@ -2614,12 +2614,12 @@ type MachineByName struct {
 	SshLogin *SshLogin `json:"sshLogin"`
 
 	// SshLogins Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators' accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
-	SshLogins *[]struct {
+	SshLogins []struct {
 		Accounts        []string                     `json:"accounts"`
 		GrantId         string                       `json:"grantId"`
 		SameNameDefault bool                         `json:"sameNameDefault"`
 		Source          MachineByNameSshLoginsSource `json:"source"`
-	} `json:"sshLogins,omitempty"`
+	} `json:"sshLogins"`
 
 	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
 	Sshd      *SshdStatus             `json:"sshd"`
@@ -2672,7 +2672,7 @@ type MachineCommandAccepted struct {
 type MachineDetail struct {
 	Addresses []string `json:"addresses"`
 
-	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon did not report it (older than v0.20.0). Active reductions are in `reductions`. Absent from a Connect before v0.20.0.
+	// AdminAccess The administrator controls read from the signed policy (PROTOCOL.md 12.28), or null in limited views and before a policy is stored. accounts are adminsAllowed.sshAccounts without root; root is root in that list; forward is adminsAllowed.tunnel. rootLogin is the daemon's sshd report: allowed, refused, or null when the daemon has not reported it. Active reductions are in `reductions`.
 	AdminAccess *struct {
 		Accounts   []string                           `json:"accounts"`
 		Forward    bool                               `json:"forward"`
@@ -2680,7 +2680,7 @@ type MachineDetail struct {
 		Root       bool                               `json:"root"`
 		RootLogin  *MachineDetailAdminAccessRootLogin `json:"rootLogin"`
 		SshEnabled bool                               `json:"sshEnabled"`
-	} `json:"adminAccess,omitempty"`
+	} `json:"adminAccess"`
 	AppliedPolicyVersion *int64  `json:"appliedPolicyVersion"`
 	Arch                 *string `json:"arch"`
 
@@ -2775,12 +2775,12 @@ type MachineDetail struct {
 	SshLogin *SshLogin `json:"sshLogin"`
 
 	// SshLogins Every source of the caller's SSH access, each with its own accounts (PROTOCOL.md 12.28): owner, grant (the caller's user and role grants; grantId is the grant a tunnel names) and admin (the administrators' accounts, where the policy's signers allowed them). Empty when the caller has no SSH access.
-	SshLogins *[]struct {
+	SshLogins []struct {
 		Accounts        []string                     `json:"accounts"`
 		GrantId         string                       `json:"grantId"`
 		SameNameDefault bool                         `json:"sameNameDefault"`
 		Source          MachineDetailSshLoginsSource `json:"source"`
-	} `json:"sshLogins,omitempty"`
+	} `json:"sshLogins"`
 
 	// Sshd The daemon's latest sshd report, or null before the first one or when the caller may neither see details nor log in (PROTOCOL.md 12.5).
 	Sshd      *SshdStatus             `json:"sshd"`
@@ -3217,8 +3217,8 @@ type SshCertificate struct {
 
 // SshCertificateRequest defines model for SshCertificateRequest.
 type SshCertificateRequest struct {
-	// Account The one local account the certificate is for (PROTOCOL.md 12.28). The certificate then carries only it, from the first source that allows it: owner, the caller's grants, the administrators' accounts. The key ID names that source. 403 `ssh_account_not_granted` when no source allows it. Without it, the answer of clients before v0.20.0: the first source with any account (administrators first on a lab machine).
-	Account *string `json:"account,omitempty"`
+	// Account The one local account the certificate is for (PROTOCOL.md 12.28). The certificate then carries only it, from the first source that allows it: owner, the caller's grants, the administrators' accounts. The key ID names that source. 403 `ssh_account_not_granted` when no source allows it; 400 `account_required` without it.
+	Account string `json:"account"`
 
 	// DeviceKeyId A device key or a terminal key (`TerminalKeyRegistered.id`).
 	DeviceKeyId openapi_types.UUID `json:"deviceKeyId"`
@@ -3259,11 +3259,11 @@ type SshdStatus struct {
 	LoginAccounts *[]string  `json:"loginAccounts"`
 	ReportedAt    *time.Time `json:"reportedAt"`
 
-	// RootLogin Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when the daemon did not report it (older than v0.20.0, or sshd -T failed). hsulabd never changes it.
+	// RootLogin Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when the daemon has not reported it (sshd not listening, or sshd -T failed). hsulabd never changes it.
 	RootLogin *SshdStatusRootLogin `json:"rootLogin"`
 }
 
-// SshdStatusRootLogin Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when the daemon did not report it (older than v0.20.0, or sshd -T failed). hsulabd never changes it.
+// SshdStatusRootLogin Whether sshd's effective configuration lets root log in with a certificate (sshd -T permitrootlogin). Null when the daemon has not reported it (sshd not listening, or sshd -T failed). hsulabd never changes it.
 type SshdStatusRootLogin string
 
 // TerminalKeyRegistered defines model for TerminalKeyRegistered.

@@ -73,12 +73,8 @@ github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsRe
 github.com/mattn/go-isatty v0.0.24/go.mod h1:nMCL3Zebbrt45jsMDgnfIwz6ydEQApk5oEI3HqDio6A=
 github.com/mfridman/interpolate v0.2.0 h1:HM9ID8p6CUxoMJX+fECOtGQ2Mu7TW/GIMPyu48nnvUg=
 github.com/mfridman/interpolate v0.2.0/go.mod h1:8SfDy95IaPNnIokZh9mvIppmc3fGl8fx+Gu7uusuO9Q=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.19.0 h1:oJ068oFvziG8NeCRW7niCbz6x0kVyqxYzRlEP/5FSr4=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.19.0/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.19.1-0.20261209170816-495fb0f89260 h1:uZTCw1BrkbtdBsjHZ1hdQs59kJpkSuQNPfYlXA9X/nU=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.19.1-0.20261209170816-495fb0f89260/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.19.1-0.20261209172138-52ec98145268 h1:BssBT6DIuGgCWbt0k1n6VOMKziWvdok++yCwWU2gJX4=
-github.com/ncku-hsulab/hsulab-connect-protocol v0.19.1-0.20261209172138-52ec98145268/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
+github.com/ncku-hsulab/hsulab-connect-protocol v0.19.1-0.20261209182238-e10f3f96ca06 h1:uhcZQQDzmxczzg2iUZ230ojbG1RlptD1SGmavuYc6Nk=
+github.com/ncku-hsulab/hsulab-connect-protocol v0.19.1-0.20261209182238-e10f3f96ca06/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
 github.com/ncruces/go-sqlite3 v0.32.0 h1:hNBUXp88LrfQCsuyXLqWTbTUG35sUuktDsqhhgHvU20=
 github.com/ncruces/go-sqlite3 v0.32.0/go.mod h1:MIWTK60ONDl0oVY073zYvJP21C3Dly6P9bxVpgkLwdQ=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=

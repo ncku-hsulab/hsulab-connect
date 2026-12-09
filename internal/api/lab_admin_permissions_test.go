@@ -96,7 +96,7 @@ func TestLabAdminSSHIsListedInPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r = f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String()})
+	r = f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String(), "account": "root"})
 	f.expect(r, http.StatusOK, "admin certificate")
 
 	// The policy stops offering admin logins (a new signed version): the display goes with the decision.
@@ -110,7 +110,7 @@ func TestLabAdminSSHIsListedInPermissions(t *testing.T) {
 	if got := listedPermissions(t, r, "pve"); len(got) != 0 {
 		t.Fatalf("admin list pve permissions without admin logins = %v, want none", got)
 	}
-	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String()}),
+	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "admin", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["admin"].dkID.String(), "account": "root"}),
 		http.StatusForbidden, "ssh_not_granted")
 
 	// Restore the admin logins for the member and personal-machine checks below.

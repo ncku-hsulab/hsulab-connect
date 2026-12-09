@@ -33,7 +33,7 @@ func TestDeviceKeyCertificateNamesSHA256KeyID(t *testing.T) {
 	}
 	owner := f.users["owner"]
 	r := f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
-		"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": owner.dkID.String(),
+		"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": owner.dkID.String(), "account": "owner",
 	})
 	f.expect(r, http.StatusOK, "device-key certificate")
 	var cert struct {

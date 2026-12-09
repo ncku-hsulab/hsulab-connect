@@ -3256,9 +3256,8 @@ whether root is allowed. Ownership stays with the owner, and nothing opens witho
     `adminsAllowed.sshAccounts` under the `admin` pseudo-grant wherever the signed policy lists them. Old policies read as
     signed: lab machines `["root"]`, personal `[]`. Production had no personal machine with administrator accounts when this
     shipped.
-  - `POST /ssh/certificates` takes an optional `account`. The certificate then carries only that account, from the first
-    source that allows it (owner, the caller's grants, the administrators), and the key ID names that source. Without
-    it, the answer is the one older clients got (`legacyLogin`).
+  - `POST /ssh/certificates` requires `account`. The certificate carries only that account, from the first source that
+    allows it (owner, the caller's grants, the administrators), and the key ID names that source.
   - `MachineDetail.sshLogins` lists every source with its accounts. `adminAccess` reads the four controls and the
     daemon's `rootLogin`. `sshd.rootLogin` is the daemon's report.
   - Certificates and their sources are audited as before (`ssh.certificate`, with `source`). Session reports carry the
@@ -3266,16 +3265,17 @@ whether root is allowed. Ownership stays with the owner, and nothing opens witho
   - `admin_removed` is a global access change, recorded and cleared in one transaction, for a trusted administrator who
     stays ACTIVE but is no longer one (migration 00047). The relay ends the person's `admin` streams on every machine and
     pushes the directory proof to the online daemons. Their grant and owner streams stay.
-- **Relay.** It copies `StreamHeader.ssh_account` to the target (the prologue binds it) and sets `Welcome.ssh_account`.
-  It reports the account in session reports.
+- **Relay.** It copies `StreamHeader.ssh_account` to the target (the prologue binds it) and reports it in session
+  reports.
 - **hsulabd (hsulab-cli).**
-  - A tunnel records its account, and the principals helper accepts only that login name.
+  - Every SSH stream names its account (`StreamHeader.ssh_account`, required); one without it is refused. The tunnel
+    records it, and the principals helper accepts only that login name.
   - Rechecks keep a bound tunnel exactly while `(grant, account)` is allowed. Closing root ends `(admin, root)` tunnels
     only, closing administrator SSH ends `admin` tunnels only, and an individual grant is never touched by either.
-  - An unbound tunnel (a client before v0.20.0) is closed when any account its source allowed at open is taken away
-    (conservative).
   - `SshdStatus.root_login` reports `sshd -T` `permitrootlogin` for root. Portal offers root only when it is `allowed`.
     hsulabd never changes sshd for it.
+- **Versions.** No compatibility with earlier releases: the CLI, hsulabd, the web terminal (protocol v0.20.0), Connect
+  and Portal ship together, and SSH needs all of them at this release or later.
 - **Not supported.**
   - Administrator access has no expiry (`adminsAllowed` has no `expiresAt`); it lasts until it is turned off.
   - An unsigned reduction is not acknowledged by the daemon, so clients show it as sent, not applied.

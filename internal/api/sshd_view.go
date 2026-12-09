@@ -65,7 +65,7 @@ func isSigner(doc policy.MachinePolicy, userID string) bool {
 }
 
 // sshLoginJSON is MachineDetail.sshLogin and sshLogins. sshLogin is the accounts a certificate requested without an
-// account would carry (legacyLogin), and whether they are the same-name default; nil when the caller has no SSH
+// account would carry (defaultLogin), and whether they are the same-name default; nil when the caller has no SSH
 // access. sshLogins lists every source separately (PROTOCOL.md 12.28), so a person who is both an administrator and a
 // grantee sees where each account comes from. logins are all accounts of all sources.
 func sshLoginJSON(a access, now time.Time) (any, []string, []map[string]any) {
@@ -90,7 +90,7 @@ func sshLoginJSON(a access, now time.Time) (any, []string, []map[string]any) {
 		all = append(all, accounts...)
 		sources = append(sources, map[string]any{"source": src.Source, "grantId": src.GrantID, "accounts": accounts, "sameNameDefault": src.SameName})
 	}
-	login := legacyLogin(a, found)
+	login := defaultLogin(a, found)
 	accounts := login.Accounts
 	if accounts == nil {
 		accounts = []string{}

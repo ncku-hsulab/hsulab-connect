@@ -110,7 +110,7 @@ const SSHCertificatesPerHour = 600
 // createSSHCertificate handles POST /ssh/certificates: a one-hour user certificate whose principals come from the
 // signed policy and one source of the caller's access (loginSources). Administrators get the policy's
 // adminsAllowed.sshAccounts under the "admin" pseudo-grant on any machine whose signers allowed it (PROTOCOL.md 12.28).
-// With account, the certificate carries that one account from the first source that allows it.
+// The certificate carries the one account the request names, from the first source that allows it.
 func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		MachineID   string `json:"machineId"`
@@ -125,6 +125,10 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 	machineID, err := uuid.Parse(body.MachineID)
 	if err != nil {
 		s.fail(w, notFound())
+		return
+	}
+	if body.Account == "" {
+		s.fail(w, badRequest("account_required", "name the one local account the certificate is for"))
 		return
 	}
 	if s.ssh == nil {
@@ -182,9 +186,9 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 }
 
 // sshLoginFor decides what the caller may log in as on machineID with a Portal certificate: the owner's, a grant's,
-// or the administrators' accounts (loginSources). account names the one account the certificate is for; empty keeps
-// the answer of clients before v0.20.0 (legacyLogin). POST /ssh/certificates and POST /terminal-keys share it, so a
-// browser terminal never reaches a machine the CLI could not.
+// or the administrators' accounts (loginSources). account names the one account the certificate is for; empty (POST
+// /terminal-keys) only asks whether the caller may log in at all (defaultLogin). POST /ssh/certificates and POST
+// /terminal-keys share it, so a browser terminal never reaches a machine the CLI could not.
 func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, machineID uuid.UUID, account string) (db.Machine, sshLogin, error) {
 	m, err := q.GetMachine(ctx, machineID)
 	if err != nil {
@@ -221,7 +225,7 @@ func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, ma
 		}
 		return m, login, nil
 	}
-	login := legacyLogin(a, sources)
+	login := defaultLogin(a, sources)
 	if len(login.Accounts) == 0 {
 		return db.Machine{}, sshLogin{}, unprocessable("no_principals", "no local account is allowed for this caller")
 	}
@@ -270,9 +274,9 @@ func loginForAccount(sources []sshLogin, account string) (sshLogin, bool) {
 	return sshLogin{}, false
 }
 
-// legacyLogin is the answer for a request without an account (clients before v0.20.0): on a lab machine the
-// administrators' login wins, as before; otherwise the first source that has any account, in precedence order.
-func legacyLogin(a access, sources []sshLogin) sshLogin {
+// defaultLogin is the caller's default login (MachineDetail.sshLogin): on a lab machine the administrators' login
+// wins; otherwise the first source that has any account, in precedence order.
+func defaultLogin(a access, sources []sshLogin) sshLogin {
 	if a.machine.Kind == kindLab {
 		for _, src := range sources {
 			if src.Source == sourceAdmin {
