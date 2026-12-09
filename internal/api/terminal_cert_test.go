@@ -44,7 +44,7 @@ func TestTerminalCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := sf.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{"machineId": machine, "publicKey": pub, "deviceKeyId": reg.ID})
+	r := sf.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{"machineId": machine, "publicKey": pub, "deviceKeyId": reg.ID, "account": "owner"})
 	sf.expect(r, http.StatusOK, "terminal certificate")
 	var cert struct {
 		Certificate string `json:"certificate"`

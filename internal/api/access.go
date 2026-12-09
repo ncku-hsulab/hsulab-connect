@@ -108,13 +108,15 @@ func isOwner(m db.Machine, user uuid.UUID) bool {
 // labAdmin is true for a current administrator on a lab machine.
 func (a access) labAdmin() bool { return a.admin && a.machine.Kind == kindLab }
 
-// adminLogin is the root-style login an administrator gets on a lab machine: the signed policy's
-// adminsAllowed.sshAccounts under the "admin" pseudo-grant. ok is false when the policy offers none.
+// adminLogin is the login a current administrator gets on a machine whose signed policy lets administrators log in:
+// adminsAllowed.sshAccounts under the "admin" pseudo-grant, on a lab machine or on a personal machine whose owner
+// signed it (PROTOCOL.md 12.28). ok is false for anyone else, and when the policy offers none. Root is one of those
+// accounts only when the policy lists it.
 func adminLogin(a access, doc policy.MachinePolicy) (sshLogin, bool) {
-	if !a.labAdmin() || !offersAdminLogins(doc) {
+	if !a.admin || !offersAdminLogins(doc) {
 		return sshLogin{}, false
 	}
-	return sshLogin{GrantID: "admin", Accounts: dedupe(doc.AdminsAllowed.SSHAccounts)}, true
+	return sshLogin{GrantID: "admin", Accounts: dedupe(doc.AdminsAllowed.SSHAccounts), Source: sourceAdmin}, true
 }
 
 // loadAccess reads the machine and its grants and decides the caller's access.

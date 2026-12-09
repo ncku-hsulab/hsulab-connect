@@ -645,7 +645,7 @@ func validChange(rec changeRec) bool {
 		return rec.keyID != ""
 	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
 		return rec.grantID != "" && rec.machineID != ""
-	case accesschange.KindUserDisabled:
+	case accesschange.KindUserDisabled, accesschange.KindAdminRemoved:
 		return rec.userID != ""
 	case accesschange.KindMachineRemoved:
 		return rec.machineID != ""
@@ -675,6 +675,15 @@ func (r *Relay) changeEffects(rec changeRec) []func() {
 		return []func(){func() {
 			r.hub.dropCarriers(func(c *carrier) bool { return c.client == clientCLI && c.userID == user }, goodbyeUserDisabled)
 			r.hub.cutPipes(func(pp *pipe) bool { return pp.userID == user }, goodbyeUserDisabled)
+		}}
+	case accesschange.KindAdminRemoved:
+		// A former administrator's streams under the "admin" pseudo-grant end on every machine; their own grants and the
+		// owner's streams stay. The daemons get the new directory proof now, so their principals indexes drop the person
+		// without waiting for the held snapshot to go stale (PROTOCOL.md 12.28).
+		match := adminPipesOf(rec.userID)
+		return []func(){func() {
+			r.hub.cutPipes(match, goodbyeReduced)
+			r.pushDirectoryProof()
 		}}
 	}
 	// A browser stream whose key ended with the owner's rights is cut as "reduced", the reason the browser shows.
@@ -732,9 +741,14 @@ func (r *Relay) changeMatch(rec changeRec) func(*pipe) bool {
 			return remove && p.kind == controlv1.StreamHeader_KIND_FORWARD && p.service == service
 		}
 	case accesschange.KindDisableAdmins:
-		return func(p *pipe) bool { return p.machineID == machineID && p.grantID == "admin" }
+		return func(p *pipe) bool { return p.machineID == machineID && p.grantID == adminGrant }
 	}
 	return nil
+}
+
+// adminPipesOf matches the open streams one user holds under the "admin" pseudo-grant, on any machine.
+func adminPipesOf(user string) func(*pipe) bool {
+	return func(p *pipe) bool { return p.userID == user && p.grantID == adminGrant }
 }
 
 // changeMessage is the control message a change sends its machine: a Revocation for the key and grant kinds (the daemon

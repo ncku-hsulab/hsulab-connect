@@ -106,7 +106,7 @@ func (r *Relay) reportSession(p *pipe, in, out uint64, ended time.Time) {
 	}
 	r.uplink.report(map[string]any{
 		"type": "session", "machineId": p.machineID, "sessionId": p.sessionID, "kind": kind, "service": p.service,
-		"userId": p.userID, "deviceKeyId": p.keyID, "grantId": p.grantID,
+		"userId": p.userID, "deviceKeyId": p.keyID, "grantId": p.grantID, "account": p.account,
 		"startedAt": p.startedAt.UTC().Format(time.RFC3339), "endedAt": ended.UTC().Format(time.RFC3339),
 		"bytesIn": in, "bytesOut": out,
 	})

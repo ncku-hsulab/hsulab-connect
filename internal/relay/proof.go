@@ -51,6 +51,22 @@ func (r *Relay) serveDirectoryProof(c *carrier) {
 	}()
 }
 
+// adminGrant is the pseudo-grant of administrator streams (PROTOCOL.md 12.7, 12.28).
+const adminGrant = "admin"
+
+// pushDirectoryProof sends the newest directory proof to every online daemon, unasked. The cached answer is dropped
+// first: the change that calls it was written in the transaction that stored the new proof.
+func (r *Relay) pushDirectoryProof() {
+	r.proofs.mu.Lock()
+	r.proofs.at = time.Time{}
+	r.proofs.mu.Unlock()
+	for _, id := range r.hub.onlineMachines() {
+		if c := r.hub.activeCarrier(id); c != nil {
+			r.serveDirectoryProof(c)
+		}
+	}
+}
+
 // proofBundle is the decoded answer, ready for the control messages.
 type proofBundle struct {
 	body      []byte

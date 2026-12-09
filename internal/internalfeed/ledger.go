@@ -116,6 +116,13 @@ func (h *handler) storeSession(ctx context.Context, q *db.Queries, machineID uui
 	if g := str(it, "grantId"); g != "" {
 		arg.GrantID = pgtype.Text{String: g, Valid: true}
 	}
+	// account is the local account an SSH tunnel was bound to (PROTOCOL.md 12.28); an unbound tunnel has none.
+	if acc := str(it, "account"); acc != "" {
+		if kind != "SSH" || !usernamePattern.MatchString(acc) {
+			return errBadReport
+		}
+		arg.Account = pgtype.Text{String: acc, Valid: true}
+	}
 	return q.UpsertMachineSession(ctx, arg)
 }
 

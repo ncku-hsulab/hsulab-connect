@@ -158,7 +158,7 @@ func TestByCodeShowsRequesterAndCertNotOfferedIsFree(t *testing.T) {
 	}
 	for i := 0; i < 25; i++ {
 		expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{
-			"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["owner"].dkID.String(),
+			"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["owner"].dkID.String(), "account": "owner",
 		}), http.StatusConflict, "portal_cert_not_offered")
 	}
 }

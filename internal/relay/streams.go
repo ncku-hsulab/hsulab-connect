@@ -64,9 +64,11 @@ type pipe struct {
 	userID        string
 	keyID         string
 	grantID       string
-	routeID       string
-	service       string
-	kind          controlv1.StreamHeader_Kind
+	// account is the SSH login account the tunnel is bound to (StreamHeader.ssh_account), empty when unbound.
+	account string
+	routeID string
+	service string
+	kind    controlv1.StreamHeader_Kind
 	// browser marks a stream from the relay's browser endpoint (PROTOCOL.md 12.8): it is audited and counted
 	// with transport "browser".
 	browser bool
@@ -186,6 +188,7 @@ func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *contro
 		userID:        c.userID,
 		keyID:         c.keyID,
 		grantID:       h.GetGrantId(),
+		account:       h.GetSshAccount(),
 		service:       h.GetService(),
 		kind:          kind,
 		client:        client,
@@ -195,14 +198,16 @@ func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *contro
 }
 
 // targetHeader is the header the target receives: the request's fields, the requester the relay
-// authenticated, and no target_machine_id. The Noise prologue binds exactly these fields.
+// authenticated, and no target_machine_id. The Noise prologue binds exactly these fields, the SSH login
+// account included (PROTOCOL.md 12.28).
 func targetHeader(h *controlv1.StreamHeader, userID, keyID string) *controlv1.StreamHeader {
 	return &controlv1.StreamHeader{
-		Kind:      h.GetKind(),
-		Service:   h.GetService(),
-		Port:      h.GetPort(),
-		GrantId:   h.GetGrantId(),
-		Requester: &controlv1.Requester{UserId: userID, DeviceKeyId: keyID},
+		Kind:       h.GetKind(),
+		Service:    h.GetService(),
+		Port:       h.GetPort(),
+		GrantId:    h.GetGrantId(),
+		Requester:  &controlv1.Requester{UserId: userID, DeviceKeyId: keyID},
+		SshAccount: h.GetSshAccount(),
 	}
 }
 

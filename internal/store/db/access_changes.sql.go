@@ -12,6 +12,50 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearChange = `-- name: ClearChange :many
+UPDATE access_changes SET cleared_at = server_time
+WHERE id = $1 AND cleared_at IS NULL
+RETURNING id, feed_seq, kind, machine_id, user_id, grant_id, key_id, target, reason, chain_seq, head_hash, envelope, actor_user_id, server_time, cleared_at
+`
+
+// An event change (admin_removed) is cleared in the transaction that records it: the live feed item reaches the relay,
+// and the snapshot does not replay it.
+func (q *Queries) ClearChange(ctx context.Context, id uuid.UUID) ([]AccessChange, error) {
+	rows, err := q.db.Query(ctx, clearChange, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AccessChange{}
+	for rows.Next() {
+		var i AccessChange
+		if err := rows.Scan(
+			&i.ID,
+			&i.FeedSeq,
+			&i.Kind,
+			&i.MachineID,
+			&i.UserID,
+			&i.GrantID,
+			&i.KeyID,
+			&i.Target,
+			&i.Reason,
+			&i.ChainSeq,
+			&i.HeadHash,
+			&i.Envelope,
+			&i.ActorUserID,
+			&i.ServerTime,
+			&i.ClearedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearReductionsAcceptedBefore = `-- name: ClearReductionsAcceptedBefore :many
 UPDATE access_changes SET cleared_at = now()
 WHERE machine_id = CAST($1 AS uuid) AND cleared_at IS NULL AND feed_seq < $2

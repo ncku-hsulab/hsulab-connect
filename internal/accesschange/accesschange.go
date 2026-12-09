@@ -34,6 +34,7 @@ const (
 	KindGrantRevoked   = "grant_revoked"   // a grant of one machine
 	KindGrantExpired   = "grant_expired"   // a grant whose time passed
 	KindUserDisabled   = "user_disabled"   // a directory user who left ACTIVE
+	KindAdminRemoved   = "admin_removed"   // a user who stopped being a trusted administrator (an event, cleared at once)
 	KindMachineRemoved = "machine_removed" // a machine removed from the account
 
 	KindDisableSSH           = "disable_ssh"
@@ -47,7 +48,7 @@ const (
 
 // Kinds lists every change kind.
 var Kinds = []string{
-	KindDeviceKey, KindSessionKey, KindGrantRevoked, KindGrantExpired, KindUserDisabled, KindMachineRemoved,
+	KindDeviceKey, KindSessionKey, KindGrantRevoked, KindGrantExpired, KindUserDisabled, KindAdminRemoved, KindMachineRemoved,
 	KindDisableSSH, KindDisablePortalCert, KindRemoveService, KindUnpublishRoute, KindDisableAdmins,
 	KindDisableSharedServer, KindRemoveGranteeAccount,
 }
@@ -204,6 +205,21 @@ func ClearUserDisabled(ctx context.Context, q *db.Queries, userID uuid.UUID) err
 	return feedCleared(ctx, q, rows)
 }
 
+// AdminRemoved records that userID stopped being a trusted administrator (PROTOCOL.md 12.28) and clears it at once:
+// the relay ends the user's open streams under the "admin" pseudo-grant and pushes the directory proof to the daemons
+// when the item arrives, and there is nothing to replay later. The user's own grants are not touched.
+func AdminRemoved(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
+	rec, err := Record(ctx, q, Change{Kind: KindAdminRemoved, UserID: userID, Reason: "rights_reduced"})
+	if err != nil {
+		return err
+	}
+	rows, err := q.ClearChange(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	return feedCleared(ctx, q, rows)
+}
+
 // ExpireGrants records the expiry of every grant whose time has passed and that no change records yet. It returns how many
 // it recorded. Repeated runs record nothing twice.
 func ExpireGrants(ctx context.Context, q *db.Queries, now time.Time) (int, error) {
@@ -266,7 +282,7 @@ func (c Change) check() error {
 		if c.GrantID == uuid.Nil || c.MachineID == uuid.Nil {
 			return fmt.Errorf("accesschange: %s needs a grant and its machine", c.Kind)
 		}
-	case KindUserDisabled:
+	case KindUserDisabled, KindAdminRemoved:
 		if c.UserID == uuid.Nil {
 			return fmt.Errorf("accesschange: %s needs a user", c.Kind)
 		}
@@ -275,7 +291,7 @@ func (c Change) check() error {
 			return fmt.Errorf("accesschange: %s needs a machine", c.Kind)
 		}
 	}
-	if (c.Kind == KindDeviceKey || c.Kind == KindSessionKey || c.Kind == KindUserDisabled) && c.MachineID != uuid.Nil {
+	if (c.Kind == KindDeviceKey || c.Kind == KindSessionKey || c.Kind == KindUserDisabled || c.Kind == KindAdminRemoved) && c.MachineID != uuid.Nil {
 		return fmt.Errorf("accesschange: %s is global and names no machine", c.Kind)
 	}
 	if len(c.Envelope) > 0 && c.Kind != KindDeviceKey {

@@ -389,6 +389,7 @@ func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv
 		userID:    key.userID,
 		keyID:     key.keyID,
 		grantID:   h.GetGrantId(),
+		account:   h.GetSshAccount(),
 		service:   h.GetService(),
 		kind:      kind,
 		client:    bs,
@@ -402,8 +403,8 @@ func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv
 }
 
 // browserOpened counts and audits a browser stream whose splice starts. The event names the terminal key, the session
-// and the source address. It does not name the SSH login account: the relay never sees it (the stream is end to end
-// encrypted, and StreamHeader carries no account). hsulabd and sshd log the account on the machine.
+// and the source address. The SSH login account is the one the header binds (StreamHeader.ssh_account, PROTOCOL.md
+// 12.28): the session report carries it, and hsulabd refuses any other login name on that tunnel.
 func (r *Relay) browserOpened(p *pipe) {
 	r.metrics.browserStreams.Inc("opened")
 	r.log.Debug("audit", "action", "session.open", "machine", p.machineID, "transport", browserTransport,

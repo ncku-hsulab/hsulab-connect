@@ -161,7 +161,19 @@ func sshdItem(st *controlv1.SshdStatus, machineID, at string) map[string]any {
 		"type": "sshd_status", "machineId": machineID, "at": at,
 		"listening": st.GetListening(), "hostKeys": st.GetHostKeys(), "accounts": accounts,
 		"loginAccounts": logins, "loginAccountsReported": st.GetLoginAccountsReported(),
+		"rootLogin": rootLoginWord(st.GetRootLogin()),
 	}
+}
+
+// rootLoginWord is SshdStatus.root_login as stored: "allowed", "refused", or "" when the daemon did not say.
+func rootLoginWord(v controlv1.SshdStatus_RootLogin) string {
+	switch v {
+	case controlv1.SshdStatus_ROOT_LOGIN_ALLOWED:
+		return "allowed"
+	case controlv1.SshdStatus_ROOT_LOGIN_REFUSED:
+		return "refused"
+	}
+	return ""
 }
 
 // present drops the empty values, so an absent fact reads as unknown.

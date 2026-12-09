@@ -78,7 +78,7 @@ func (s *Server) registerTerminalKey(w http.ResponseWriter, r *http.Request, p p
 		return
 	}
 	ctx := r.Context()
-	if _, _, err := s.sshLoginFor(ctx, s.st.Queries(), p, machineID); err != nil {
+	if _, _, err := s.sshLoginFor(ctx, s.st.Queries(), p, machineID, ""); err != nil {
 		s.fail(w, err)
 		return
 	}

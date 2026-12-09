@@ -39,6 +39,13 @@ UPDATE access_changes SET cleared_at = now()
 WHERE kind = 'user_disabled' AND user_id = @user_id AND cleared_at IS NULL
 RETURNING *;
 
+-- name: ClearChange :many
+-- An event change (admin_removed) is cleared in the transaction that records it: the live feed item reaches the relay,
+-- and the snapshot does not replay it.
+UPDATE access_changes SET cleared_at = server_time
+WHERE id = @id AND cleared_at IS NULL
+RETURNING *;
+
 -- name: ListGrantsExpiredUnrecorded :many
 -- Grants whose time has passed and that no grant_expired change records yet. Revoked grants are recorded as revoked.
 SELECT * FROM machine_grants g

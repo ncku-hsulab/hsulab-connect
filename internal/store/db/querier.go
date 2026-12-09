@@ -19,6 +19,9 @@ type Querier interface {
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no access change announces it, and the key stays trusted through its new row.
 	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
+	// An event change (admin_removed) is cleared in the transaction that records it: the live feed item reaches the relay,
+	// and the snapshot does not replay it.
+	ClearChange(ctx context.Context, id uuid.UUID) ([]AccessChange, error)
 	// CommandResult clears the pending command only when it names that command.
 	ClearPendingCommand(ctx context.Context, arg ClearPendingCommandParams) (int64, error)
 	// A policy version clears every policy reduction of its machine that Connect accepted before it: the reductions whose

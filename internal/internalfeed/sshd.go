@@ -27,6 +27,10 @@ type SshdStatus struct {
 	// them (LoginAccountsReported); an older daemon sends neither field.
 	LoginAccounts         []string `json:"loginAccounts,omitempty"`
 	LoginAccountsReported bool     `json:"loginAccountsReported,omitempty"`
+	// RootLogin is whether sshd's effective configuration lets root log in with a certificate: "allowed", "refused",
+	// or empty when the daemon did not report it (older than v0.20.0, or sshd -T failed). Root logins for
+	// administrators can be turned on only when it is "allowed".
+	RootLogin string `json:"rootLogin,omitempty"`
 }
 
 // SSHAccountPresence says whether one would-be-mapped account name exists on the machine, and whether it is a
@@ -61,6 +65,12 @@ func (h *handler) storeSshdStatus(ctx context.Context, q *db.Queries, machineID 
 		}
 		st.LoginAccounts = logins
 		st.LoginAccountsReported = true
+	}
+	switch root := str(it, "rootLogin"); root {
+	case "", "allowed", "refused":
+		st.RootLogin = root
+	default:
+		return errBadReport
 	}
 	at, err := time.Parse(time.RFC3339, str(it, "at"))
 	if err != nil {
