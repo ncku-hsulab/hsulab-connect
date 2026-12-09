@@ -2157,8 +2157,10 @@ paths:
       operationId: listAdminRoster
       summary: "Every accepted roster version (ascending) and the current administrators."
       description: |
-        Any signed-in user may read the roster. `versions` is the whole chain from the genesis (version 1), so a
-        verifier can replay it from the hash pinned in hsulabd's release. `current` is null before the genesis is stored.
+        Any signed-in user may read the roster's version number, hash and administrator user IDs (`current`). The whole chain
+        (`versions`, from the genesis, version 1), the administrators' key IDs, the revoked signers, the pending version and
+        the unsigned revocations are returned to verified roster administrators only (before the genesis: active directory
+        administrators); other callers get them empty. `current` is null before the genesis is stored.
       security:
         - bearerAuth: []
       responses:

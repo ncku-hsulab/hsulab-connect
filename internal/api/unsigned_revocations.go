@@ -15,7 +15,7 @@ import (
 // proofs (the revoked key's generation, and the viewer's own chain when the viewer is a roster administrator). Such a
 // revocation is not delivered to daemons or Portal until a signed document is attached (POST
 // /admin-roster/unsigned-revocations/{keyId}).
-func (s *Server) unsignedRevocationsView(ctx context.Context, records []adminroster.KeyRecord, st policy.RosterState, viewer *principal) []map[string]any {
+func (s *Server) unsignedRevocationsView(ctx context.Context, records []adminroster.KeyRecord, st policy.RosterState, viewer *principal) ([]map[string]any, error) {
 	out := []map[string]any{}
 	for _, rec := range records {
 		// Only the legacy rows (before signed documents) are listed for a document: the reset and directory rows are not
@@ -29,7 +29,11 @@ func (s *Server) unsignedRevocationsView(ctx context.Context, records []adminros
 				if a.UserID != viewer.UserID.String() {
 					continue
 				}
-				if proof, ok := s.signerChainProof(ctx, *viewer, st.Admins); ok {
+				proof, ok, err := s.signerChainProof(ctx, *viewer, st.Admins)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
 					chains = append(chains, proof)
 				}
 				break
@@ -46,7 +50,7 @@ func (s *Server) unsignedRevocationsView(ctx context.Context, records []adminros
 			"chains": chains,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // submitUnsignedRevocation handles POST /admin-roster/unsigned-revocations/{keyId}: an administrator attaches a signed

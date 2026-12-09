@@ -296,62 +296,123 @@ func (s *Server) requireRosterAdmin(ctx context.Context, q *db.Queries, p princi
 	return forbidden("admin_required")
 }
 
-// listAdminRoster handles GET /admin-roster: the whole chain, ascending, the current version, and the device-key
-// revocations with their roster version (revoked) and chain position (chainRevoked).
+// listAdminRoster handles GET /admin-roster. Everyone who may read the roster gets the current version's number, hash and
+// administrator user IDs. The chain itself (every envelope), the administrators' key IDs and revoked signers, the pending
+// version and the unsigned revocation templates with chain proofs are for verified roster administrators only (before the
+// genesis: the directory administrators who may draft it). Everyone else gets those fields empty.
 func (s *Server) listAdminRoster(w http.ResponseWriter, r *http.Request, viewer principal) {
 	ctx := r.Context()
-	rows, err := s.st.Queries().ListAdminRosterVersions(ctx)
+	q := s.st.Queries()
+	rows, err := q.ListAdminRosterVersions(ctx)
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
 	}
-	versions := make([]json.RawMessage, 0, len(rows))
-	for _, row := range rows {
-		versions = append(versions, json.RawMessage(row.Envelope))
-	}
-	var current any
-	listed := []policy.RevokedSigner{}
+	var st policy.RosterState
 	if len(rows) > 0 {
-		last := rows[len(rows)-1]
-		st, err := rosterStateOf(last)
+		st, err = rosterStateOf(rows[len(rows)-1])
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
-		current = map[string]any{"version": last.Version, "hash": last.Hash, "admins": st.Admins, "revokedSigners": st.RevokedSigners}
+	}
+	detail, err := s.rosterDetailAllowed(ctx, q, viewer, st, len(rows) == 0)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	versions := []json.RawMessage{}
+	var current any
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		if detail {
+			for _, row := range rows {
+				versions = append(versions, json.RawMessage(row.Envelope))
+			}
+			current = map[string]any{"version": last.Version, "hash": last.Hash, "admins": st.Admins, "revokedSigners": st.RevokedSigners}
+		} else {
+			current = map[string]any{"version": last.Version, "hash": last.Hash, "admins": adminUserIDs(st.Admins)}
+		}
+	}
+	listed := []policy.RevokedSigner{}
+	pending := []policy.RevokedSigner{}
+	unsigned := []map[string]any{}
+	var waiting map[string]any
+	if detail {
 		listed = st.RevokedSigners
-	}
-	// Pending: a revoked key of an administrator (now or before) that the current version does not list. An administrator
-	// signs a new version to add it.
-	history, err := adminroster.AdminHistory(ctx, s.st.Queries())
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	records, err := adminroster.LoadRevokedKeys(ctx, s.st.Queries())
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	pending := adminroster.PendingRevokedSigners(listed, history, records)
-	// Unsigned revocations (legacy rows, and any system path before C-2): listed with the document template and the chain
-	// proofs an administrator needs to sign one. They are not delivered to daemons or Portal until signed.
-	rosterNow, err := s.currentRosterOrZero(ctx, s.st.Queries())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	unsigned := s.unsignedRevocationsView(ctx, records, rosterNow, &viewer)
-	waiting, err := s.pendingRosterView(ctx, s.st.Queries(), &viewer)
-	if err != nil {
-		s.fail(w, err)
-		return
+		// Pending: a revoked key of an administrator (now or before) that the current version does not list. An administrator
+		// signs a new version to add it.
+		history, err := adminroster.AdminHistory(ctx, q)
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
+		records, err := adminroster.LoadRevokedKeys(ctx, q)
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
+		pending = adminroster.PendingRevokedSigners(listed, history, records)
+		// Unsigned revocations (legacy rows, and any system path before C-2): listed with the document template and the chain
+		// proofs an administrator needs to sign one. They are not delivered to daemons or Portal until signed.
+		rosterNow, err := s.currentRosterOrZero(ctx, q)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		unsigned, err = s.unsignedRevocationsView(ctx, records, rosterNow, &viewer)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		waiting, err = s.pendingRosterView(ctx, q, &viewer)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"versions": versions, "current": current,
 		"revokedSigners": listed, "pendingRevokedSigners": pending, "unsignedRevocations": unsigned,
 		"pending": waiting,
 	})
+}
+
+// rosterDetailAllowed reports whether the viewer may read the roster's detail (see listAdminRoster). With a roster, the
+// viewer must be one of its administrators and the roster must verify. Before the genesis, the viewer must be an active
+// directory administrator (the same people who may draft the genesis; automation accounts never).
+func (s *Server) rosterDetailAllowed(ctx context.Context, q *db.Queries, viewer principal, st policy.RosterState, genesis bool) (bool, error) {
+	if genesis {
+		du, err := q.GetDirectoryUser(ctx, viewer.UserID)
+		if store.IsNoRows(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, internalErr(err)
+		}
+		return du.Admin && du.Status == statusActive && !du.Automation, nil
+	}
+	if err := s.trust.Check(ctx, q); err != nil {
+		if errors.Is(err, adminroster.ErrUnverified) {
+			return false, nil
+		}
+		return false, internalErr(err)
+	}
+	for _, a := range st.Admins {
+		if a.UserID == viewer.UserID.String() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// adminUserIDs lists the administrators' user IDs only (no root key IDs).
+func adminUserIDs(admins []policy.SignerChain) []string {
+	ids := make([]string, 0, len(admins))
+	for _, a := range admins {
+		ids = append(ids, a.UserID)
+	}
+	return ids
 }
 
 // draftAdminRoster handles POST /admin-roster/drafts: the signable next version for the administrators named. The
@@ -442,7 +503,12 @@ func (s *Server) draftAdminRoster(w http.ResponseWriter, r *http.Request, p prin
 		// The review shows these as the revoked keys (「已撤銷的金鑰」). The version must keep every one.
 		"revokedSigners": doc.RevokedSigners,
 	}
-	if proof, ok := s.signerChainProof(ctx, p, signers); ok {
+	proof, ok, err := s.signerChainProof(ctx, p, signers)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if ok {
 		out["chains"] = []policy.ChainProof{proof}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -649,9 +715,10 @@ func (s *Server) acceptRoster(ctx context.Context, q *db.Queries, p principal, e
 	return next.Version, next.Hash, nil
 }
 
-// rosterGenesisPin is the genesis hash this deployment accepts: the configured one, else AdminRosterGenesis.
+// rosterGenesisPin is the genesis hash this deployment accepts: the compiled-in AdminRosterGenesis. The configured
+// override is honored only in test builds (rosterGenesisOverrideAllowed); a release build refuses it (see New).
 func (s *Server) rosterGenesisPin() string {
-	if s.cfg.RosterGenesis != "" {
+	if rosterGenesisOverrideAllowed && s.cfg.RosterGenesis != "" {
 		return s.cfg.RosterGenesis
 	}
 	return adminroster.AdminRosterGenesis
@@ -848,7 +915,11 @@ func (s *Server) pendingRosterView(ctx context.Context, q *db.Queries, viewer *p
 	if viewer != nil {
 		for _, a := range st.Admins {
 			if a.UserID == viewer.UserID.String() {
-				if proof, ok := s.signerChainProof(ctx, *viewer, st.Admins); ok {
+				proof, ok, err := s.signerChainProof(ctx, *viewer, st.Admins)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
 					view["chains"] = []policy.ChainProof{proof}
 				}
 			}

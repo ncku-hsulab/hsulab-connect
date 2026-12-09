@@ -338,33 +338,38 @@ func (h *handler) applyMachineReport(r *http.Request, q *db.Queries, it map[stri
 	if rep.MachineID != machineID.String() || rep.Seq == 0 || rep.Seq > math.MaxInt64 {
 		return errBadReport
 	}
-	n, err := q.AdvanceMachineReportSeq(ctx, db.AdvanceMachineReportSeqParams{ID: machineID, ReportSeq: int64(rep.Seq)})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		// A replayed or reordered report: the machine's last accepted sequence is not below this one.
-		return errBadReport
-	}
-	// The body is {"protobuf": ...} (protocol v0.11.3): decoded into the legacy message of its kind and turned into the
-	// item that the report is stored from. A kind with no effect here (metrics) is accepted and stored nothing.
-	item, err := machinereport.Item(rep.Kind, machineID.String(), machinereport.ReportTime(rep.IssuedAt.Time), rep.Body)
-	if err != nil {
-		return errBadReport
-	}
-	if item == nil {
-		return nil
-	}
-	// The item has the JSON types of a report received over HTTP (applyReport reads it that way).
-	wire, err := json.Marshal(item)
-	if err != nil {
-		return errBadReport
-	}
-	var typed map[string]any
-	if err := json.Unmarshal(wire, &typed); err != nil {
-		return errBadReport
-	}
-	return h.applyReport(r, q, typed)
+	// The sequence advance and the report's effect are one transaction: when the effect fails, the sequence is not
+	// consumed, so the relay's retry of the whole batch (5xx) applies the report instead of refusing it as a replay.
+	seq := int64(rep.Seq)
+	return h.st.InTx(ctx, func(tx *db.Queries) error {
+		n, err := tx.AdvanceMachineReportSeq(ctx, db.AdvanceMachineReportSeqParams{ID: machineID, ReportSeq: seq})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			// A replayed or reordered report: the machine's last accepted sequence is not below this one.
+			return errBadReport
+		}
+		// The body is {"protobuf": ...} (protocol v0.11.3): decoded into the legacy message of its kind and turned into the
+		// item that the report is stored from. A kind with no effect here (metrics) is accepted and stored nothing.
+		item, err := machinereport.Item(rep.Kind, machineID.String(), machinereport.ReportTime(rep.IssuedAt.Time), rep.Body)
+		if err != nil {
+			return errBadReport
+		}
+		if item == nil {
+			return nil
+		}
+		// The item has the JSON types of a report received over HTTP (applyReport reads it that way).
+		wire, err := json.Marshal(item)
+		if err != nil {
+			return errBadReport
+		}
+		var typed map[string]any
+		if err := json.Unmarshal(wire, &typed); err != nil {
+			return errBadReport
+		}
+		return h.applyReport(r, tx, typed)
+	})
 }
 
 // applyGrantNotice verifies a grant notice against the machine key pinned in the database (its own machine signature, as

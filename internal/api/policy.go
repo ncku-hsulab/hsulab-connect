@@ -581,22 +581,31 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		"signers":   doc.Signers,
 	}
 	// The caller's chain proof travels with the envelope when the caller signs for a pinned chain (PROTOCOL.md 12.1a).
-	if proof, ok := s.signerChainProof(ctx, p, doc.Signers); ok {
+	proof, ok, err := s.signerChainProof(ctx, p, doc.Signers)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if ok {
 		out["chains"] = []policy.ChainProof{proof}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// signerChainProof returns the caller's full device chain as one proof, when the caller's root is a pinned
-// signer and the chain fits the envelope limit (32 links).
-func (s *Server) signerChainProof(ctx context.Context, p principal, signers []policy.SignerChain) (policy.ChainProof, bool) {
+// signerChainProof returns the caller's full device chain as one proof, when the caller's root is a pinned signer. The
+// chain counts every link, revoked ones included, and must fit the protocol limit (policy.MaxChainLinks): a longer chain
+// fails with chain_too_long instead of silently omitting the proof the caller needs to sign.
+func (s *Server) signerChainProof(ctx context.Context, p principal, signers []policy.SignerChain) (policy.ChainProof, bool, error) {
 	rows, err := s.st.Queries().ListDeviceKeysForUser(ctx, p.UserID)
-	if err != nil || len(rows) == 0 || len(rows) > 32 {
-		return policy.ChainProof{}, false
+	if err != nil {
+		return policy.ChainProof{}, false, internalErr(err)
+	}
+	if len(rows) == 0 {
+		return policy.ChainProof{}, false, nil
 	}
 	root, ok := chainRootKeyID(rows)
 	if !ok {
-		return policy.ChainProof{}, false
+		return policy.ChainProof{}, false, nil
 	}
 	pinned := false
 	for _, sg := range signers {
@@ -605,17 +614,21 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 		}
 	}
 	if !pinned {
-		return policy.ChainProof{}, false
+		return policy.ChainProof{}, false, nil
+	}
+	if len(rows) > policy.MaxChainLinks {
+		return policy.ChainProof{}, false, unprocessable("chain_too_long",
+			fmt.Sprintf("a device chain holds at most %d links; this one has %d", policy.MaxChainLinks, len(rows)))
 	}
 	links := make([]policy.Envelope, 0, len(rows))
 	for _, k := range rows {
 		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
 		if err != nil {
-			return policy.ChainProof{}, false
+			return policy.ChainProof{}, false, internalErr(err)
 		}
 		links = append(links, env)
 	}
-	return policy.ChainProof{Links: links}, true
+	return policy.ChainProof{Links: links}, true, nil
 }
 
 // checkResetSigners requires every signer of a reset-lock version to be the owner of the machine (PERSONAL), or an

@@ -216,9 +216,12 @@ That pin is the trust anchor. Connect's own genesis check trusts the first genes
 rules above. Portal derives its administrator role from the latest verified version. Connect and Portal never sign roster
 versions.
 
-Storage and reads. Connect stores accepted versions append-only in `admin_roster_versions` (a trigger refuses UPDATE and
-DELETE) and serves them with `GET /api/v1/admin-roster`, whose body is `{versions: [Envelope], current: {version, hash, admins}
-| null, revoked: [{keyId, rosterVersion}], chainRevoked: [{keyId, revokedAtChainSeq, revokedAtHeadHash}]}`. Every accepted
+Storage and reads. Connect stores accepted versions append-only in `admin_roster_versions` (triggers refuse UPDATE, DELETE and TRUNCATE;
+migration 00037 adds TRUNCATE) and serves them with `GET /api/v1/admin-roster`. Every signed-in user gets `current` as
+`{version, hash, admins: [userId]}` with `versions: []`, `revokedSigners: []`, `pendingRevokedSigners: []`,
+`unsignedRevocations: []` and `pending: null`. Only verified roster administrators (before the genesis: active directory
+administrators) get the full body: `versions: [Envelope]`, `current.admins` with root key IDs, `revokedSigners`,
+`pendingRevokedSigners`, `unsignedRevocations` with chain proofs, and `pending`. Every accepted
 version writes an `admin_roster.accepted` audit event (version, hash, signer, added and removed userIds).
 
 Delivery to Portal. Connect sends the whole chain after each stored version and every ten minutes (`internal/adminroster`).
@@ -1093,7 +1096,8 @@ Migration `00007_contract_additions.sql`. `mise run check` passes with the test 
   starts a new chain generation (`user_device_keys.chain_generation`) with the new self-signed root. Grant end
   notices come from the existing `grant_ended` job. MACHINE keys are not revoked (see decisions).
 - **Draft chains.** `GET /machines/{id}/policy/draft` attaches `chains: [{links}]`, the caller's whole chain, when the
-  caller's root is a pinned signer and the chain has at most 32 links.
+  caller's root is a pinned signer. A chain longer than `policy.MaxChainLinks` (32 in protocol v0.11.4, 1024 from v0.12.0)
+fails with `422 chain_too_long` instead of omitting the proof.
 - **Account removal** `POST /machines/{id}/account-removals` (owner or administrator): the body is a signed
   `hsulab.account-removal/1` envelope, verified against the machine's current signers. Single use by the SHA-256 of its
   payload (`machine_account_removals`; 409 `removal_replayed`). Forwarded as feed item `account_removal {envelope}`.

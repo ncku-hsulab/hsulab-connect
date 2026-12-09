@@ -223,3 +223,68 @@ func signedBody(t *testing.T, st *store.Store, body string) string {
 	}
 	return string(raw)
 }
+
+// TestMachineReportEffectFailureDoesNotConsumeSeq (M-G): the sequence advance and the report's effect are one transaction.
+// A failing effect answers 500 (the relay retries the batch) and leaves the sequence unconsumed, so the retry of the same
+// signed report is applied, not refused as a replay.
+func TestMachineReportEffectFailureDoesNotConsumeSeq(t *testing.T) {
+	st := storetest.Open(t)
+	machine, priv := machineWithKey(t, st, "gpu1")
+	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
+	defer srv.Close()
+
+	// A trigger on machines fails the daemon_version write while the switch is on. The switch lives outside the
+	// transaction under test (a plain pool write), so the test can turn it off between the two attempts.
+	for _, stmt := range []string{
+		"CREATE TABLE fail_switch (on_ boolean NOT NULL)",
+		"INSERT INTO fail_switch VALUES (true)",
+		`CREATE FUNCTION fail_daemon_version() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.daemon_version IS DISTINCT FROM OLD.daemon_version AND (SELECT on_ FROM fail_switch) THEN
+    RAISE EXCEPTION 'injected effect failure';
+  END IF;
+  RETURN NEW;
+END;
+$$`,
+		"CREATE TRIGGER fail_daemon_version BEFORE UPDATE ON machines FOR EACH ROW EXECUTE FUNCTION fail_daemon_version()",
+	} {
+		if _, err := st.Pool().Exec(t.Context(), stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	frame := signedFrame(t, machine, priv, "daemon_hello", nextSeq(), map[string]any{
+		"daemonVersion": "v0.1.19", "os": "linux", "policyVersion": 1, "at": "2026-12-09T10:00:00Z",
+	})
+	raw, err := json.Marshal([]map[string]any{frame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := postOrGet(t, http.MethodPost, srv.URL+"/internal/reports", string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("failing effect: status %d, want 500", resp.StatusCode)
+	}
+	var seq int64
+	if err := st.Pool().QueryRow(t.Context(), "SELECT report_seq FROM machines WHERE id = $1", machine).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if seq != 0 {
+		t.Fatalf("failed effect consumed the sequence: report_seq %d", seq)
+	}
+
+	if _, err := st.Pool().Exec(t.Context(), "UPDATE fail_switch SET on_ = false"); err != nil {
+		t.Fatal(err)
+	}
+	// The relay retries the same batch with the same signed bytes.
+	postItems(t, srv, frame)
+	var version *string
+	if err := st.Pool().QueryRow(t.Context(), "SELECT daemon_version FROM machines WHERE id = $1", machine).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version == nil || *version != "v0.1.19" {
+		t.Fatalf("retry not applied: daemon_version %v", version)
+	}
+}

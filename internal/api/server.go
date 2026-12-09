@@ -51,7 +51,8 @@ type Config struct {
 	CORSOrigin      string
 	WebAuthnRPID    string
 	WebAuthnOrigins []string
-	// RosterGenesis pins the hash of the version-1 administrator roster (empty: adminroster.AdminRosterGenesis).
+	// RosterGenesis overrides the pinned hash of the version-1 administrator roster. Test builds only
+	// (-tags hsulab_connect_test); release builds refuse it and use adminroster.AdminRosterGenesis.
 	RosterGenesis  string
 	ActionTokenKey []byte
 	// PublicAPIBase is the externally visible API base, used in push action URLs (D4).
@@ -119,6 +120,10 @@ func New(cfg Config, d Deps) *Server {
 	s := &Server{
 		st: d.Store, verifier: d.Verifier, cfg: cfg, log: log, metrics: d.Metrics, ssh: d.SSH,
 		limits: newLimiter(now), now: now,
+	}
+	if cfg.RosterGenesis != "" && !rosterGenesisOverrideAllowed {
+		// Refused, not honored: only the compiled-in adminroster.AdminRosterGenesis is accepted in this build.
+		log.Error("roster genesis override refused in this build; the compiled-in genesis applies", "code", "roster_genesis_override_refused")
 	}
 	s.trust = &adminroster.Trust{V: s.policyVerifier(), Pin: s.rosterGenesisPin(), Log: log}
 	return s

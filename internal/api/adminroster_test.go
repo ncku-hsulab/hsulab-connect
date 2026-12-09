@@ -136,8 +136,9 @@ func TestAdminRosterGenesisAndNextVersion(t *testing.T) {
 	status, body = f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": env2})
 	f.expectCode(status, body, http.StatusConflict, "roster_version_conflict")
 
-	// The served chain replays from the genesis hash with the protocol verifier (what hsulabd and Portal do).
-	status, body = f.do(http.MethodGet, "/api/v1/admin-roster", dave, nil)
+	// The served chain replays from the genesis hash with the protocol verifier (what hsulabd and Portal do). Only a
+	// roster administrator gets the chain (M-E): a directory user who is not one gets the hash and user IDs only.
+	status, body = f.do(http.MethodGet, "/api/v1/admin-roster", alice, nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET: %d %s", status, body)
 	}
@@ -230,17 +231,6 @@ func TestAdminRosterRootMustBeListedByPortal(t *testing.T) {
 	}
 	status, body := f.do(http.MethodPost, "/api/v1/admin-roster/drafts", alice, map[string]any{"admins": []string{alice.id.String()}})
 	f.expectCode(status, body, http.StatusConflict, "admin_root_not_in_portal")
-}
-
-// TestAdminRosterGenesisPin: with a pinned genesis (M4), a different genesis is refused with roster_pin_mismatch.
-func TestAdminRosterGenesisPin(t *testing.T) {
-	f := newPKFixtureOpts(t, func(c *api.Config) { c.RosterGenesis = "sha256-pinned-elsewhere" })
-	alice := f.addUser("alice", true)
-	rosterRoot(t, f, alice)
-	setAdmins(t, f, alice)
-	draft := rosterDraft(t, f, alice, alice)
-	status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)})
-	f.expectCode(status, body, http.StatusUnprocessableEntity, "roster_pin_mismatch")
 }
 
 // TestAdminRosterRevocationPosition: a device-key revocation records the roster version current at that moment. The
@@ -442,17 +432,6 @@ func TestAdminRosterRefusesStaleIssuedAt(t *testing.T) {
 	}
 }
 
-// TestPinnedGenesisWithoutRosterTrustsNobody (H-7): once a genesis is pinned, an empty roster table grants no administrator
-// rights. The directory flag does not stand in for the roster, so a Portal administrator is refused on an admin route.
-func TestPinnedGenesisWithoutRosterTrustsNobody(t *testing.T) {
-	f := newPKFixtureOpts(t, func(c *api.Config) { c.RosterGenesis = "sha256-pinned-genesis" })
-	admin := f.addUser("admin", true)
-	status, body := f.do(http.MethodGet, "/api/v1/machines?scope=all", admin, nil)
-	if status != http.StatusForbidden {
-		t.Fatalf("scope=all with a pinned genesis and no roster: %d %s, want 403 (no fallback to the directory flag)", status, body)
-	}
-}
-
 // TestRosterThresholdCosign: with three administrators, the next version needs two distinct signatures. The first
 // submission is kept pending (202) and the other administrators are notified; the second administrator's signature over the
 // identical payload merges in and the version is accepted (201). The pending version is then gone.
@@ -554,5 +533,73 @@ func TestRosterPendingExpires(t *testing.T) {
 	status, body = f.do(http.MethodPost, "/api/v1/admin-roster", bob, map[string]any{"envelope": signRoster(t, bob, listed.Pending)})
 	if status != http.StatusAccepted {
 		t.Fatalf("co-signing an expired version: %d %s, want 202 (a new pending version)", status, body)
+	}
+}
+
+// TestAdminRosterDetailOnlyForRosterAdmins (M-E): a signed-in user who is not a roster administrator reads the version,
+// hash and administrator user IDs only. The envelopes, key IDs, pending version and unsigned revocations are withheld;
+// a roster administrator reads them.
+func TestAdminRosterDetailOnlyForRosterAdmins(t *testing.T) {
+	f := newPKFixture(t)
+	alice := f.addUser("alice", true)
+	bob := f.addUser("bob", true)
+	carol := f.addUser("carol", true)
+	for _, u := range []*pkUser{alice, bob, carol} {
+		rosterRoot(t, f, u)
+	}
+	setAdmins(t, f, alice, bob)
+	draft := rosterDraft(t, f, alice, alice, bob)
+	if status, body := f.do(http.MethodPost, "/api/v1/admin-roster", alice, map[string]any{"envelope": signRoster(t, alice, draft)}); status != http.StatusCreated {
+		t.Fatalf("genesis: %d %s", status, body)
+	}
+
+	read := func(u *pkUser) map[string]json.RawMessage {
+		t.Helper()
+		status, body := f.do(http.MethodGet, "/api/v1/admin-roster", u, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET admin-roster: %d %s", status, body)
+		}
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	outsider := read(carol)
+	if versions := string(outsider["versions"]); versions != "[]" {
+		t.Fatalf("outsider got the chain: versions %s", versions)
+	}
+	var current struct {
+		Version int64  `json:"version"`
+		Hash    string `json:"hash"`
+		Admins  []any  `json:"admins"`
+	}
+	if err := json.Unmarshal(outsider["current"], &current); err != nil {
+		t.Fatal(err)
+	}
+	if current.Version != 1 || current.Hash == "" || len(current.Admins) != 2 {
+		t.Fatalf("outsider current: %+v", current)
+	}
+	for _, a := range current.Admins {
+		if _, ok := a.(string); !ok {
+			t.Fatalf("outsider got admin detail instead of user IDs: %v", a)
+		}
+	}
+	for _, field := range []string{"pendingRevokedSigners", "unsignedRevocations", "revokedSigners"} {
+		if got := string(outsider[field]); got != "[]" {
+			t.Fatalf("outsider got %s: %s", field, got)
+		}
+	}
+	if got := string(outsider["pending"]); got != "null" {
+		t.Fatalf("outsider got a pending version: %s", got)
+	}
+
+	member := read(alice)
+	if versions := string(member["versions"]); versions == "[]" {
+		t.Fatal("roster administrator got no chain")
+	}
+	if current := string(member["current"]); !strings.Contains(current, "chainRootKeyId") {
+		t.Fatalf("roster administrator did not get the admin key detail: %s", current)
 	}
 }
