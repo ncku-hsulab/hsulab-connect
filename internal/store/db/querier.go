@@ -99,6 +99,7 @@ type Querier interface {
 	GetGrant(ctx context.Context, id uuid.UUID) (MachineGrant, error)
 	GetJoinToken(ctx context.Context, id uuid.UUID) (JoinToken, error)
 	GetJoinTokenByHash(ctx context.Context, tokenHash string) (JoinToken, error)
+	GetLatestAdminRosterVersion(ctx context.Context) (AdminRosterVersion, error)
 	// The caller's live (not revoked) session key with this key ID, expired or not.
 	GetLiveSessionKeyByKeyID(ctx context.Context, arg GetLiveSessionKeyByKeyIDParams) (SessionKey, error)
 	// The newest live session key a sign-in registered (its label names the requesting device).
@@ -126,6 +127,8 @@ type Querier interface {
 	// A removal is single use, by its payload hash and by its removalId: zero rows means it was already accepted.
 	InsertAccountRemovalDocument(ctx context.Context, arg InsertAccountRemovalDocumentParams) (int64, error)
 	InsertActionToken(ctx context.Context, arg InsertActionTokenParams) error
+	// Returns no row when the version (or its hash) is already stored: a concurrent submit of the same version loses.
+	InsertAdminRosterVersion(ctx context.Context, arg InsertAdminRosterVersionParams) (int64, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertAuthorityChange(ctx context.Context, arg InsertAuthorityChangeParams) (MachineAuthorityChange, error)
 	InsertBridgeOutbox(ctx context.Context, arg InsertBridgeOutboxParams) error
@@ -177,6 +180,7 @@ type Querier interface {
 	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineReduction, error)
 	// Snapshot: a tombstone keeps its daemon admitted only while its removal is still queued and inside its window.
 	ListActiveTombstones(ctx context.Context) ([]MachineTombstone, error)
+	ListAdminRosterVersions(ctx context.Context) ([]AdminRosterVersion, error)
 	ListAllMachineRoutes(ctx context.Context) ([]DirectoryMachineRoute, error)
 	ListAllMachines(ctx context.Context) ([]Machine, error)
 	ListAllRouteAttachments(ctx context.Context) ([]ListAllRouteAttachmentsRow, error)
@@ -244,6 +248,8 @@ type Querier interface {
 	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
+	// Administrators who may be named by a roster: ACTIVE, admin in Portal's directory, and not an automation account.
+	ListRosterAdminUsers(ctx context.Context) ([]DirectoryUser, error)
 	ListRouteInfoMetrics(ctx context.Context) ([]ListRouteInfoMetricsRow, error)
 	ListRouteStateForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineRouteState, error)
 	// Routes that target one service of a machine. A policy that changes the service port re-announces them (PROTOCOL.md 8.5, D).

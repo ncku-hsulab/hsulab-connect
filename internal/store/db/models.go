@@ -27,6 +27,15 @@ type ActionToken struct {
 	CreatedAt       pgtype.Timestamptz
 }
 
+type AdminRosterVersion struct {
+	Version      int64
+	Hash         string
+	Envelope     []byte
+	IssuedAt     pgtype.Timestamptz
+	SignerUserID uuid.UUID
+	CreatedAt    pgtype.Timestamptz
+}
+
 type AuditEvent struct {
 	ID          int64
 	OccurredAt  pgtype.Timestamptz
