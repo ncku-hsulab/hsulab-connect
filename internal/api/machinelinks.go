@@ -8,7 +8,7 @@ import (
 )
 
 // postMachineLink handles POST /machines/{id}/machine-links. After a chain reset the owner's new chain has no
-// MACHINE link for the machine. The daemon re-pins with `sudo hsulab machine reset-lock` and uploads a new
+// MACHINE link for the machine. The daemon re-pins with `sudo hsulab connect machine reset-lock` and uploads a new
 // MACHINE link signed by a key of the new chain (I4 follow-ups). The link must name the machine's own key and
 // Noise key, and it is replayed on the owner's live chain like an enrollment link. Only the owner may upload it.
 func (s *Server) postMachineLink(w http.ResponseWriter, r *http.Request, p principal) {

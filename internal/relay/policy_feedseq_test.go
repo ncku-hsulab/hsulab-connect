@@ -47,7 +47,12 @@ func TestSnapshotPolicyClearsNothing(t *testing.T) {
 	feed.snapshotUpTo = 3
 	r := startRelayOn(t, feed, nil)
 	waitMachineKnown(t, r, mid, transport.KeyID(pub))
-	if pol, ok := r.dir.currentPolicy(mid); !ok || pol.feedSeq != 0 {
-		t.Fatalf("snapshot policy: ok=%v feedSeq=%d, want 0", ok, pol.feedSeq)
+	// The key and the policy are applied one after the other; wait for the policy too.
+	waitFor(t, 5*time.Second, "snapshot policy applied", func() bool {
+		_, ok := r.dir.currentPolicy(mid)
+		return ok
+	})
+	if pol, _ := r.dir.currentPolicy(mid); pol.feedSeq != 0 {
+		t.Fatalf("snapshot policy: feedSeq=%d, want 0", pol.feedSeq)
 	}
 }

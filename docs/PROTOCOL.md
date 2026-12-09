@@ -1368,7 +1368,7 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
   - The exact JCS input follows CONNECT-BRIDGE.md once that lands.
 - **T-B2 follow-ups (main agent, 2026-11-29).**
   - **Chain-reset gate.** Requires P6 `auth_time` (requested from Portal). Reset is allowed only when `auth_time` is within 10 min (since replaced by the Passkey root's `issuedAt`, 12.18).
-  - **After a chain reset.** The user's MACHINE links in the old generation are revoked along with it. Their own machines then need the local `sudo hsulab machine reset-lock`, per design: the machine is re-pinned to the new chain and a new MACHINE link is created.
+  - **After a chain reset.** The user's MACHINE links in the old generation are revoked along with it. Their own machines then need the local `sudo hsulab connect machine reset-lock`, per design: the machine is re-pinned to the new chain and a new MACHINE link is created.
   - **Account removals.** They are durable. Connect queues a removal for up to 24 h until the machine is online, and `MaxAccountRemovalAge` is 24 h. The `removalId` is single-use on the daemon, which prevents replay.
   - **Accepted as implemented:** `latestVersion` from config, set by the release pipeline. `relayHealthy` is global. Command cancel is refused once delivered.
 - **Portal commits 06dd1c6 (streamKeys) and 8f4f7ac (auth_time) on branch connect-bridge (2026-11-29).**
@@ -1389,7 +1389,7 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
   - **`PortalKeyPin`.** The trusted set becomes exactly the pinned kids.
   - **`reset-lock` (local root authority).** Approved:
     - The machine key may sign a policy version, because root on the machine already controls it.
-    - `sudo hsulab machine reset-lock` makes hsulabd sign v+1 with the machine key. That version replaces the signers with the owner's new chain root and carries a new MACHINE link signed by the new chain's CLI device key.
+    - `sudo hsulab connect machine reset-lock` makes hsulabd sign v+1 with the machine key. That version replaces the signers with the owner's new chain root and carries a new MACHINE link signed by the new chain's CLI device key.
     - Connect accepts policy uploads signed by the genesis `machineKeyId`, plus MACHINE link re-registration.
     - The dashboard marks such versions as 「本機重設」 in the policy history.
   - **Session records.** The relay produces them; daemons send none.
@@ -1403,7 +1403,7 @@ lint, `check-generated`). Nothing is committed. The daemon side (hsulabd) is not
   - **`ssh-host-keys`.** Connect stores the machine-signed host-key envelope and returns it as is, alongside the verified payload for display. Clients verify the envelope against the machine key and never trust the payload alone.
   - **`local_reset` notices.** The recipients are the owner, the new signers and the replaced signers. A replaced signer must learn that a local reset removed them.
   - **reset-lock privilege split.**
-    - `hsulab machine reset-lock` runs as the normal user. It uses that user's keyring and Portal token to check `auth_time`, fetch the new chain, sign the MACHINE link, and upload both documents.
+    - `hsulab connect machine reset-lock` runs as the normal user. It uses that user's keyring and Portal token to check `auth_time`, fetch the new chain, sign the MACHINE link, and upload both documents.
     - Only the machine-key signing step needs root. The CLI calls `sudo hsulab daemon reset-lock-sign` as a subprocess, which shows the password prompt. That step talks to hsulabd over the local socket as root and returns the signed v+1.
     - The CLI never reads root's config, and root never reads the user's keyring.
 - **E2E-local follow-ups (main agent, 2026-11-29).**
@@ -1490,19 +1490,19 @@ Implemented in this repository, with tests (`mise run check`; the database tests
 - **Known limitation: wildcard listeners on Linux (main agent, 2026-11-30).**
   - **Cause.** A local service bound to `0.0.0.0:<port>` makes Linux refuse a mount on `127.77.x.y:<port>`, the same port. macOS allows it.
   - **What the mount reports.** `port_in_use_by_local_wildcard`, which shows in `hsulab connect status` and in the dashboard.
-  - **Fallback.** The mount uses a per-mount alternate port (`hsulab connect on <svc> --port <p>`) and keeps the same name.
+  - **Fallback.** The mount uses a per-mount alternate port (`hsulab connect service mount <svc> --port <p>`) and keeps the same name.
   - **Not done:** silently remapping to another port.
 
 ### 12.1a (continued) Implementation status (E2E-3, 2026-11-30)
 
 Harness: `mise run e2e-local` (`deploy/local/scripts/e2e.sh`). The product fixes below are small and stay within the approved design. Nothing is committed.
 
-- **`GET /machines/by-name` returns MachineDetail.** It was the short Machine view, so `hsulab ssh` got no `machineKey`, `machineKeyId` or `grantId` and failed with `machine_key_unknown`. The response is now the same body as `GET /machines/{id}` plus `redirectedFrom`, and the OpenAPI schema says so. The test `enroll_rename_test.go` asserts the keys.
+- **`GET /machines/by-name` returns MachineDetail.** It was the short Machine view, so `hsulab connect ssh` got no `machineKey`, `machineKeyId` or `grantId` and failed with `machine_key_unknown`. The response is now the same body as `GET /machines/{id}` plus `redirectedFrom`, and the OpenAPI schema says so. The test `enroll_rename_test.go` asserts the keys.
 - **The daemon sends a `pathId` in Hello.** It was empty, so every daemon run shared one path. A restarted daemon on a new carrier was treated as an additional carrier, was not activated, and got no catch-up (AccessView). The daemon now draws a random 128-bit `pathId` once per run (`internal/daemon/core/daemon.go`).
-- **Mounts can listen on an alternate port.** `hsulab connect on <svc> --port <p>` stores `localPorts[<machine>/<service>]` in `forwards.json`. The service's own port stays the forward target. A listen failure with EADDRINUSE while a local wildcard listener holds the port reports `port_in_use_by_local_wildcard`. Linux only, from `/proc/net/tcp{,6}`.
+- **Mounts can listen on an alternate port.** `hsulab connect service mount <svc> --port <p>` stores `localPorts[<machine>/<service>]` in `forwards.json`. The service's own port stays the forward target. A listen failure with EADDRINUSE while a local wildcard listener holds the port reports `port_in_use_by_local_wildcard`. Linux only, from `/proc/net/tcp{,6}`.
 - **Access view log.** A failed mount no longer reads as "access view refused", because the view is stored. It logs "access view applied with mount problems".
 - **Open: `disable_ssh` cut latency.** The target cuts the open session about 1 s after Connect accepts the reduction. The laptop's `ssh` exits about 2.4 s later, so the total is about 3.3 s against the 2 s target. The cut itself is immediate. The gap is between the target's cut and the laptop side (relay pipe close or proxy exit). Not yet traced.
-- **Open: `hsulab ssh cert --ensure` prints a Connect 429 on every `ssh` call** when Portal certificates are off. `Ensure` treats only refusals as "not offered", so a rate limit reaches the terminal. Each `ssh` should stay quiet in that case.
+- **Open: `hsulab connect ssh cert --ensure` prints a Connect 429 on every `ssh` call** when Portal certificates are off. `Ensure` treats only refusals as "not offered", so a rate limit reaches the terminal. Each `ssh` should stay quiet in that case.
 - **Not run:** share to a second user with request/approve (owner-a has a passkey and the dev portal can sign in only accounts without one), revocation of an open session (needs a grant to a second person), the HTTP route through the relay Traefik with `X-HsuLab-Route` (needs a published route), and the account removal round trip (needs shared-server mode).
 - **E2E-3 decision (main agent, 2026-11-30).** `GET /machines/by-name` returns the full `MachineDetail`, with the same authorization as `GET /machines/{id}`. Approved.
 
@@ -1541,7 +1541,7 @@ Scope of this pass: the three bugs and the e2e flake. Nothing else from T-B4 is 
 2. Contract gaps for the dashboard (`/enrollments/by-code` fields, AccessRequest names, MachineDetail reductions, Machine list
    fields, Grant and Service labels, `/people` role search, Activity device label).
 3. Machine removal with accounts (tombstone, `只移除機器` and `等上線後一併刪除帳號` options).
-4. `hsulab machine requests list|approve|deny` in the CLI.
+4. `hsulab connect machine requests list|approve|deny` in the CLI.
 5. LAB check (machine-c, join secret, owner-c sees request-only access).
 6. Relay: no change beyond the existing startup order; the relay-side Goodbye reason behind the restart retries was not
    reproduced.
@@ -1630,8 +1630,8 @@ Implemented (hsulab-connect working tree, not committed):
 - MachineDetail: `reductions` (active), `services` as ServiceView (`routes`, `users`, `mounted`), grants with `granteeName` and `deviceLabel`.
 - Machine list and detail (full views): `ownerName`, `canSign`, `pendingRequestCount`, `myGrantExpiresAt`. (`needsPortalKeyRepin` is removed, 12.22.)
 - Activity: `deviceLabel`. `GET /people?include=roles` adds `roles`.
-- CLI `hsulab machine requests list|approve|deny` (requests.go, with unit tests). The approve review shows who, machine, permissions, accounts, end, and grant words, then signs with the CLI device key. The CLI client is regenerated from the new contract; authcmd call sites use the new `DeviceKeyBody` union helper.
-- e2e harness: owner-b made devportal admin; machine-c added to compose; the approval step now calls `hsulab machine requests approve`; a LAB check block is added before machine remove. `TestE2EApproveRequest` removed.
+- CLI `hsulab connect machine requests list|approve|deny` (requests.go, with unit tests). The approve review shows who, machine, permissions, accounts, end, and grant words, then signs with the CLI device key. The CLI client is regenerated from the new contract; authcmd call sites use the new `DeviceKeyBody` union helper.
+- e2e harness: owner-b made devportal admin; machine-c added to compose; the approval step now calls `hsulab connect machine requests approve`; a LAB check block is added before machine remove. `TestE2EApproveRequest` removed.
 
 Verified: `go test -race ./...` passes in hsulab-connect against the local test database; `golangci-lint` is clean for the files this task owns.
 
@@ -1678,7 +1678,7 @@ not in this repository.
   `Welcome` is always the first frame. Frames sent by other goroutines before Welcome are held and go out right after it,
   in order (`internal/relay/hub.go`, `welcome`/`send`). A relay that is shutting down answers Hello with a retryable
   `Goodbye{reason: "not_ready", retryAfterMs: 1000}` instead of a full session. Covered by `internal/relay/welcome_gate_test.go`.
-- **`hsulab ssh cert --ensure` 429 on every ssh call.** Server side resolved. See "Portal certificate not offered" below.
+- **`hsulab connect ssh cert --ensure` 429 on every ssh call.** Server side resolved. See "Portal certificate not offered" below.
 - **`disable_ssh` open-session cut.** Server-side delay reduced. See "Cut latency" below; the remainder is client-side.
 - **`api/openapi.yaml` does not describe the new paths.** The route contract test (`openapi_test.go`) passes, so every
   registered path is described. The new and changed fields of this pass are added (see "Contract changes").
@@ -1752,7 +1752,7 @@ not in this repository.
 - Not cut by the relay, on purpose: `remove_grantee_account` (pipes do not record the SSH account; the daemon cuts that account),
   `disable_portal_cert` (SSH tunnel and own keys keep working, per I2), `disable_shared_server` (accounts only).
 - Remaining client side, for the CLI and daemon worker: (a) the daemon's own cut after it reads `Reduction` (its work); (b) the
-  `hsulab ssh` proxy must exit when its stream returns EOF or a reset, without waiting for stdin; (c) ssh exits after the proxy
+  `hsulab connect ssh` proxy must exit when its stream returns EOF or a reset, without waiting for stdin; (c) ssh exits after the proxy
   closes. Target: under 2 s from the reduction being accepted. The server share is now about the feed wake (ms) plus the relay's
   immediate cut.
 - Tests: the e2e "disable_ssh reduction cuts the open session within 2 s" check (run-level, see E2E report below).
@@ -2436,7 +2436,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 
 - **`GET /machines/{id}/ssh-host-keys` before the machine reported keys** answers 404 with code
   `host_keys_not_reported` (it was the generic `not_found`). An unknown or hidden machine stays `not_found`.
-  `hsulab ssh` uses the code to say what to turn on (sshd, macOS Remote Login) instead of a raw 404.
+  `hsulab connect ssh` uses the code to say what to turn on (sshd, macOS Remote Login) instead of a raw 404.
 - hsulabd re-reads its host keys every minute and reports them when the set changes, so a machine whose
   sshd is turned on after the daemon started publishes them without a restart (CLI change).
 - **Same-name default (同名帳號).** A person with SSH access whom the signed `ssh.accountMap` names nowhere
@@ -2459,7 +2459,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   - `sshd: {listening, hostKeys, accounts: [{username, exists, system}], reportedAt} | null`: null before the first
     report. Owners and administrators see every account; others only their own `sshLogin.accounts`. `exists: false`
     shows as 「本機沒有這個帳號」.
-  `hsulab ssh` uses both to explain a refusal before connecting.
+  `hsulab connect ssh` uses both to explain a refusal before connecting.
 - **Login accounts (2026-12-08, branch `login-accounts`, not released).** `SshdStatus` gains `login_accounts`
   (usernames only, sorted, at most 200) and `login_accounts_reported`. hsulabd lists the ordinary login accounts:
   UID from `UID_MIN` (`/etc/login.defs`, default 1000; macOS 500) below 60000, a shell other than nologin or false,
@@ -2497,7 +2497,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
 - **Acting as nobody.** `machine_key` feed items of a LAB machine carry `ownerUserId: ""`. The relay then gives the
   daemon no access view and refuses its outbound streams (`no_requester`), so root on a lab machine cannot use the
   enroller's MACHINE link to reach that person's other machines.
-- **Administrators.** `adminsAllowed` is the lever, signed once by an administrator (`hsulab machine admins
+- **Administrators.** `adminsAllowed` is the lever, signed once by an administrator (`hsulab connect machine admins
   <machine> --ssh root`, which also turns on `ssh.enabled` and `ssh.portalCert`).
   - `POST /ssh/certificates`: a current administrator on a LAB machine gets `adminsAllowed.sshAccounts` under key ID
     `<user>:admin:<device>`.
@@ -2511,7 +2511,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
   - On a LAB machine, a pinned signer is treated as owner (`Requester.Owner`, index owner entries) only while the
     directory lists them as an administrator.
 - **Signers.**
-  - A LAB genesis pins every current administrator chain (12.1a). Method B (`hsulab machine add --kind LAB --ssh`)
+  - A LAB genesis pins every current administrator chain (12.1a). Method B (`hsulab connect machine add --kind LAB --ssh`)
     now reads that set from the `signers` field of the `createEnrollment` response and shows the names.
   - A new administrator is not a signer until an existing signer signs a policy that adds them. Root access does
     not need that: it follows the directory.

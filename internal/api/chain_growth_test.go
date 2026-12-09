@@ -93,7 +93,7 @@ func (f *fixture) signRaw(u *user, raw []byte, chains []policy.ChainProof) polic
 	return env
 }
 
-// enrollCLI enrolls a machine the way hsulab machine enroll does (method B): the approval's proof is the chain exactly
+// enrollCLI enrolls a machine the way hsulab connect machine enroll does (method B): the approval's proof is the chain exactly
 // as GET /device-keys returned it, every entry re-sent as received.
 func (f *fixture) enrollCLI(owner, name string) uuid.UUID {
 	f.t.Helper()

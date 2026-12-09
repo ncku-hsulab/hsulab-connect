@@ -10,7 +10,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 )
 
-// TestLocalResetGrantAddedToOwnerAndNewSigners: a version signed by the machine key (sudo hsulab machine
+// TestLocalResetGrantAddedToOwnerAndNewSigners: a version signed by the machine key (sudo hsulab connect machine
 // reset-lock) is audited as local_reset, and each grant it adds queues connect.grant_added for the owner
 // and the signers the version introduces.
 func TestLocalResetGrantAddedToOwnerAndNewSigners(t *testing.T) {
