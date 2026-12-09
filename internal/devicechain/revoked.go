@@ -20,9 +20,6 @@ type RevokedKey struct {
 	HeadHash string
 	// Envelope is the canonical hsulab.key-revocation/1 envelope. Nil when the revocation is unsigned.
 	Envelope []byte
-	// Unsigned is the reason an unsigned revocation has no envelope (legacy, directory, reset, carried). Empty
-	// when signed.
-	Unsigned string
 }
 
 // LoadRevokedKeys returns every revoked key of every chain (carried-over rows are not revocations), in user and chain order.
@@ -64,7 +61,7 @@ func LoadRevokedKeys(ctx context.Context, q *db.Queries) ([]RevokedKey, error) {
 		}
 		out = append(out, RevokedKey{
 			UserID: k.UserID, KeyID: policy.KeyIDFor(k.PublicKey), ChainSeq: uint64(seq), //nolint:gosec // chain positions are small counters
-			HeadHash: head, Envelope: k.RevocationEnvelope, Unsigned: k.RevocationUnsignedReason.String,
+			HeadHash: head, Envelope: k.RevocationEnvelope,
 		})
 	}
 	return out, nil

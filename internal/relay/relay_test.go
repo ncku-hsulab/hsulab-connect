@@ -168,7 +168,7 @@ func TestRevokedDeviceCutsStreamsWithinBudget(t *testing.T) {
 	}
 
 	start := time.Now()
-	r.feed.add("revocation", mid, map[string]any{"revocationKind": "device_key", "keyId": cli.keyID, "grantId": grantOne})
+	r.feed.addChange(mid, map[string]any{"changeKind": "device_key", "keyId": cli.keyID, "grantId": grantOne})
 	_ = s.SetDeadline(time.Now().Add(2 * time.Second))
 	if _, err := s.Read(make([]byte, 1)); err == nil {
 		t.Fatal("stream still open after revocation")
@@ -202,7 +202,7 @@ func TestRevokedGrantRefusesNewStreams(t *testing.T) {
 	acceptTargetStreams(t, dm.sess, func(*controlv1.StreamHeader, transport.Stream) { reached <- struct{}{} })
 	cliSess, _ := setupCLI(t, r, cli, ownerA)
 
-	r.feed.add("revocation", mid, map[string]any{"revocationKind": "grant", "grantId": grantOne})
+	r.feed.addChange(mid, map[string]any{"changeKind": "grant_revoked", "grantId": grantOne})
 	waitFor(t, 5*time.Second, "grant revoked", func() bool { return r.dir.grantRevoked(grantOne) })
 	s := openForward(t, cliSess, mid, "svc", grantOne, 8888)
 	_ = s.SetDeadline(time.Now().Add(2 * time.Second))
@@ -223,7 +223,7 @@ func TestMachineRemovalSaysGoodbye(t *testing.T) {
 	mid := uuidOf(3)
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-0000000000"))
 	start := time.Now()
-	r.feed.add("revocation", mid, map[string]any{"revocationKind": "machine_removed"})
+	r.feed.addChange(mid, map[string]any{"changeKind": "machine_removed"})
 	reason, ok := gotGoodbye(dm.in, 2*time.Second)
 	if !ok || reason != goodbyeRemoved {
 		t.Fatalf("daemon goodbye = %q ok=%v, want %q", reason, ok, goodbyeRemoved)

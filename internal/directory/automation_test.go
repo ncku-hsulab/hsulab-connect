@@ -150,11 +150,8 @@ func TestAutomationLeavingActiveRevokesChain(t *testing.T) {
 				t.Fatalf("generation %d: %s key %s not revoked at position 2", gen, k.Kind, k.Label)
 			}
 			keyID := policy.KeyIDFor(k.PublicKey)
-			if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'revocationKind' = 'device_key' AND payload->>'keyId' = $1", keyID); n != 1 {
+			if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'device_key' AND payload->>'keyId' = $1", keyID); n != 1 {
 				t.Fatalf("generation %d: revocation feed items for %s: %d, want 1", gen, k.Label, n)
-			}
-			if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'user_chain' AND payload->>'keyId' = $1 AND (payload->>'revoked')::boolean", keyID); n != 1 {
-				t.Fatalf("generation %d: device-key feed items for %s: %d, want 1", gen, k.Label, n)
 			}
 		}
 		for _, k := range personKeys {

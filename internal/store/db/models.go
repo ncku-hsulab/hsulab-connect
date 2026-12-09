@@ -9,6 +9,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AccessChange struct {
+	ID          uuid.UUID
+	FeedSeq     int64
+	Kind        string
+	MachineID   uuid.NullUUID
+	UserID      uuid.NullUUID
+	GrantID     uuid.NullUUID
+	KeyID       pgtype.Text
+	Target      string
+	Reason      string
+	ChainSeq    pgtype.Int4
+	HeadHash    pgtype.Text
+	Envelope    []byte
+	ActorUserID uuid.NullUUID
+	ServerTime  pgtype.Timestamptz
+	ClearedAt   pgtype.Timestamptz
+}
+
 type AccessViewState struct {
 	OwnerUserID uuid.UUID
 	Version     int64
@@ -329,17 +347,6 @@ type MachinePortalKeyPin struct {
 	UpdatedAt        pgtype.Timestamptz
 }
 
-type MachineReduction struct {
-	ID          uuid.UUID
-	MachineID   uuid.UUID
-	Kind        string
-	Target      string
-	ActorUserID uuid.UUID
-	ServerTime  pgtype.Timestamptz
-	FeedSeq     int64
-	ClearedAt   pgtype.Timestamptz
-}
-
 type MachineRouteState struct {
 	MachineID  uuid.UUID
 	RouteID    uuid.UUID
@@ -447,23 +454,22 @@ type TerminalKey struct {
 }
 
 type UserDeviceKey struct {
-	ID                       uuid.UUID
-	UserID                   uuid.UUID
-	Kind                     string
-	PublicKey                []byte
-	CredentialID             []byte
-	Label                    string
-	SignedByID               uuid.NullUUID
-	Signature                []byte
-	ChainSeq                 int32
-	RevokedAt                pgtype.Timestamptz
-	CreatedAt                pgtype.Timestamptz
-	LinkEnvelope             []byte
-	RevokedAtChainSeq        pgtype.Int4
-	ChainGeneration          int32
-	CarriedOver              bool
-	RevocationEnvelope       []byte
-	RevocationUnsignedReason pgtype.Text
+	ID                 uuid.UUID
+	UserID             uuid.UUID
+	Kind               string
+	PublicKey          []byte
+	CredentialID       []byte
+	Label              string
+	SignedByID         uuid.NullUUID
+	Signature          []byte
+	ChainSeq           int32
+	RevokedAt          pgtype.Timestamptz
+	CreatedAt          pgtype.Timestamptz
+	LinkEnvelope       []byte
+	RevokedAtChainSeq  pgtype.Int4
+	ChainGeneration    int32
+	CarriedOver        bool
+	RevocationEnvelope []byte
 }
 
 type UserServiceMount struct {

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -31,14 +32,13 @@ func feedTerminalRevocations(ctx context.Context, q *db.Queries, keys []db.Termi
 			}
 			positions[k.UserID] = pos
 		}
-		payload := map[string]any{
-			"revocationKind": "device_key", "keyId": k.KeyID,
-			"revokedAtChainSeq": pos.ChainSeq, "revokedAtHeadHash": pos.HeadHash, "lost": false,
+		c := accesschange.Change{
+			Kind: accesschange.KindSessionKey, KeyID: k.KeyID, ChainSeq: int32(pos.ChainSeq), HeadHash: pos.HeadHash, //nolint:gosec // chain lengths are small
 		}
 		if k.RevokeReason.Valid {
-			payload["reason"] = k.RevokeReason.String
+			c.Reason = k.RevokeReason.String
 		}
-		if _, err := store.AppendFeed(ctx, q, "revocation", nil, payload); err != nil {
+		if _, err := accesschange.Record(ctx, q, c); err != nil {
 			return err
 		}
 	}

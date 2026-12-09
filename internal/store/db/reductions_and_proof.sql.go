@@ -9,49 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
-
-const clearReductionsSignedBefore = `-- name: ClearReductionsSignedBefore :many
-UPDATE machine_reductions SET cleared_at = now()
-WHERE machine_id = $1 AND cleared_at IS NULL AND server_time < $2
-RETURNING id, machine_id, kind, target, actor_user_id, server_time, feed_seq, cleared_at
-`
-
-type ClearReductionsSignedBeforeParams struct {
-	MachineID uuid.UUID
-	IssuedAt  pgtype.Timestamptz
-}
-
-// A policy version issued at @issued_at clears every reduction that happened before it (12.1a).
-func (q *Queries) ClearReductionsSignedBefore(ctx context.Context, arg ClearReductionsSignedBeforeParams) ([]MachineReduction, error) {
-	rows, err := q.db.Query(ctx, clearReductionsSignedBefore, arg.MachineID, arg.IssuedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []MachineReduction{}
-	for rows.Next() {
-		var i MachineReduction
-		if err := rows.Scan(
-			&i.ID,
-			&i.MachineID,
-			&i.Kind,
-			&i.Target,
-			&i.ActorUserID,
-			&i.ServerTime,
-			&i.FeedSeq,
-			&i.ClearedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
 
 const deleteRouteStateForMachine = `-- name: DeleteRouteStateForMachine :exec
 DELETE FROM machine_route_state WHERE machine_id = $1
@@ -76,48 +34,6 @@ func (q *Queries) GetDirectoryProof(ctx context.Context) (DirectoryProof, error)
 		&i.Kid,
 		&i.Jwks,
 		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const insertReduction = `-- name: InsertReduction :one
-INSERT INTO machine_reductions (id, machine_id, kind, target, actor_user_id, server_time, feed_seq)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, machine_id, kind, target, actor_user_id, server_time, feed_seq, cleared_at
-`
-
-type InsertReductionParams struct {
-	ID          uuid.UUID
-	MachineID   uuid.UUID
-	Kind        string
-	Target      string
-	ActorUserID uuid.UUID
-	ServerTime  pgtype.Timestamptz
-	FeedSeq     int64
-}
-
-// The ID and server time are chosen by the server before the feed item is appended, so the feed
-// payload carries the same values as the row.
-func (q *Queries) InsertReduction(ctx context.Context, arg InsertReductionParams) (MachineReduction, error) {
-	row := q.db.QueryRow(ctx, insertReduction,
-		arg.ID,
-		arg.MachineID,
-		arg.Kind,
-		arg.Target,
-		arg.ActorUserID,
-		arg.ServerTime,
-		arg.FeedSeq,
-	)
-	var i MachineReduction
-	err := row.Scan(
-		&i.ID,
-		&i.MachineID,
-		&i.Kind,
-		&i.Target,
-		&i.ActorUserID,
-		&i.ServerTime,
-		&i.FeedSeq,
-		&i.ClearedAt,
 	)
 	return i, err
 }
@@ -165,75 +81,6 @@ func (q *Queries) ListActiveAdminUsers(ctx context.Context) ([]DirectoryUser, er
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
 			&i.Automation,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listActiveReductions = `-- name: ListActiveReductions :many
-SELECT id, machine_id, kind, target, actor_user_id, server_time, feed_seq, cleared_at FROM machine_reductions WHERE cleared_at IS NULL ORDER BY feed_seq
-`
-
-// Snapshot: every active reduction, with the feed seq it was announced at.
-func (q *Queries) ListActiveReductions(ctx context.Context) ([]MachineReduction, error) {
-	rows, err := q.db.Query(ctx, listActiveReductions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []MachineReduction{}
-	for rows.Next() {
-		var i MachineReduction
-		if err := rows.Scan(
-			&i.ID,
-			&i.MachineID,
-			&i.Kind,
-			&i.Target,
-			&i.ActorUserID,
-			&i.ServerTime,
-			&i.FeedSeq,
-			&i.ClearedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listActiveReductionsForMachine = `-- name: ListActiveReductionsForMachine :many
-SELECT id, machine_id, kind, target, actor_user_id, server_time, feed_seq, cleared_at FROM machine_reductions
-WHERE machine_id = $1 AND cleared_at IS NULL
-ORDER BY server_time, id
-`
-
-func (q *Queries) ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineReduction, error) {
-	rows, err := q.db.Query(ctx, listActiveReductionsForMachine, machineID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []MachineReduction{}
-	for rows.Next() {
-		var i MachineReduction
-		if err := rows.Scan(
-			&i.ID,
-			&i.MachineID,
-			&i.Kind,
-			&i.Target,
-			&i.ActorUserID,
-			&i.ServerTime,
-			&i.FeedSeq,
-			&i.ClearedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -36,6 +36,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
@@ -521,6 +522,21 @@ func (c *Client) Apply(ctx context.Context, env Envelope) error {
 				return err
 			}
 		}
+		// A user who was known and not ACTIVE, and is ACTIVE now, is no longer disabled (PROTOCOL.md 12.15). Their grants
+		// stay revoked.
+		for id, active := range keep {
+			prev, known := wasActive[id]
+			if !active || !known || prev {
+				continue
+			}
+			uid, err := uuid.Parse(id)
+			if err != nil {
+				continue
+			}
+			if err := accesschange.ClearUserDisabled(ctx, q, uid); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -533,7 +549,7 @@ func (c *Client) revokeAutomationChain(ctx context.Context, q *db.Queries, userI
 	if err != nil {
 		return err
 	}
-	rows, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, UnsignedReason: "directory", Admins: admins})
+	rows, n, err := devicechain.RevokeChain(ctx, q, userID, userID, devicechain.RevokeOptions{AlsoRevokeGrants: true, Reason: "directory", Admins: admins})
 	if err != nil {
 		return err
 	}
@@ -556,15 +572,13 @@ func (c *Client) revokeAutomationChain(ctx context.Context, q *db.Queries, userI
 	return nil
 }
 
-// revokeUserGrants ends every active grant a disabled or removed user holds. Each revoked grant is a
-// grant revocation; each machine that lost one also gets a user_disabled revocation so daemons can
-// refuse the user as a whole.
+// revokeUserGrants ends every active grant a disabled or removed user holds. Each revoked grant is a grant_revoked access
+// change of its machine, and the user is one user_disabled change, global (PROTOCOL.md 12.15).
 func (c *Client) revokeUserGrants(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
 	grants, err := q.ListActiveGrantsForGrantee(ctx, uuid.NullUUID{UUID: userID, Valid: true})
 	if err != nil {
 		return err
 	}
-	machines := map[uuid.UUID]struct{}{}
 	for _, g := range grants {
 		if _, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, MachineID: g.MachineID, RevokedByID: uuid.NullUUID{UUID: userID, Valid: true}}); err != nil {
 			if store.IsNoRows(err) {
@@ -572,17 +586,14 @@ func (c *Client) revokeUserGrants(ctx context.Context, q *db.Queries, userID uui
 			}
 			return err
 		}
-		mid := g.MachineID
-		machines[mid] = struct{}{}
-		if _, err := store.AppendFeed(ctx, q, "revocation", &mid, map[string]any{"revocationKind": "grant", "grantId": g.ID.String(), "reason": "user_disabled"}); err != nil {
+		if _, err := accesschange.Record(ctx, q, accesschange.Change{
+			Kind: accesschange.KindGrantRevoked, MachineID: g.MachineID, GrantID: g.ID, Reason: "user_disabled",
+		}); err != nil {
 			return err
 		}
 	}
-	for mid := range machines {
-		m := mid
-		if _, err := store.AppendFeed(ctx, q, "revocation", &m, map[string]any{"revocationKind": "user_disabled", "userId": userID.String()}); err != nil {
-			return err
-		}
+	if _, err := accesschange.Record(ctx, q, accesschange.Change{Kind: accesschange.KindUserDisabled, UserID: userID}); err != nil {
+		return err
 	}
 	if err := sessionkeys.RevokeTerminalsOfUser(ctx, q, userID); err != nil {
 		return err

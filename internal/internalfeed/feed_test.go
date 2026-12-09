@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
-	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
 
@@ -25,11 +25,13 @@ func TestFeedResumesAfterSeq(t *testing.T) {
 	machine := storetest.SeedMachine(t, st, "gpu1")
 	var seqs []int64
 	for i := 0; i < 3; i++ {
-		seq, err := store.AppendFeed(t.Context(), st.Queries(), "revocation", &machine, map[string]any{"kind": "grant", "grantId": uuid.NewString()})
+		rec, err := accesschange.Record(t.Context(), st.Queries(), accesschange.Change{
+			Kind: accesschange.KindGrantRevoked, MachineID: machine, GrantID: uuid.New(),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		seqs = append(seqs, seq)
+		seqs = append(seqs, rec.Seq)
 	}
 	srv := httptest.NewServer(internalfeed.Handler(st, slog.Default()))
 	defer srv.Close()
@@ -41,7 +43,7 @@ func TestFeedResumesAfterSeq(t *testing.T) {
 	if int64(got[0]["seq"].(float64)) != seqs[1] || int64(got[1]["seq"].(float64)) != seqs[2] {
 		t.Fatalf("seqs %v, want %v then %v", got, seqs[1], seqs[2])
 	}
-	if got[0]["kind"] != "revocation" || got[0]["machineId"] != machine.String() {
+	if got[0]["kind"] != "access_change" || got[0]["machineId"] != machine.String() {
 		t.Fatalf("item shape %v", got[0])
 	}
 	resp, err := postOrGet(t, http.MethodGet, srv.URL+"/internal/feed?after=-1", "")
@@ -234,7 +236,9 @@ func TestFeedWakesOnAnotherWriter(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	time.Sleep(100 * time.Millisecond) // The stream read nothing and waits.
 	written := time.Now()
-	if _, err := store.AppendFeed(t.Context(), st.Queries(), "revocation", &machine, map[string]any{"kind": "grant", "grantId": uuid.NewString()}); err != nil {
+	if _, err := accesschange.Record(t.Context(), st.Queries(), accesschange.Change{
+		Kind: accesschange.KindGrantRevoked, MachineID: machine, GrantID: uuid.New(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	sc := bufio.NewScanner(resp.Body)

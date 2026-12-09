@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -44,6 +45,7 @@ func (j *Job) Run(ctx context.Context) {
 	hourly := time.NewTicker(time.Hour)
 	defer hourly.Stop()
 	j.safe("expire", func() error { return j.ExpireRequests(ctx) })
+	j.safe("grant-expiry", func() error { return j.ExpireGrants(ctx) })
 	j.safe("grant-notices", func() error { return j.NotifyGrantLifecycle(ctx) })
 	j.safe("retention", func() error { return j.Sweep(ctx) })
 	for {
@@ -52,6 +54,7 @@ func (j *Job) Run(ctx context.Context) {
 			return
 		case <-expiry.C:
 			j.safe("expire", func() error { return j.ExpireRequests(ctx) })
+			j.safe("grant-expiry", func() error { return j.ExpireGrants(ctx) })
 			j.safe("grant-notices", func() error { return j.NotifyGrantLifecycle(ctx) })
 			j.safe("tombstones", func() error { return j.ReapTombstones(ctx) })
 		case <-hourly.C:
@@ -64,6 +67,21 @@ func (j *Job) safe(name string, fn func() error) {
 	if err := fn(); err != nil && j.st != nil {
 		j.log.Warn("retention job failed", "job", name, "error", err.Error())
 	}
+}
+
+// ExpireGrants records the expiry of every grant whose time has passed (PROTOCOL.md 12.15). The relay ends the grant's
+// streams and the daemons refuse it, as they do for a revocation, without waiting for a policy change.
+func (j *Job) ExpireGrants(ctx context.Context) error {
+	return j.st.InTx(ctx, func(q *db.Queries) error {
+		n, err := accesschange.ExpireGrants(ctx, q, j.now())
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			j.log.Info("grant expiries recorded", "count", n)
+		}
+		return nil
+	})
 }
 
 // ExpireRequests moves overdue pending requests to EXPIRED and tells each requester.
@@ -165,6 +183,7 @@ func (j *Job) Sweep(ctx context.Context) error {
 		func() (int64, error) { return q.DeleteFinishedAccessRequestsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteFeedItemsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteFinishedGrantsBefore(ctx, pgTS(cutoff)) },
+		func() (int64, error) { return q.DeleteClearedAccessChangesBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteAuditEventsBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteEnrollmentsExpiredBefore(ctx, pgTS(cutoff)) },
 		func() (int64, error) { return q.DeleteJoinTokensExpiredBefore(ctx, pgTS(cutoff)) },

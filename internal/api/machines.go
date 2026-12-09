@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 
 	"github.com/google/uuid"
@@ -591,7 +592,9 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p princip
 				return internalErr(err)
 			}
 		}
-		if _, err := store.AppendFeed(r.Context(), q, "revocation", &id, map[string]any{"revocationKind": "machine_removed"}); err != nil {
+		if _, err := accesschange.Record(r.Context(), q, accesschange.Change{
+			Kind: accesschange.KindMachineRemoved, MachineID: id, Actor: p.UserID, ServerTime: s.now(),
+		}); err != nil {
 			return internalErr(err)
 		}
 		if err := s.enqueueMachineEvent(r.Context(), q, id, map[string]any{"type": "machine.removed", "machineId": id.String()}); err != nil {

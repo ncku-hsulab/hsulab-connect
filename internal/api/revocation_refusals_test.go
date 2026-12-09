@@ -221,8 +221,8 @@ func TestRevocationPushCarriesSignedDocument(t *testing.T) {
 	if item == nil {
 		t.Fatalf("the phone is not in the revocation set: %s", bridge.bodies[idx])
 	}
-	if item.ChainSeq != 2 || item.HeadHash == "" || len(item.Envelope) == 0 || item.Reason != "" {
-		t.Fatalf("phone item %+v: want chainSeq 2, a head hash, the signed envelope, and no reason", item)
+	if item.ChainSeq != 2 || item.HeadHash == "" || len(item.Envelope) == 0 {
+		t.Fatalf("phone item %+v: want chainSeq 2, a head hash and the signed envelope", item)
 	}
 }
 

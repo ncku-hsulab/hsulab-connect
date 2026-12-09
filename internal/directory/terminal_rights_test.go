@@ -63,7 +63,7 @@ func TestDemotionEndsTerminalKeys(t *testing.T) {
 	if n := countWhere(t, st, "SELECT count(*) FROM terminal_keys WHERE user_id = $1 AND revoked_at IS NULL", member); n != 1 {
 		t.Fatalf("other user's terminal key was revoked")
 	}
-	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'revocationKind' = 'device_key' AND payload->>'reason' = 'rights_reduced'"); n != 1 {
+	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'session_key' AND payload->>'reason' = 'rights_reduced'"); n != 1 {
 		t.Fatalf("device_key feed item with rights_reduced missing: %d", n)
 	}
 	if n := countWhere(t, st, "SELECT count(*) FROM audit_events WHERE action = 'terminal_key.revoked' AND subject = $1", admin.String()); n != 1 {
@@ -75,7 +75,7 @@ func TestDemotionEndsTerminalKeys(t *testing.T) {
 	if err := client.PollOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'reason' = 'rights_reduced'"); n != 1 {
+	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'session_key' AND payload->>'reason' = 'rights_reduced'"); n != 1 {
 		t.Fatalf("rights_reduced emitted again: %d", n)
 	}
 }

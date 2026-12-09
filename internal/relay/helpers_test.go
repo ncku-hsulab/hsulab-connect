@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/hashicorp/yamux"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
@@ -200,6 +201,18 @@ func (f *fakeFeed) serve(w http.ResponseWriter, r *http.Request) {
 		case <-wake:
 		}
 	}
+}
+
+// addChange appends an access change item (PROTOCOL.md 12.15). It supplies the change ID and the server time that the
+// relay requires; the payload names the change kind (changeKind) and what it applies to.
+func (f *fakeFeed) addChange(machineID string, payload map[string]any) uint64 {
+	if _, ok := payload["changeId"]; !ok {
+		payload["changeId"] = uuid.NewString()
+	}
+	if _, ok := payload["serverTime"]; !ok {
+		payload["serverTime"] = time.Now().UTC().Format(time.RFC3339)
+	}
+	return f.add("access_change", machineID, payload)
 }
 
 // add appends one item and returns its sequence number.

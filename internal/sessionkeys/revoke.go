@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/internal/store"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -44,12 +44,11 @@ func PositionOf(rows []db.UserDeviceKey) (Position, error) {
 	return Position{ChainSeq: n, HeadHash: head}, nil
 }
 
-// FeedRevocation appends the revocation of one session key at pos. It is the item a revoked chain key gets, so the
-// relay and every daemon add the key to their revoked device keys without a new item kind.
+// FeedRevocation records the revocation of one session key at pos as a session_key access change (PROTOCOL.md 12.15).
+// The relay and every daemon add the key to their revoked device keys.
 func FeedRevocation(ctx context.Context, q *db.Queries, keyID string, pos Position) error {
-	_, err := store.AppendFeed(ctx, q, "revocation", nil, map[string]any{
-		"revocationKind": "device_key", "keyId": keyID,
-		"revokedAtChainSeq": pos.ChainSeq, "revokedAtHeadHash": pos.HeadHash, "lost": false,
+	_, err := accesschange.Record(ctx, q, accesschange.Change{
+		Kind: accesschange.KindSessionKey, KeyID: keyID, ChainSeq: int32(pos.ChainSeq), HeadHash: pos.HeadHash, //nolint:gosec // chain lengths are small
 	})
 	return err
 }

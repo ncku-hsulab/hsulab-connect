@@ -72,7 +72,6 @@ type RevocationItem struct {
 	ChainSeq uint64          `json:"chainSeq"`
 	HeadHash string          `json:"headHash"`
 	Envelope json.RawMessage `json:"envelope,omitempty"`
-	Reason   string          `json:"reason,omitempty"`
 }
 
 // Timing. Resync repeats the full send even without a change. Pause is the wait after Portal refused the credential or does
@@ -164,7 +163,7 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 		}
 		rev.Revocations = append(rev.Revocations, RevocationItem{
 			UserID: r.UserID.String(), KeyID: r.KeyID, ChainSeq: r.ChainSeq, HeadHash: r.HeadHash,
-			Envelope: r.Envelope, Reason: r.Unsigned,
+			Envelope: r.Envelope,
 		})
 	}
 	raw, err := json.Marshal(rev)

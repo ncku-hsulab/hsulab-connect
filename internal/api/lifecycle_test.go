@@ -198,7 +198,7 @@ func TestGrantRevokeAndNoResurrection(t *testing.T) {
 
 	var n int
 	if err := f.st.Pool().QueryRow(context.Background(),
-		"SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND machine_id = $1 AND payload->>'grantId' = $2",
+		"SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND machine_id = $1 AND payload->>'changeKind' = 'grant_revoked' AND payload->>'grantId' = $2",
 		gpu, g.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("revocation feed item count %d err %v", n, err)
 	}
@@ -296,7 +296,7 @@ func TestDeletionCascade(t *testing.T) {
 	expectProblem(t, r, http.StatusNotFound, "not_found")
 	var n int
 	if err := f.st.Pool().QueryRow(context.Background(),
-		"SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND machine_id = $1 AND payload->>'revocationKind' = 'machine_removed'", gpu).Scan(&n); err != nil || n != 1 {
+		"SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND machine_id = $1 AND payload->>'changeKind' = 'machine_removed'", gpu).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("machine_removed revocation count %d err %v", n, err)
 	}
 	if err := f.st.Pool().QueryRow(context.Background(),

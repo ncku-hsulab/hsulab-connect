@@ -22,6 +22,15 @@ const EnvVar = "CONNECT_TEST_DATABASE_URL"
 // Open returns a migrated store, or skips the test when no test database is configured.
 func Open(t *testing.T) *store.Store {
 	t.Helper()
+	st, finish := OpenAt(t, 0)
+	finish()
+	return st
+}
+
+// OpenAt returns a store migrated up to version (0 means none) and a function that applies the remaining migrations.
+// Migration tests seed rows of the older schema between the two.
+func OpenAt(t *testing.T, version int64) (*store.Store, func()) {
+	t.Helper()
 	dsn := os.Getenv(EnvVar)
 	if dsn == "" {
 		t.Skipf("%s is not set; database integration tests were not executed", EnvVar)
@@ -50,10 +59,17 @@ func Open(t *testing.T) *store.Store {
 		t.Fatalf("open scoped database: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := store.Migrate(ctx, scoped, os.DirFS(MigrationsDir())); err != nil {
-		t.Fatalf("migrate: %v", err)
+	if version > 0 {
+		if err := store.MigrateUpTo(ctx, scoped, os.DirFS(MigrationsDir()), version); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
 	}
-	return st
+	return st, func() {
+		t.Helper()
+		if err := store.Migrate(ctx, scoped, os.DirFS(MigrationsDir())); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+	}
 }
 
 // MigrationsDir is the repository's db/migrations directory, found relative to this file.

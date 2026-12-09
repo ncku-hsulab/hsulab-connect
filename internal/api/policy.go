@@ -13,6 +13,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
@@ -428,7 +429,9 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 			}
 			return internalErr(err)
 		}
-		if _, err := store.AppendFeed(ctx, q, "revocation", &machineID, map[string]any{"revocationKind": "grant", "grantId": g.ID.String()}); err != nil {
+		if _, err := accesschange.Record(ctx, q, accesschange.Change{
+			Kind: accesschange.KindGrantRevoked, MachineID: machineID, GrantID: g.ID, Reason: "policy", Actor: actor, ServerTime: s.now(),
+		}); err != nil {
 			return internalErr(err)
 		}
 		// A grantee dropped from the policy loses its SSH on this machine: their browser terminals there end (12.8).

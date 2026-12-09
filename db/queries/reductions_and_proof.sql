@@ -1,25 +1,3 @@
--- name: InsertReduction :one
--- The ID and server time are chosen by the server before the feed item is appended, so the feed
--- payload carries the same values as the row.
-INSERT INTO machine_reductions (id, machine_id, kind, target, actor_user_id, server_time, feed_seq)
-VALUES (@id, @machine_id, @kind, @target, @actor_user_id, @server_time, @feed_seq)
-RETURNING *;
-
--- name: ListActiveReductionsForMachine :many
-SELECT * FROM machine_reductions
-WHERE machine_id = @machine_id AND cleared_at IS NULL
-ORDER BY server_time, id;
-
--- name: ListActiveReductions :many
--- Snapshot: every active reduction, with the feed seq it was announced at.
-SELECT * FROM machine_reductions WHERE cleared_at IS NULL ORDER BY feed_seq;
-
--- name: ClearReductionsSignedBefore :many
--- A policy version issued at @issued_at clears every reduction that happened before it (12.1a).
-UPDATE machine_reductions SET cleared_at = now()
-WHERE machine_id = @machine_id AND cleared_at IS NULL AND server_time < @issued_at
-RETURNING *;
-
 -- name: DeleteRouteStateForMachine :exec
 DELETE FROM machine_route_state WHERE machine_id = @machine_id;
 

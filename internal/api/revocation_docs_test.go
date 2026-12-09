@@ -65,7 +65,7 @@ func revokeUnsigned(t *testing.T, st *store.Store, userID uuid.UUID, keyID, reas
 			if k.RevokedAt.Valid || policy.KeyIDFor(k.PublicKey) != keyID {
 				continue
 			}
-			_, _, err := devicechain.RevokeKey(ctx, q, userID, k, rows, devicechain.RevokeOptions{UnsignedReason: reason})
+			_, _, err := devicechain.RevokeKey(ctx, q, userID, k, rows, devicechain.RevokeOptions{Reason: reason})
 			return err
 		}
 		return fmt.Errorf("no live key %s", keyID)

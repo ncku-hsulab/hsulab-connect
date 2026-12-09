@@ -62,8 +62,8 @@ func TestSnapshotBootAppliesStateAndResumesFeed(t *testing.T) {
 	mid := uuidOf(20)
 	feed.machineKeyItem(mid, pub, ownerA)              // seq 1
 	feed.policyItem(mid, 1, forwardService("ssh", 22)) // seq 2
-	feed.add("revocation", "", map[string]any{         // seq 3
-		"revocationKind": "device_key", "keyId": "sha256:snapshot-device", "revokedAtChainSeq": 4,
+	feed.addChange("", map[string]any{                 // seq 3
+		"changeKind": "device_key", "keyId": "sha256:snapshot-device", "revokedAtChainSeq": 4,
 	})
 	feed.snapshotUpTo = 3
 
@@ -74,7 +74,7 @@ func TestSnapshotBootAppliesStateAndResumesFeed(t *testing.T) {
 		t.Fatalf("policy after snapshot: ok=%v version=%d", ok, pol.version)
 	}
 	revs := r.dir.revocationsFor(mid)
-	if len(revs) != 1 || revs[0].subjectID != "sha256:snapshot-device" || revs[0].revokedAtChainSeq != 4 {
+	if len(revs) != 1 || revs[0].keyID != "sha256:snapshot-device" || revs[0].chainSeq != 4 {
 		t.Fatalf("revocations after snapshot = %+v", revs)
 	}
 
@@ -195,7 +195,7 @@ func TestDeviceRevocationCarriesChainPosition(t *testing.T) {
 	dm := setupMachine(t, r, mach, mid, ownerA, []byte("path-rev-000000000"))
 
 	devKey := transport.KeyID(testKey(0x65).Public().(ed25519.PublicKey))
-	seq := r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 9})
+	seq := r.feed.addChange("", map[string]any{"changeKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 9})
 	waitFor(t, 3*time.Second, "revocation applied", func() bool { return r.dir.lastFeedSeq() >= seq })
 	live := dm.in.wait(3*time.Second, isRevocationOf(devKey))
 	if live == nil {
@@ -224,7 +224,7 @@ func TestDeviceRevocationCarriesChainPosition(t *testing.T) {
 func TestRevokedUnseenDeviceGetsRevokedNotUnknown(t *testing.T) {
 	r := startRelay(t, nil)
 	gone := newClientIdentity(t, 0x66, r.pki.roots)
-	seq := r.feed.add("user_chain", "", map[string]any{"userId": ownerA, "keyId": gone.keyID, "revoked": true})
+	seq := r.feed.addChange("", map[string]any{"changeKind": "device_key", "keyId": gone.keyID})
 	waitFor(t, 3*time.Second, "revoked key applied", func() bool { return r.dir.lastFeedSeq() >= seq })
 	sess := gone.dial(t, r, transport.KindQUIC)
 	in, _ := openControl(t, sess, cliHello())
@@ -242,8 +242,8 @@ func TestSnapshotRevocationReachesDaemonOnWelcome(t *testing.T) {
 	devKey := transport.KeyID(testKey(0x74).Public().(ed25519.PublicKey))
 	feed.machineKeyItem(mid, pub, ownerA)              // seq 1
 	feed.policyItem(mid, 1, forwardService("ssh", 22)) // seq 2
-	feed.add("revocation", "", map[string]any{         // seq 3
-		"revocationKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 4,
+	feed.addChange("", map[string]any{                 // seq 3
+		"changeKind": "device_key", "keyId": devKey, "revokedAtChainSeq": 4,
 		"revokedAtHeadHash": "sha256:snapshot-head", "keyRevocation": map[string]any{"payload": "e30", "signatures": []any{}},
 	})
 	feed.snapshotUpTo = 3

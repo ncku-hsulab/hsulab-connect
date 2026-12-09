@@ -34,7 +34,7 @@ func TestReductionsFoldAndClear(t *testing.T) {
 	}
 	var feedItems int
 	if err := f.st.Pool().QueryRow(t.Context(),
-		"SELECT count(*) FROM feed_items WHERE kind = 'reduction' AND machine_id = $1", m).Scan(&feedItems); err != nil {
+		"SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND machine_id = $1 AND payload->>'changeKind' = 'remove_service'", m).Scan(&feedItems); err != nil {
 		t.Fatal(err)
 	}
 	if feedItems != 1 {
@@ -50,7 +50,7 @@ func TestReductionsFoldAndClear(t *testing.T) {
 		http.StatusCreated, "upload folded policy")
 	var active int
 	if err := f.st.Pool().QueryRow(t.Context(),
-		"SELECT count(*) FROM machine_reductions WHERE machine_id = $1 AND cleared_at IS NULL", m).Scan(&active); err != nil {
+		"SELECT count(*) FROM access_changes WHERE machine_id = $1 AND cleared_at IS NULL", m).Scan(&active); err != nil {
 		t.Fatal(err)
 	}
 	if active != 0 {

@@ -139,6 +139,24 @@ func MigrateWithSession(ctx context.Context, dsn string, dir fs.FS, params map[s
 	return nil
 }
 
+// MigrateUpTo applies the pending migrations up to and including version. Tests use it to seed a schema of an earlier
+// version and then check what a later migration does to the rows.
+func MigrateUpTo(ctx context.Context, dsn string, dir fs.FS, version int64) error {
+	sqlDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return fmt.Errorf("store: open migration connection: %w", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, dir)
+	if err != nil {
+		return fmt.Errorf("store: goose provider: %w", err)
+	}
+	if _, err := provider.UpTo(ctx, version); err != nil {
+		return fmt.Errorf("store: migrate to %d: %w", version, err)
+	}
+	return nil
+}
+
 // AppendFeed writes one item to the global internal feed (PROTOCOL.md section 7) and returns its seq.
 // The payload must contain public or signed material only.
 func AppendFeed(ctx context.Context, q *db.Queries, kind string, machineID *uuid.UUID, payload map[string]any) (int64, error) {

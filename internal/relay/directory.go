@@ -7,6 +7,7 @@ import (
 	"time"
 
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 )
 
 // directory is the relay's view of the connect-api feed (PROTOCOL.md section 7). It holds public
@@ -23,14 +24,11 @@ type directory struct {
 	revokedGrants map[string]bool
 	disabledUsers map[string]bool
 	routes        map[string]routeRec
-	// globalRevs holds the device_key revocations, which apply to every machine. They are replayed
-	// to each machine on every Welcome.
-	globalRevs []revocationRec
 	// accessViews is the latest AccessView per owner user ID, as connect-api computed it.
 	accessViews map[string]*controlv1.AccessView
-	// reductions holds the active reductions per machine, keyed by reduction ID (PROTOCOL.md 12.1a).
-	// A cleared reduction is removed; the relay replays the rest on every Welcome.
-	reductions map[string]map[string]reductionRec
+	// changes holds the access changes in force, keyed by change ID (PROTOCOL.md 12.15). A cleared change is removed. The
+	// relay replays the key, grant and policy-reduction changes to a machine on every Welcome.
+	changes map[string]changeRec
 	// pendingRemovals holds the account removals of each machine that the daemon has not answered yet,
 	// keyed by removalId. They are replayed on every Welcome until a result or expiry (PROTOCOL.md 12.1a).
 	pendingRemovals map[string]map[string]pendingRemoval
@@ -49,15 +47,6 @@ type pendingRemoval struct {
 	expiresAt time.Time
 }
 
-// reductionRec is one active access reduction of a machine.
-type reductionRec struct {
-	id         string
-	seq        uint64
-	kind       string
-	target     string
-	serverTime time.Time
-}
-
 // machineRec is one enrolled machine.
 type machineRec struct {
 	id      string
@@ -66,7 +55,6 @@ type machineRec struct {
 	owner   string
 	removed bool
 	policy  *policyRec
-	revs    []revocationRec
 	routes  map[string]bool
 	// autoUpdate is the machine's auto-update setting. A machine without a stored value updates.
 	autoUpdate bool
@@ -100,19 +88,23 @@ type routeRec struct {
 	port      uint32
 }
 
-// revocationRec is one revocation item kept for replay on every Welcome of the machine it applies to.
-type revocationRec struct {
+// changeRec is one access change the relay holds (PROTOCOL.md 12.15). The fields a kind does not use are empty.
+type changeRec struct {
+	id        string
 	seq       uint64
 	kind      string
+	machineID string // empty for the global kinds
+	userID    string
 	grantID   string
-	subjectID string
-	// revokedAtChainSeq is set for device_key items only (PROTOCOL.md section 12.2).
-	revokedAtChainSeq uint64
-	// revokedAtHeadHash is the canonical chain head at revokedAtChainSeq (PROTOCOL.md 12.1a), set with it.
-	revokedAtHeadHash string
-	// keyRevocation is the canonical signed hsulab.key-revocation/1 envelope of a device_key revocation (protocol v0.9).
-	// Nil for an unsigned revocation.
-	keyRevocation []byte
+	keyID     string
+	target    string
+	reason    string
+	// chainSeq and headHash are the chain position of a device or session key revocation (PROTOCOL.md 12.1a).
+	chainSeq uint64
+	headHash string
+	// envelope is the canonical signed hsulab.key-revocation/1 document of a device key revocation. Nil when it has none.
+	envelope   []byte
+	serverTime time.Time
 }
 
 func newDirectory() *directory {
@@ -125,7 +117,7 @@ func newDirectory() *directory {
 		disabledUsers:   make(map[string]bool),
 		routes:          make(map[string]routeRec),
 		accessViews:     make(map[string]*controlv1.AccessView),
-		reductions:      make(map[string]map[string]reductionRec),
+		changes:         make(map[string]changeRec),
 		pendingRemovals: make(map[string]map[string]pendingRemoval),
 		portalPins:      make(map[string][]byte),
 		terminalKeys:    make(map[string]terminalKeyRec),
@@ -244,52 +236,82 @@ func (d *directory) routeTarget(routeID string) (routeRec, serviceInfo, bool, bo
 	return rt, svc, found, true
 }
 
-// revocationsFor returns every revocation that still applies to a machine, in seq order: its own
-// grant and device-key items, and the global device-key items. Revocations never expire, so the
-// full list is replayed on every Welcome (PROTOCOL.md section 12.1, S1 follow-ups).
-func (d *directory) revocationsFor(machineID string) []revocationRec {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	var out []revocationRec
-	if m, ok := d.machines[machineID]; ok {
-		for _, rv := range m.revs {
-			if rv.kind != "machine_removed" {
-				out = append(out, rv)
-			}
+// putChange stores a change in force and sets the admission state it implies: revoked keys and grants, disabled users and
+// removed machines. The state is lifted only by a cleared change (dropChange).
+func (d *directory) putChange(rec changeRec) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.changes[rec.id] = rec
+	switch rec.kind {
+	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
+		d.revokedKeys[rec.keyID] = true
+		if dev, ok := d.devices[rec.keyID]; ok {
+			dev.revoked = true
+			d.devices[rec.keyID] = dev
+		}
+	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
+		d.revokedGrants[rec.grantID] = true
+	case accesschange.KindUserDisabled:
+		d.disabledUsers[rec.userID] = true
+	case accesschange.KindMachineRemoved:
+		m := d.machineLocked(rec.machineID)
+		m.removed = true
+		if m.keyID != "" {
+			d.revokedKeys[m.keyID] = true
 		}
 	}
-	out = append(out, d.globalRevs...)
-	sort.SliceStable(out, func(i, j int) bool { return out[i].seq < out[j].seq })
-	return out
 }
 
-// reductionsFor returns the active reductions of a machine in seq order.
-func (d *directory) reductionsFor(machineID string) []reductionRec {
+// dropChange removes a cleared change. A cleared user_disabled lifts the disabled state of its user; nothing else is lifted:
+// a revoked key or grant never becomes active again.
+func (d *directory) dropChange(id string) (changeRec, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rec, ok := d.changes[id]
+	if !ok {
+		return changeRec{}, false
+	}
+	delete(d.changes, id)
+	if rec.kind == accesschange.KindUserDisabled {
+		delete(d.disabledUsers, rec.userID)
+	}
+	return rec, true
+}
+
+// revocationsFor returns the key and grant changes that still apply to a machine, in seq order: the global key changes and
+// the machine's grant changes. They never expire, so the full list is replayed on every Welcome (PROTOCOL.md 12.1, S1).
+func (d *directory) revocationsFor(machineID string) []changeRec {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	out := make([]reductionRec, 0, len(d.reductions[machineID]))
-	for _, rd := range d.reductions[machineID] {
-		out = append(out, rd)
+	var out []changeRec
+	for _, rec := range d.changes {
+		switch rec.kind {
+		case accesschange.KindDeviceKey, accesschange.KindSessionKey:
+			if rec.machineID == "" {
+				out = append(out, rec)
+			}
+		case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
+			if rec.machineID == machineID {
+				out = append(out, rec)
+			}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
 }
 
-// setReduction stores an active reduction.
-func (d *directory) setReduction(machineID string, rec reductionRec) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.reductions[machineID] == nil {
-		d.reductions[machineID] = make(map[string]reductionRec)
+// reductionsFor returns the policy reductions of a machine that are in force, in seq order.
+func (d *directory) reductionsFor(machineID string) []changeRec {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var out []changeRec
+	for _, rec := range d.changes {
+		if rec.machineID == machineID && isPolicyChange(rec.kind) {
+			out = append(out, rec)
+		}
 	}
-	d.reductions[machineID][rec.id] = rec
-}
-
-// clearReduction removes a reduction that a later signed version superseded.
-func (d *directory) clearReduction(machineID, id string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(d.reductions[machineID], id)
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
+	return out
 }
 
 // accessViewOf returns the latest access view of an owner, or nil.
@@ -397,58 +419,6 @@ func (d *directory) addDevice(keyID, userID string) {
 	defer d.mu.Unlock()
 	if _, ok := d.devices[keyID]; !ok {
 		d.devices[keyID] = deviceRec{keyID: keyID, userID: userID}
-	}
-}
-
-// revokeDevice marks a key as revoked. A revoked key never becomes active again.
-func (d *directory) revokeDevice(keyID string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.revokedKeys[keyID] = true
-	if dev, ok := d.devices[keyID]; ok {
-		dev.revoked = true
-		d.devices[keyID] = dev
-	}
-}
-
-// revokeGrant flags a grant as revoked. The flag is never cleared.
-func (d *directory) revokeGrant(grantID string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.revokedGrants[grantID] = true
-}
-
-// recordRevocation keeps a revocation for replay on every Welcome. A device_key item without a
-// machine is global and is kept for all machines. Other items without a machine are not kept.
-func (d *directory) recordRevocation(machineID string, rec revocationRec) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if machineID == "" {
-		if rec.kind == "device_key" {
-			d.globalRevs = append(d.globalRevs, rec)
-		}
-		return
-	}
-	m := d.machineLocked(machineID)
-	m.revs = append(m.revs, rec)
-}
-
-// disableUser marks a user as disabled; their CLI sessions and streams are cut.
-func (d *directory) disableUser(userID string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.disabledUsers[userID] = true
-}
-
-// removeMachine marks a machine as removed. Its keys stop identifying it.
-func (d *directory) removeMachine(machineID string, seq uint64) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	m := d.machineLocked(machineID)
-	m.removed = true
-	m.revs = append(m.revs, revocationRec{seq: seq, kind: "machine_removed", subjectID: machineID})
-	if m.keyID != "" {
-		d.revokedKeys[m.keyID] = true
 	}
 }
 

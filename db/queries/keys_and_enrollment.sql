@@ -42,22 +42,13 @@ WHERE u.automation AND k.revoked_at IS NULL AND encode(sha256(k.public_key), 'he
 ORDER BY k.user_id, k.chain_generation, k.chain_seq;
 
 -- name: RevokeDeviceKey :one
--- A revocation stores its signed hsulab.key-revocation/1 envelope, or the reason it has none (migration 00033).
+-- A revocation stores its signed hsulab.key-revocation/1 envelope, or none (the reason is an access change, PROTOCOL.md 12.15).
 UPDATE user_device_keys
 SET revoked_at = now(),
     revoked_at_chain_seq = @revoked_at_chain_seq,
-    revocation_envelope = @revocation_envelope,
-    revocation_unsigned_reason = @revocation_unsigned_reason
+    revocation_envelope = @revocation_envelope
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
-
--- name: AttachRevocationDocument :execrows
--- Stores a signed hsulab.key-revocation/1 document for a revocation that has none (legacy, directory, reset). The reason is
--- cleared: the row is then a signed revocation.
-UPDATE user_device_keys
-SET revocation_envelope = @revocation_envelope,
-    revocation_unsigned_reason = NULL
-WHERE id = @id AND revoked_at IS NOT NULL AND revocation_envelope IS NULL;
 
 -- name: ListCurrentChainRoots :many
 -- Each user's current chain root: the root row of the newest chain generation. Pushed to Portal (chainRoots), which signs
@@ -76,12 +67,11 @@ ORDER BY user_id, chain_generation, chain_seq;
 
 -- name: CarryDeviceKey :one
 -- Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
--- revocation: no feed item announces it, and the key stays trusted through its new row.
+-- revocation: no access change announces it, and the key stays trusted through its new row.
 UPDATE user_device_keys
 SET revoked_at = now(),
     revoked_at_chain_seq = @revoked_at_chain_seq,
-    carried_over = true,
-    revocation_unsigned_reason = 'carried'
+    carried_over = true
 WHERE id = @id AND user_id = @user_id AND revoked_at IS NULL
 RETURNING *;
 

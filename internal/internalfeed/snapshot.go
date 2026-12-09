@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -121,59 +121,15 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		add(item)
 	}
 
-	// Revoked device keys are current state, read from the rows that keep them (feed items are deleted by retention).
-	// A signed revocation carries its hsulab.key-revocation/1 envelope (protocol v0.9); a legacy or system revocation has
-	// none. Positions are the stored ones, and the relay replays each item on Welcome like a live feed item.
-	revokedKeys, err := devicechain.LoadRevokedKeys(ctx, q)
+	// Access changes in force are current state (PROTOCOL.md 12.15): revoked device and session keys, revoked and expired
+	// grants, disabled users and the owner's policy reductions. Each keeps the feed seq it was announced at.
+	changes, err := q.ListActiveAccessChanges(ctx)
 	if err != nil {
 		h.snapshotError(w, err)
 		return
 	}
-	for _, rk := range revokedKeys {
-		// Only signed revocations are delivered (C-2): an unsigned one has no document a daemon can check.
-		if rk.Envelope == nil {
-			continue
-		}
-		item := map[string]any{
-			"kind": "revocation", "revocationKind": "device_key", "keyId": rk.KeyID,
-			"revokedAtChainSeq": rk.ChainSeq, "revokedAtHeadHash": rk.HeadHash,
-		}
-		if rk.Envelope != nil {
-			item["keyRevocation"] = json.RawMessage(rk.Envelope)
-		}
-		add(item)
-	}
-	grants, err := q.ListRevokedGrants(ctx)
-	if err != nil {
-		h.snapshotError(w, err)
-		return
-	}
-	for _, g := range grants {
-		add(map[string]any{
-			"kind": "revocation", "revocationKind": "grant", "grantId": g.ID.String(), "machineId": g.MachineID.String(),
-		})
-	}
-	disabled, err := q.ListDisabledDirectoryUsers(ctx)
-	if err != nil {
-		h.snapshotError(w, err)
-		return
-	}
-	for _, id := range disabled {
-		add(map[string]any{"kind": "revocation", "revocationKind": "user_disabled", "userId": id.String()})
-	}
-
-	reds, err := q.ListActiveReductions(ctx)
-	if err != nil {
-		h.snapshotError(w, err)
-		return
-	}
-	for _, rd := range reds {
-		// Each reduction keeps the feed seq it was announced at, like revocations.
-		items = append(items, map[string]any{
-			"seq": rd.FeedSeq, "kind": "reduction", "machineId": rd.MachineID.String(),
-			"reductionId": rd.ID.String(), "reductionKind": rd.Kind, "target": rd.Target,
-			"serverTime": rd.ServerTime.Time.UTC().Format(time.RFC3339),
-		})
+	for _, row := range changes {
+		items = append(items, accesschange.SnapshotItem(row))
 	}
 
 	routes, err := q.ListAllRouteAttachments(ctx)

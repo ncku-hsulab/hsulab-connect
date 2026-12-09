@@ -18,6 +18,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
@@ -713,7 +714,7 @@ func (s *Server) putMount(w http.ResponseWriter, r *http.Request, p principal) {
 		return
 	}
 	service := r.PathValue("service")
-	if !reductionServicePattern.MatchString(service) {
+	if !accesschange.ValidServiceName(service) {
 		s.fail(w, badRequest("service", "service must be a service name"))
 		return
 	}
@@ -926,7 +927,7 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 			return err
 		}
 		rows, _, err := devicechain.RevokeChain(ctx, q, p.UserID, p.UserID, revokeOptions{
-			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), UnsignedReason: "reset", Admins: admins,
+			Lost: true, AlsoRevokeGrants: true, Carry: policy.KeyIDFor(pub), Reason: "reset", Admins: admins,
 		})
 		if err != nil {
 			return internalErr(err)

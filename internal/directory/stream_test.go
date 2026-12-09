@@ -175,10 +175,10 @@ func TestSnapshotDisableRevokesGrants(t *testing.T) {
 	if n := countWhere(t, st, "SELECT count(*) FROM machine_grants WHERE grantee_user_id = $1 AND revoked_at IS NOT NULL", grantee); n != 1 {
 		t.Fatalf("grant of disabled user not revoked")
 	}
-	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'reason' = 'user_disabled'"); n != 1 {
+	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'grant_revoked' AND payload->>'reason' = 'user_disabled'"); n != 1 {
 		t.Fatalf("grant revocation feed item missing")
 	}
-	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'revocationKind' = 'user_disabled' AND payload->>'userId' = $1", grantee.String()); n != 1 {
+	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'user_disabled' AND payload->>'userId' = $1", grantee.String()); n != 1 {
 		t.Fatalf("user_disabled feed item missing")
 	}
 	if g, err := st.Queries().GetDirectoryState(ctx); err != nil || g.Generation != 2 {
@@ -189,7 +189,7 @@ func TestSnapshotDisableRevokesGrants(t *testing.T) {
 	if err := client.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'revocationKind' = 'user_disabled'"); n != 1 {
+	if n := countWhere(t, st, "SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'user_disabled'"); n != 1 {
 		t.Fatalf("user_disabled emitted again for an already disabled user: %d", n)
 	}
 }

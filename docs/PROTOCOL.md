@@ -395,7 +395,7 @@ Internal to the `hsulab-connect` namespace. Connect runs as `connect-api` and th
 
 | Call | Direction | Shape (proposal) |
 |---|---|---|
-| `GET /internal/feed?after=seq` | Connect → relay (long-lived) | JSON lines: `{seq, kind, …}` with kinds `machine_key`, `user_chain`, `policy`, `revocation`, `command`, `route_attach`, `route_detach`, `grant_notice`. Items are public or signed material only. |
+| `GET /internal/feed?after=seq` | Connect → relay (long-lived) | JSON lines: `{seq, kind, …}` with kinds `machine_key`, `user_chain`, `policy`, `access_change`, `command`, `route_attach`, `route_detach`, `grant_notice`. `access_change` carries every reduction of access (12.15; it replaced the `revocation` and `reduction` kinds). Items are public or signed material only. |
 | `POST /internal/presence` | relay → Connect, every 10 s | `[{machineId, online, transport, addrs[], at}]`. Connect writes Postgres only on a transition (online/offline, or a QUIC/TCP switch while online). The batch is posted every flush even when empty: it is the relay heartbeat behind `relayHealthy` (2026-12-06). `last_online_at` is when the machine came online while it is online, and when it was last seen online once offline. |
 | `POST /internal/audit` | relay → Connect, batched | `[{at, machineId, userId?, deviceKeyId?, grantId?, action, transport}]` (session open and close, route attach). |
 | metrics pull | Connect → relay | `GET /internal/machines/{id}/metrics?range=24h` and a live SSE mode that sets `MetricsMode` on the control stream. `GET /machines/{id}/live` sends the latest stored sample, then proxies `GET /internal/machines/{id}/metrics/live`, so watching switches the daemon to 2 s samples (2026-12-06). |
@@ -496,6 +496,8 @@ A feed item that is not a signed document is still checked by the target machine
 
 - `Revocations{seq, items}` is replayed from `Hello.revocations_seen`. The daemon applies each item
   with `WithRevocation` and persists the grant IDs, so an older policy cannot resurrect them.
+  Connect's access changes (12.15) reach the daemon as these items (device, session and grant changes) and as
+  `Reduction` (the owner's policy reductions). The wire is unchanged in protocol v0.15.0.
 - `Ack{seq}` confirms the highest applied sequence. Connect deletes a revocation row only after every
   online machine has acknowledged it (or after 30 days for removed machines).
 - Revocations are accepted without a signature because they only reduce access.
@@ -2808,3 +2810,60 @@ item to Connect. Connect stores the decoded fields as before.
 - Behaviour change: an older daemon that sends `machine_report` is disconnected by the relay until it is updated.
   Daemons must move with this release.
 - The external HTTP API (`api/openapi.yaml`) and the Portal and CLI contracts do not change.
+
+### 12.15 One access-change model (2026-12-09, owner approved)
+
+Decision: every reduction of access is one access change, in the style of Teleport's Lock. Before, each reduction had its
+own feed item shape (`revocation` for keys, grants, disabled users and removed machines, `reduction` for the owner's policy
+reductions), and the relay kept four states for them. This section supersedes the `revocationKind` and `reduction` feed
+shapes described in 8.5, 12.1a and 12.2 and the session-key note in 12.3.10.
+
+- **Reductions.** A change has one of these kinds (`internal/accesschange`):
+  - `device_key`: a chain key (a device or a Passkey) revoked, or ended by a chain reset. A reset makes one change per key it
+    ends, with reason `reset`. A key carried into the new generation is not a reduction.
+  - `session_key`: a browser session key or a web terminal key. Terminal keys carry their reason (`rights_reduced`, `closed`).
+  - `grant_revoked` and `grant_expired`: a grant of one machine. Expiry is recorded by the retention job once per grant, every minute.
+  - `user_disabled`: a directory user who left ACTIVE. It is one global change per user, not one per machine.
+  - `machine_removed`: a machine removed from the account.
+  - `disable_ssh`, `disable_portal_cert`, `remove_service`, `unpublish_route`, `disable_admins`, `disable_shared_server`,
+    `remove_grantee_account`: the owner's policy reductions (`POST /machines/{id}/reductions`, unchanged). They are folded into
+    the next signed policy and cleared by it.
+- **One writer.** `accesschange.Record` inserts one row into `access_changes` and appends one feed item of kind `access_change`
+  in the caller's transaction. The payload is `changeId`, `changeKind`, `serverTime`, and the fields the kind names
+  (`userId`, `grantId`, `keyId`, `target`, `reason`, `revokedAtChainSeq`, `revokedAtHeadHash`, and `keyRevocation` for a
+  signed device-key document). The machine is the feed line's `machineId`; the global kinds have none.
+- **Clearing.** `ClearPolicyReductions` (a signed policy issued after a reduction) and `ClearUserDisabled` (the user is
+  ACTIVE again) feed one item of the same kind with `cleared: true`. Keys and grants are never cleared: a revoked key never
+  becomes active again.
+- **One applier.** The relay's `applyAccessChange` stores the change, sets the admission state it implies, cuts the streams
+  it ends, and sends the one control message its kind takes. Key and grant changes are `Revocations` items, policy reductions
+  are `Reduction` items, and the rest are not sent (the machine learns them from its own state). The daemon wire is unchanged
+  (protocol v0.15.0): no message and no field is added or removed.
+- **Signed key revocations keep their input format.** The self path and the administrator path still send a
+  `hsulab.key-revocation/1` document. It is stored on the change row and carried as `keyRevocation`. A key with no document
+  must carry a reason (`directory` for a disabled automation account, `reset` for a chain reset).
+- **Snapshot.** `GET /internal/snapshot` carries an `access_change` item for every change in force, at the feed seq it was
+  announced with. `machine_removed` is not replayed from the snapshot: a removed machine's state is its `machine_key` item
+  (a tombstone or a disabled row), which keeps its daemon admitted until a queued account removal settles.
+- **Retention.** Changes in force are state and are kept. A cleared change is kept 30 days after it was cleared. A
+  `session_key` change is deleted 30 days after it was made: a session key lives at most 30 days, so it has expired by then.
+- **Removed.** The `revocation` and `reduction` feed kinds; the table `machine_reductions`; the column
+  `user_device_keys.revocation_unsigned_reason` and its checks; the `user_chain` item with `revoked: true` (the device-key
+  change replaces it); the `lost` payload field (it is audit only); `RevokeOptions.UnsignedReason` (now `Reason`); the query
+  that attached a document to an unsigned revocation, which had no caller; the relay's `revocationRec` and `reductionRec`.
+  The Portal bridge's `reason` for a revocation item is gone: a pushed revocation is always signed, so it never had one.
+- **Migration 00040 (`access_changes`).** The owner approved a one-time copy (2026-12-09): one `INSERT … SELECT` copies the
+  reductions in force into `access_changes` before the old feed items are deleted, so the relay replays them from the snapshot
+  after the cut-over. It copies every `machine_reductions` row (ID, feed seq and cleared time kept); every revoked device key
+  that was not carried over (its position, the head at it read from the chain's own link, its signed document or its old
+  unsigned reason); every revoked grant; every `DISABLED` directory user; and every revoked session or terminal key that has
+  not expired, from its revocation feed item (seq kept). Rows that had no feed seq take new feed seqs. Then the `revocation`
+  and `reduction` feed items are deleted. Tested in `internal/store/migrate_00040_test.go`.
+- **Behaviour changes.**
+  - Grant expiry now ends the grant's streams and is replayed to the daemons. Before, a grant expired by time was only
+    refused by the time check.
+  - A user who is ACTIVE again is no longer disabled in the relay. Before, that happened only after a relay restart.
+  - One `user_disabled` change per user, not one per machine where the user had grants.
+  - The snapshot carries unsigned device-key revocations, as the live feed already did. Before, the snapshot skipped them.
+- **Unchanged.** `api/openapi.yaml` and the Portal and CLI contracts. `POST /machines/{id}/reductions` and its kinds. The
+  daemon wire (`controlv1.Revocation` and `Reduction`).

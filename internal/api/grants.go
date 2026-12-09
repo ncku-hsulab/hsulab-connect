@@ -6,9 +6,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
-	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -67,7 +67,9 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 			return internalErr(err)
 		}
 		out = revoked
-		if _, err := store.AppendFeed(ctx, tx, "revocation", &id, map[string]any{"revocationKind": "grant", "grantId": gid.String()}); err != nil {
+		if _, err := accesschange.Record(ctx, tx, accesschange.Change{
+			Kind: accesschange.KindGrantRevoked, MachineID: id, GrantID: gid, Actor: p.UserID, ServerTime: s.now(),
+		}); err != nil {
 			return internalErr(err)
 		}
 		// A grantee who loses an SSH grant loses that machine's SSH: their browser terminals on it end (PROTOCOL.md 12.8).

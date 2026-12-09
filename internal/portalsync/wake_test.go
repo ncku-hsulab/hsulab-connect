@@ -48,7 +48,7 @@ func TestRevocationWakesPortalSender(t *testing.T) {
 	}
 
 	wake := st.Wake(store.TopicPortalSync)
-	if _, err := st.Pool().Exec(ctx, "UPDATE user_device_keys SET revoked_at = now(), revoked_at_chain_seq = 1, revocation_unsigned_reason = 'directory' WHERE id = $1", key); err != nil {
+	if _, err := st.Pool().Exec(ctx, "UPDATE user_device_keys SET revoked_at = now(), revoked_at_chain_seq = 1 WHERE id = $1", key); err != nil {
 		t.Fatal(err)
 	}
 	select {

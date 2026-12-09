@@ -14,16 +14,15 @@ import (
 type Querier interface {
 	// The person approves a pending confirmation within its two minutes. Zero rows: not pending, not theirs, or expired.
 	ApproveAccountConfirmation(ctx context.Context, arg ApproveAccountConfirmationParams) (int64, error)
-	// Stores a signed hsulab.key-revocation/1 document for a revocation that has none (legacy, directory, reset). The reason is
-	// cleared: the row is then a signed revocation.
-	AttachRevocationDocument(ctx context.Context, arg AttachRevocationDocumentParams) (int64, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
-	// revocation: no feed item announces it, and the key stays trusted through its new row.
+	// revocation: no access change announces it, and the key stays trusted through its new row.
 	CarryDeviceKey(ctx context.Context, arg CarryDeviceKeyParams) (UserDeviceKey, error)
 	// CommandResult clears the pending command only when it names that command.
 	ClearPendingCommand(ctx context.Context, arg ClearPendingCommandParams) (int64, error)
-	// A policy version issued at @issued_at clears every reduction that happened before it (12.1a).
-	ClearReductionsSignedBefore(ctx context.Context, arg ClearReductionsSignedBeforeParams) ([]MachineReduction, error)
+	// A policy version issued at @issued_at clears every policy reduction that happened before it (12.1a).
+	ClearReductionsSignedBefore(ctx context.Context, arg ClearReductionsSignedBeforeParams) ([]AccessChange, error)
+	// A user who is ACTIVE again is no longer disabled (the grants they lost stay revoked).
+	ClearUserDisabledChanges(ctx context.Context, userID uuid.NullUUID) ([]AccessChange, error)
 	// Single use: the token must match its request and recipient, be unused and unexpired.
 	ConsumeActionToken(ctx context.Context, arg ConsumeActionTokenParams) (int64, error)
 	// Enrollment is single use and must still be inside its 10 minute window.
@@ -42,6 +41,10 @@ type Querier interface {
 	DeleteAllRevokedSessions(ctx context.Context) error
 	DeleteAuditEventsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteBridgeOutboxDoneBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
+	// A cleared change is history: it is kept 30 days after it was cleared. A change in force is state and is kept, except a
+	// session key's: a session key lives at most 30 days (policy.MaxSessionKeyLifetime), so 30 days after its revocation the key
+	// has expired everywhere and the change says nothing more.
+	DeleteClearedAccessChangesBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	DeleteDirectoryRole(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteDirectoryUser(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteEnrollmentsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
@@ -124,6 +127,9 @@ type Querier interface {
 	HasNewerPendingServicesChanged(ctx context.Context, arg HasNewerPendingServicesChangedParams) (bool, error)
 	// Counts one redemption. Zero rows means revoked, expired or used up.
 	IncrementJoinTokenUses(ctx context.Context, id uuid.UUID) (int64, error)
+	// Access changes (PROTOCOL.md 12.15): one row per reduction of access, written by internal/accesschange together with its
+	// feed item. Rows are never edited except to set cleared_at.
+	InsertAccessChange(ctx context.Context, arg InsertAccessChangeParams) (AccessChange, error)
 	InsertAccessRequest(ctx context.Context, arg InsertAccessRequestParams) (MachineAccessRequest, error)
 	InsertAccountConfirmation(ctx context.Context, arg InsertAccountConfirmationParams) error
 	// A removal is single use, by its payload hash and by its removalId: zero rows means it was already accepted.
@@ -150,9 +156,6 @@ type Querier interface {
 	InsertMachineService(ctx context.Context, arg InsertMachineServiceParams) error
 	InsertMachineTombstone(ctx context.Context, arg InsertMachineTombstoneParams) error
 	InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersionParams) error
-	// The ID and server time are chosen by the server before the feed item is appended, so the feed
-	// payload carries the same values as the row.
-	InsertReduction(ctx context.Context, arg InsertReductionParams) (MachineReduction, error)
 	InsertRouteState(ctx context.Context, arg InsertRouteStateParams) error
 	InsertSSHCAKey(ctx context.Context, arg InsertSSHCAKeyParams) (SshCaKey, error)
 	InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (SessionKey, error)
@@ -160,6 +163,9 @@ type Querier interface {
 	InsertTerminalKey(ctx context.Context, arg InsertTerminalKeyParams) (TerminalKey, error)
 	IsSessionRevoked(ctx context.Context, sid string) (bool, error)
 	ListAccessViewStates(ctx context.Context) ([]AccessViewState, error)
+	// Snapshot: every change still in force, at the feed seq it was announced at. A removed machine is state of its
+	// machine_key item (a tombstone or a disabled row), so its change is not replayed.
+	ListActiveAccessChanges(ctx context.Context) ([]AccessChange, error)
 	// Administrators for lab signers: admin and ACTIVE in the directory mirror (I2 questions).
 	ListActiveAdminUsers(ctx context.Context) ([]DirectoryUser, error)
 	// Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay).
@@ -175,9 +181,8 @@ type Querier interface {
 	// Still-valid grants that a policy signer introduced (for the revocation preview).
 	ListActiveGrantsIntroducedBy(ctx context.Context, introducedByKeyID pgtype.Text) ([]MachineGrant, error)
 	ListActiveLocalAccountsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineLocalAccount, error)
-	// Snapshot: every active reduction, with the feed seq it was announced at.
-	ListActiveReductions(ctx context.Context) ([]MachineReduction, error)
-	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineReduction, error)
+	// The policy reductions of a machine still in force, in the order they were made.
+	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]AccessChange, error)
 	// Snapshot: a tombstone keeps its daemon admitted only while its removal is still queued and inside its window.
 	ListActiveTombstones(ctx context.Context) ([]MachineTombstone, error)
 	// Trusted administrator candidates: ACTIVE, admin in Portal's directory, and not an automation account (internal/adminset).
@@ -201,7 +206,6 @@ type Querier interface {
 	ListDirectoryRoles(ctx context.Context) ([]DirectoryRole, error)
 	ListDirectoryUsers(ctx context.Context) ([]DirectoryUser, error)
 	ListDirectoryUsersByUsername(ctx context.Context, username string) ([]DirectoryUser, error)
-	ListDisabledDirectoryUsers(ctx context.Context) ([]uuid.UUID, error)
 	// Oldest first in queue order (seq), so that events of one transaction keep their order.
 	ListDueBridgeOutbox(ctx context.Context, arg ListDueBridgeOutboxParams) ([]BridgeOutbox, error)
 	// Notify delivery in queue order. A chain event (connect.chain_created, connect.chain_reset) waits while an
@@ -211,6 +215,8 @@ type Querier interface {
 	ListFeedItemsAfter(ctx context.Context, arg ListFeedItemsAfterParams) ([]FeedItem, error)
 	// User grants that expired or were revoked after @since (grant_ended). Idempotent on the caller side.
 	ListGrantsEndedForNotice(ctx context.Context, since pgtype.Timestamptz) ([]MachineGrant, error)
+	// Grants whose time has passed and that no grant_expired change records yet. Revoked grants are recorded as revoked.
+	ListGrantsExpiredUnrecorded(ctx context.Context, arg ListGrantsExpiredUnrecordedParams) ([]MachineGrant, error)
 	ListGrantsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineGrant, error)
 	// Active user grants that end within the next hour (access_expiring). Idempotent on the caller side.
 	ListGrantsNeedingExpiryNotice(ctx context.Context) ([]MachineGrant, error)
@@ -249,12 +255,8 @@ type Querier interface {
 	// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
 	// key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
 	ListRetiredDeviceKeys(ctx context.Context, userID uuid.UUID) ([][]byte, error)
-	ListRevocationsForMachineAfter(ctx context.Context, arg ListRevocationsForMachineAfterParams) ([]FeedItem, error)
 	// Revoked device keys (carried-over rows are not revocations, see CarryDeviceKey), in chain order per user.
 	ListRevokedDeviceKeys(ctx context.Context) ([]UserDeviceKey, error)
-	// Revoked grants for the snapshot. Grant IDs are never reused and the relay does not track which policies still hold
-	// a revoked grant, so every revoked grant stays current state.
-	ListRevokedGrants(ctx context.Context) ([]ListRevokedGrantsRow, error)
 	ListRevokedSessionKeysForUser(ctx context.Context, userID uuid.UUID) ([]SessionKey, error)
 	ListRevokedSessions(ctx context.Context) ([]DirectoryRevokedSession, error)
 	ListRouteInfoMetrics(ctx context.Context) ([]ListRouteInfoMetricsRow, error)
@@ -287,7 +289,7 @@ type Querier interface {
 	RestoreDeniedAccessRequest(ctx context.Context, arg RestoreDeniedAccessRequestParams) (MachineAccessRequest, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.
 	RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalAccountsNotInParams) (int64, error)
-	// A revocation stores its signed hsulab.key-revocation/1 envelope, or the reason it has none (migration 00033).
+	// A revocation stores its signed hsulab.key-revocation/1 envelope, or none (the reason is an access change, PROTOCOL.md 12.15).
 	RevokeDeviceKey(ctx context.Context, arg RevokeDeviceKeyParams) (UserDeviceKey, error)
 	// Reduce-access action: no signature needed. Zero rows means already revoked or not on this machine.
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) (MachineGrant, error)

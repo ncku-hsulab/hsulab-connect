@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -113,7 +114,7 @@ func (s *Server) reductionsOut(ctx context.Context, q *db.Queries, id uuid.UUID)
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, reductionJSON(row, row.FeedSeq))
+		out = append(out, reductionJSON(row.ID, accesschange.ChangeOf(row), row.FeedSeq))
 	}
 	return out, nil
 }

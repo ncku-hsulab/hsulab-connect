@@ -17,6 +17,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 )
 
 // Feed item kinds (PROTOCOL.md section 7). Unknown kinds are skipped; their sequence number is
@@ -25,12 +26,13 @@ const (
 	kindMachineKey  = "machine_key"
 	kindUserChain   = "user_chain"
 	kindPolicy      = "policy"
-	kindRevocation  = "revocation"
 	kindCommand     = "command"
 	kindRouteAttach = "route_attach"
 	kindRouteDetach = "route_detach"
 	kindAccessView  = "access_view"
-	kindReduction   = "reduction"
+	// kindAccessChange carries every access change (PROTOCOL.md 12.15): revocations, grant ends, disabled users, removed
+	// machines and the owner's policy reductions. It is one feed kind, and applyAccessChange is its only applier.
+	kindAccessChange = accesschange.FeedKind
 	// kindMachineSettings carries the machine's settings (autoUpdate). kindAccountRemoval carries a
 	// signed account-removal envelope for the machine.
 	kindMachineSettings = "machine_settings"
@@ -141,8 +143,6 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 		return r.applyUserChain(raw)
 	case kindPolicy:
 		return r.applyPolicy(head, raw)
-	case kindRevocation:
-		return r.applyRevocation(head, raw)
 	case kindCommand:
 		return r.applyCommand(head, raw)
 	case kindRouteAttach:
@@ -151,8 +151,8 @@ func (r *Relay) dispatchFeed(head feedHead, raw []byte) []func() {
 		return r.applyRouteDetach(head, raw)
 	case kindAccessView:
 		return r.applyAccessView(raw)
-	case kindReduction:
-		return r.applyReduction(head, raw)
+	case kindAccessChange:
+		return r.applyAccessChange(head, raw)
 	case kindMachineSettings:
 		return r.applyMachineSettings(head, raw)
 	case kindAccountRemoval:
@@ -197,21 +197,13 @@ func (r *Relay) applyUserChain(raw []byte) []func() {
 	var p struct {
 		UserID    string `json:"userId"`
 		KeyID     string `json:"keyId"`
-		Revoked   bool   `json:"revoked"`
 		PublicKey string `json:"publicKey"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil || p.KeyID == "" {
 		r.log.Debug("user chain item rejected", "keyId", p.KeyID, "decode_error", err != nil)
 		return nil
 	}
-	if p.Revoked {
-		r.dir.revokeDevice(p.KeyID)
-		keyID := p.KeyID
-		return []func(){func() {
-			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
-			r.hub.cutPipes(func(pp *pipe) bool { return pp.keyID == keyID }, goodbyeRevoked)
-		}}
-	}
+	// A revoked key is not announced here: its access change ends it (PROTOCOL.md 12.15).
 	// Only Ed25519 device keys can authenticate a relay session. Passkeys are never relay keys.
 	pub, err := policy.DecodeBase64URL(p.PublicKey)
 	if err != nil || len(pub) != 32 || transport.KeyID(pub) != p.KeyID {
@@ -281,117 +273,8 @@ func parsePolicy(machineID string, canonical []byte) (policyRec, error) {
 	return policyRec{version: doc.Version, envelope: canonical, services: services}, nil
 }
 
-func (r *Relay) applyRevocation(head feedHead, raw []byte) []func() {
-	// The subtype is "revocationKind". The envelope key "kind" is always the feed kind, so a payload
-	// "kind" would be overwritten by connect-api's feed line.
-	var p struct {
-		Kind              string `json:"revocationKind"`
-		GrantID           string `json:"grantId"`
-		KeyID             string `json:"keyId"`
-		UserID            string `json:"userId"`
-		RevokedAtChainSeq uint64 `json:"revokedAtChainSeq"`
-		RevokedAtHeadHash string `json:"revokedAtHeadHash"`
-		// Reason is set on a terminal key that ended because its owner lost rights (PROTOCOL.md 12.8).
-		Reason string `json:"reason"`
-		// KeyRevocation is the signed hsulab.key-revocation/1 envelope of a device_key revocation (protocol v0.9). Absent
-		// for an unsigned revocation (legacy, directory, reset).
-		KeyRevocation json.RawMessage `json:"keyRevocation"`
-	}
-	if json.Unmarshal(raw, &p) != nil {
-		return nil
-	}
-	machineID := head.MachineID
-	switch p.Kind {
-	case "grant":
-		if p.GrantID == "" {
-			return nil
-		}
-		r.dir.revokeGrant(p.GrantID)
-		rec := revocationRec{seq: head.Seq, kind: "grant", grantID: p.GrantID, subjectID: p.GrantID}
-		r.dir.recordRevocation(machineID, rec)
-		grant := p.GrantID
-		return r.revocationEffects(machineID, rec, goodbyeRevoked, func(pp *pipe) bool { return pp.grantID == grant })
-	case "device_key":
-		if p.KeyID == "" {
-			return nil
-		}
-		r.dir.revokeDevice(p.KeyID)
-		if p.GrantID != "" {
-			r.dir.revokeGrant(p.GrantID)
-		}
-		rec := revocationRec{
-			seq: head.Seq, kind: "device_key", grantID: p.GrantID, subjectID: p.KeyID, revokedAtChainSeq: p.RevokedAtChainSeq,
-			revokedAtHeadHash: p.RevokedAtHeadHash, keyRevocation: []byte(p.KeyRevocation),
-		}
-		r.dir.recordRevocation(machineID, rec)
-		keyID, grant := p.KeyID, p.GrantID
-		// A browser stream whose key ended with the owner's rights is cut as "reduced", the reason the browser shows.
-		cutReason := goodbyeRevoked
-		if p.Reason == "rights_reduced" {
-			cutReason = goodbyeReduced
-		}
-		return append(r.revocationEffects(machineID, rec, cutReason, func(pp *pipe) bool {
-			return pp.keyID == keyID || (grant != "" && pp.grantID == grant)
-		}), func() {
-			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
-		})
-	case "machine_removed":
-		if machineID == "" {
-			return nil
-		}
-		r.dir.removeMachine(machineID, head.Seq)
-		return []func(){func() {
-			r.hub.dropMachine(machineID)
-			r.hub.cutPipes(func(pp *pipe) bool {
-				return pp.machineID == machineID || (pp.clientCarrier != nil && pp.clientCarrier.machineID == machineID)
-			}, goodbyeRemoved)
-		}}
-	case "user_disabled":
-		if p.UserID == "" {
-			return nil
-		}
-		r.dir.disableUser(p.UserID)
-		user := p.UserID
-		return []func(){func() {
-			r.hub.dropCarriers(func(c *carrier) bool { return c.client == clientCLI && c.userID == user }, goodbyeUserDisabled)
-			r.hub.cutPipes(func(pp *pipe) bool { return pp.userID == user }, goodbyeUserDisabled)
-		}}
-	}
-	return nil
-}
-
-// revocationEffects builds the effects of a revocation: cut matching pipes, and push the item to
-// the machine so that it applies the revocation without waiting for a reconnect. A global
-// device_key item (no machine) is pushed to every online machine.
-func (r *Relay) revocationEffects(machineID string, rec revocationRec, reason string, match func(*pipe) bool) []func() {
-	return []func(){func() {
-		r.hub.cutPipes(match, reason)
-		msg := &controlv1.Envelope{Body: &controlv1.Envelope_Revocations{
-			Revocations: &controlv1.Revocations{Seq: rec.seq, Items: []*controlv1.Revocation{revocationMsg(rec)}},
-		}}
-		switch {
-		case machineID != "":
-			_ = r.hub.sendToMachine(machineID, msg)
-		case rec.kind == "device_key":
-			for _, id := range r.hub.onlineMachines() {
-				_ = r.hub.sendToMachine(id, msg)
-			}
-		}
-	}}
-}
-
-// revocationMsg converts a stored revocation to its control message.
-func revocationMsg(rec revocationRec) *controlv1.Revocation {
-	return &controlv1.Revocation{
-		Seq: rec.seq, Kind: rec.kind, GrantId: rec.grantID, SubjectId: rec.subjectID,
-		RevokedAtChainSeq: rec.revokedAtChainSeq,
-		RevokedAtHeadHash: rec.revokedAtHeadHash,
-		KeyRevocation:     rec.keyRevocation,
-	}
-}
-
 func (r *Relay) applyCommand(head feedHead, raw []byte) []func() {
-	// The subtype is "commandKind" for the same reason as revocationKind.
+	// The subtype is "commandKind" for the same reason as changeKind.
 	var p struct {
 		CommandID string `json:"commandId"`
 		Kind      string `json:"commandKind"`
@@ -707,54 +590,133 @@ func (r *Relay) applyAccessView(raw []byte) []func() {
 	}}
 }
 
-// applyReduction stores an access reduction of a machine and pushes it to the machine when it is
-// online. A cleared item removes the stored reduction. Items are feed-shaped: reductionId names the
-// reduction, reductionKind and target say what it does, serverTime when it happened (12.1a).
-func (r *Relay) applyReduction(head feedHead, raw []byte) []func() {
+// applyAccessChange is the one function that applies an access change (PROTOCOL.md 12.15). A cleared item lifts the change.
+// Any other item is stored, sets the admission state it implies, and returns its side effects: the streams it ends, the
+// carriers it drops, and the one control message it sends (a Revocation for keys and grants, a Reduction for the policy
+// reductions, none for disabled users and removed machines). Global key changes go to every online machine.
+func (r *Relay) applyAccessChange(head feedHead, raw []byte) []func() {
+	// The subtype is "changeKind". The envelope key "kind" is always the feed kind, so it is not used for the subtype.
 	var p struct {
-		ReductionID   string `json:"reductionId"`
-		ReductionKind string `json:"reductionKind"`
-		Target        string `json:"target"`
-		ServerTime    string `json:"serverTime"`
-		Cleared       bool   `json:"cleared"`
+		ChangeID          string          `json:"changeId"`
+		Kind              string          `json:"changeKind"`
+		Cleared           bool            `json:"cleared"`
+		UserID            string          `json:"userId"`
+		GrantID           string          `json:"grantId"`
+		KeyID             string          `json:"keyId"`
+		Target            string          `json:"target"`
+		Reason            string          `json:"reason"`
+		RevokedAtChainSeq uint64          `json:"revokedAtChainSeq"`
+		RevokedAtHeadHash string          `json:"revokedAtHeadHash"`
+		KeyRevocation     json.RawMessage `json:"keyRevocation"`
+		ServerTime        string          `json:"serverTime"`
 	}
-	if json.Unmarshal(raw, &p) != nil || head.MachineID == "" || p.ReductionID == "" {
+	if json.Unmarshal(raw, &p) != nil || p.ChangeID == "" {
 		r.metrics.feedErrors.Inc()
 		return nil
 	}
 	if p.Cleared {
-		r.dir.clearReduction(head.MachineID, p.ReductionID)
+		r.dir.dropChange(p.ChangeID)
 		return nil
 	}
 	at, err := time.Parse(time.RFC3339, p.ServerTime)
-	if err != nil || p.ReductionKind == "" {
+	rec := changeRec{
+		id: p.ChangeID, seq: head.Seq, kind: p.Kind, machineID: head.MachineID, userID: p.UserID, grantID: p.GrantID,
+		keyID: p.KeyID, target: p.Target, reason: p.Reason, chainSeq: p.RevokedAtChainSeq, headHash: p.RevokedAtHeadHash,
+		envelope: []byte(p.KeyRevocation), serverTime: at,
+	}
+	if err != nil || !validChange(rec) {
+		r.log.Warn("access change rejected", "seq", head.Seq, "code", "access_change_invalid")
 		r.metrics.feedErrors.Inc()
 		return nil
 	}
-	rec := reductionRec{id: p.ReductionID, seq: head.Seq, kind: p.ReductionKind, target: p.Target, serverTime: at}
-	r.dir.setReduction(head.MachineID, rec)
-	machineID := head.MachineID
-	msg := &controlv1.Envelope{Body: &controlv1.Envelope_Reduction{Reduction: reductionMsg(rec)}}
+	r.dir.putChange(rec)
+	return r.changeEffects(rec)
+}
+
+// validChange reports whether a change names what its kind needs. The relay checks shape only; the machine checks
+// the signed documents.
+func validChange(rec changeRec) bool {
+	switch rec.kind {
+	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
+		return rec.keyID != ""
+	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
+		return rec.grantID != "" && rec.machineID != ""
+	case accesschange.KindUserDisabled:
+		return rec.userID != ""
+	case accesschange.KindMachineRemoved:
+		return rec.machineID != ""
+	}
+	return isPolicyChange(rec.kind) && rec.machineID != ""
+}
+
+// isPolicyChange reports whether a change kind is one of the owner's policy reductions.
+func isPolicyChange(kind string) bool {
+	return accesschange.IsPolicyReduction(kind)
+}
+
+// changeEffects returns the side effects of one access change (see applyAccessChange).
+func (r *Relay) changeEffects(rec changeRec) []func() {
+	switch rec.kind {
+	case accesschange.KindMachineRemoved:
+		machineID := rec.machineID
+		return []func(){func() {
+			r.hub.dropMachine(machineID)
+			r.hub.cutPipes(func(pp *pipe) bool {
+				return pp.machineID == machineID || (pp.clientCarrier != nil && pp.clientCarrier.machineID == machineID)
+			}, goodbyeRemoved)
+		}}
+	case accesschange.KindUserDisabled:
+		user := rec.userID
+		return []func(){func() {
+			r.hub.dropCarriers(func(c *carrier) bool { return c.client == clientCLI && c.userID == user }, goodbyeUserDisabled)
+			r.hub.cutPipes(func(pp *pipe) bool { return pp.userID == user }, goodbyeUserDisabled)
+		}}
+	}
+	// A browser stream whose key ended with the owner's rights is cut as "reduced", the reason the browser shows.
+	reason := goodbyeRevoked
+	if isPolicyChange(rec.kind) || rec.reason == "rights_reduced" {
+		reason = goodbyeReduced
+	}
+	match := r.changeMatch(rec)
+	msg := changeMessage(rec)
+	machineID, keyID := rec.machineID, rec.keyID
 	return []func(){func() {
-		// The relay ends the affected data streams itself, without waiting for the daemon's cut (PROTOCOL.md 12.1a).
-		if match := r.reductionPipes(machineID, rec.kind, rec.target); match != nil {
-			r.hub.cutPipes(match, goodbyeReduced)
+		if match != nil {
+			r.hub.cutPipes(match, reason)
 		}
-		_ = r.hub.sendToMachine(machineID, msg)
+		if rec.kind == accesschange.KindDeviceKey || rec.kind == accesschange.KindSessionKey {
+			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
+		}
+		switch {
+		case machineID != "":
+			_ = r.hub.sendToMachine(machineID, msg)
+		default:
+			for _, id := range r.hub.onlineMachines() {
+				_ = r.hub.sendToMachine(id, msg)
+			}
+		}
 	}}
 }
 
-// reductionPipes returns which open data streams of a machine a reduction ends, or nil when the
-// reduction does not end any stream the relay can identify. The relay knows the machine, service,
-// route, requester and pseudo-grant of a stream, but not the SSH account; the daemon cuts per-account
-// sessions itself (remove_grantee_account) and the Portal-certificate and shared-server switches are
-// decided by the daemon's principals and account checks.
-func (r *Relay) reductionPipes(machineID, kind, target string) func(*pipe) bool {
-	switch kind {
-	case "disable_ssh":
+// changeMatch returns which open data streams of the machines a change ends, or nil when it ends none the relay can
+// identify. The relay knows the machine, service, route, requester, key, grant and pseudo-grant of a stream, but not the SSH
+// account: the daemon cuts per-account sessions (remove_grantee_account), and the Portal-certificate and shared-server switches
+// are decided by the daemon's principals and account checks.
+func (r *Relay) changeMatch(rec changeRec) func(*pipe) bool {
+	machineID := rec.machineID
+	switch rec.kind {
+	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
+		keyID := rec.keyID
+		return func(pp *pipe) bool { return pp.keyID == keyID }
+	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
+		grant := rec.grantID
+		return func(pp *pipe) bool { return pp.grantID == grant }
+	case accesschange.KindDisableSSH:
 		return func(p *pipe) bool { return p.machineID == machineID && p.kind == controlv1.StreamHeader_KIND_SSH }
-	case "remove_service", "unpublish_route":
-		routes := routeIDsOfService(r.dir.routesOf(machineID), target)
+	case accesschange.KindRemoveService, accesschange.KindUnpublishRoute:
+		routes := routeIDsOfService(r.dir.routesOf(machineID), rec.target)
+		service := rec.target
+		remove := rec.kind == accesschange.KindRemoveService
 		return func(p *pipe) bool {
 			if p.machineID != machineID {
 				return false
@@ -762,12 +724,44 @@ func (r *Relay) reductionPipes(machineID, kind, target string) func(*pipe) bool 
 			if p.kind == controlv1.StreamHeader_KIND_HTTP_ROUTE {
 				return routes[p.routeID]
 			}
-			return kind == "remove_service" && p.kind == controlv1.StreamHeader_KIND_FORWARD && p.service == target
+			return remove && p.kind == controlv1.StreamHeader_KIND_FORWARD && p.service == service
 		}
-	case "disable_admins":
+	case accesschange.KindDisableAdmins:
 		return func(p *pipe) bool { return p.machineID == machineID && p.grantID == "admin" }
 	}
 	return nil
+}
+
+// changeMessage is the control message a change sends its machine: a Revocation for the key and grant kinds (the daemon
+// keeps them as its revoked list), a Reduction for the policy reductions, and none for the others.
+func changeMessage(rec changeRec) *controlv1.Envelope {
+	switch {
+	case isPolicyChange(rec.kind):
+		return &controlv1.Envelope{Body: &controlv1.Envelope_Reduction{Reduction: reductionMsg(rec)}}
+	case rec.kind == accesschange.KindDeviceKey, rec.kind == accesschange.KindSessionKey,
+		rec.kind == accesschange.KindGrantRevoked, rec.kind == accesschange.KindGrantExpired:
+		return &controlv1.Envelope{Body: &controlv1.Envelope_Revocations{Revocations: &controlv1.Revocations{
+			Seq: rec.seq, Items: []*controlv1.Revocation{revocationMsg(rec)},
+		}}}
+	}
+	return nil
+}
+
+// revocationMsg converts a key or grant change to the daemon's Revocation. A session key is a device key to the daemon.
+func revocationMsg(rec changeRec) *controlv1.Revocation {
+	m := &controlv1.Revocation{
+		Seq: rec.seq, Kind: "device_key", SubjectId: rec.keyID,
+		RevokedAtChainSeq: rec.chainSeq, RevokedAtHeadHash: rec.headHash, KeyRevocation: rec.envelope,
+	}
+	if rec.kind == accesschange.KindGrantRevoked || rec.kind == accesschange.KindGrantExpired {
+		m.Kind, m.GrantId, m.SubjectId = "grant", rec.grantID, rec.grantID
+	}
+	return m
+}
+
+// reductionMsg converts a policy reduction to its control message.
+func reductionMsg(rec changeRec) *controlv1.Reduction {
+	return &controlv1.Reduction{Seq: rec.seq, Kind: rec.kind, Target: rec.target, ServerTime: timestamppb.New(rec.serverTime)}
 }
 
 // routeIDsOfService returns the IDs of the routes that publish service.
@@ -779,11 +773,6 @@ func routeIDsOfService(routes []routeRec, service string) map[string]bool {
 		}
 	}
 	return ids
-}
-
-// reductionMsg converts a stored reduction to its control message.
-func reductionMsg(rec reductionRec) *controlv1.Reduction {
-	return &controlv1.Reduction{Seq: rec.seq, Kind: rec.kind, Target: rec.target, ServerTime: timestamppb.New(rec.serverTime)}
 }
 
 // accessViewProto converts an access_view item to its control message. Keys are checked for their

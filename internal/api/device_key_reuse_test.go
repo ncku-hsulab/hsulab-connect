@@ -40,7 +40,7 @@ func keyRevocations(t *testing.T, f *pkFixture, keyID string) int {
 	t.Helper()
 	var n int
 	if err := f.st.Pool().QueryRow(t.Context(),
-		`SELECT count(*) FROM feed_items WHERE kind = 'revocation' AND payload->>'revocationKind' = 'device_key' AND payload->>'keyId' = $1`,
+		`SELECT count(*) FROM feed_items WHERE kind = 'access_change' AND payload->>'changeKind' = 'device_key' AND payload->>'keyId' = $1`,
 		keyID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}

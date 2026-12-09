@@ -42,6 +42,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/directory"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
@@ -804,9 +805,10 @@ func TestRelayEndToEnd(t *testing.T) {
 	})
 
 	t.Run("grant revocation reaches the holding machine", func(t *testing.T) {
-		if _, err := store.AppendFeed(t.Context(), f.st.Queries(), "revocation", &f.machineA,
-			map[string]any{"revocationKind": "grant", "grantId": grantAB.String()}); err != nil {
-			t.Fatalf("append revocation: %v", err)
+		if _, err := accesschange.Record(t.Context(), f.st.Queries(), accesschange.Change{
+			Kind: accesschange.KindGrantRevoked, MachineID: f.machineA, GrantID: grantAB,
+		}); err != nil {
+			t.Fatalf("record grant revocation: %v", err)
 		}
 		f.daemonA.waitFor(t, "revocation for the grant", hasGrantRevocation(grantAB.String()))
 	})
@@ -814,20 +816,11 @@ func TestRelayEndToEnd(t *testing.T) {
 	t.Run("reduction reaches the daemon and is replayed on welcome", func(t *testing.T) {
 		ctx := t.Context()
 		q := f.st.Queries()
-		rid := uuid.New()
 		serverTime := time.Now().UTC().Truncate(time.Second)
-		seq, err := store.AppendFeed(ctx, q, "reduction", &f.machineA, map[string]any{
-			"reductionId": rid.String(), "reductionKind": "disable_ssh", "target": "",
-			"serverTime": serverTime.Format(time.RFC3339),
-		})
-		if err != nil {
-			t.Fatalf("append reduction: %v", err)
-		}
-		if _, err := q.InsertReduction(ctx, db.InsertReductionParams{
-			ID: rid, MachineID: f.machineA, Kind: "disable_ssh", Target: "", ActorUserID: ownerA,
-			ServerTime: pgtype.Timestamptz{Time: serverTime, Valid: true}, FeedSeq: seq,
+		if _, err := accesschange.Record(ctx, q, accesschange.Change{
+			Kind: accesschange.KindDisableSSH, MachineID: f.machineA, Actor: ownerA, ServerTime: serverTime,
 		}); err != nil {
-			t.Fatalf("insert reduction: %v", err)
+			t.Fatalf("record reduction: %v", err)
 		}
 		f.daemonA.waitFor(t, "reduction for disable_ssh", isReduction("disable_ssh"))
 

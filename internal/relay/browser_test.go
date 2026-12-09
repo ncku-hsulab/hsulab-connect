@@ -261,10 +261,10 @@ func TestBrowserRefusals(t *testing.T) {
 	waitTerminalKey(t, r, closed.keyID)
 	revoked := newTerminalKey(0x97)
 	liveTerminalKey(t, r, revoked, ownerA, mid)
-	r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": revoked.keyID, "userId": ownerA})
+	r.feed.addChange("", map[string]any{"changeKind": "device_key", "keyId": revoked.keyID, "userId": ownerA})
 	disabled := newTerminalKey(0x98)
 	liveTerminalKey(t, r, disabled, ownerB, mid)
-	r.feed.add("revocation", "", map[string]any{"revocationKind": "user_disabled", "userId": ownerB})
+	r.feed.addChange("", map[string]any{"changeKind": "user_disabled", "userId": ownerB})
 	toOffline := newTerminalKey(0x99)
 	liveTerminalKey(t, r, toOffline, ownerA, offline)
 	expired := newTerminalKey(0x9a)
@@ -391,7 +391,7 @@ func TestBrowserRevocationCutsStream(t *testing.T) {
 	_ = c.SetDeadline(time.Time{})
 
 	start := time.Now()
-	r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": k.keyID, "userId": ownerA})
+	r.feed.addChange("", map[string]any{"changeKind": "device_key", "keyId": k.keyID, "userId": ownerA})
 	wantRefusal(t, c, goodbyeRevoked)
 	if elapsed := time.Since(start); elapsed >= 2*time.Second {
 		t.Fatalf("cut took %s, budget is 2 s", elapsed)
@@ -420,7 +420,7 @@ func TestBrowserRightsReducedCutsAsReduced(t *testing.T) {
 	}
 	_ = c.SetDeadline(time.Time{})
 
-	r.feed.add("revocation", "", map[string]any{"revocationKind": "device_key", "keyId": k.keyID, "userId": ownerA, "reason": "rights_reduced"})
+	r.feed.addChange("", map[string]any{"changeKind": "device_key", "keyId": k.keyID, "userId": ownerA, "reason": "rights_reduced"})
 	wantRefusal(t, c, goodbyeReduced)
 	waitFor(t, 5*time.Second, "pipe released", func() bool { return r.hub.pipeCount() == 0 })
 }

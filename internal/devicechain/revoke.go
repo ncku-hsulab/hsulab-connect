@@ -5,13 +5,13 @@ package devicechain
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -32,9 +32,9 @@ type RevokeOptions struct {
 	// Documents maps each revoked key ID to its canonical signed hsulab.key-revocation/1 envelope. The API checks them
 	// against Plan before it calls RevokeKey.
 	Documents map[string][]byte `json:"-"`
-	// UnsignedReason is the reason a system revocation has no document (directory, reset). A revocation of a key with no
-	// document and no reason is refused.
-	UnsignedReason string `json:"-"`
+	// Reason is why a revocation has no signed document (directory, reset). It is recorded as the access change's reason. A
+	// revocation of a key with no document and no reason is refused.
+	Reason string `json:"-"`
 	// Admins is the trusted administrator set (internal/adminset) that the AccessView recomputes use. The
 	// caller sets it; a nil set computes no administrator entries.
 	Admins accessview.AdminSet `json:"-"`
@@ -104,7 +104,7 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	keyID := policy.KeyIDFor(key.PublicKey)
 	// The revocation is documented by its signed envelope, or it names why it has none (protocol v0.9).
 	envelope, signed := opts.Documents[keyID]
-	if !signed && opts.UnsignedReason == "" {
+	if !signed && opts.Reason == "" {
 		return nil, 0, fmt.Errorf("revocation of %s has neither a signed document nor a reason", keyID)
 	}
 	params := db.RevokeDeviceKeyParams{
@@ -112,8 +112,6 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	}
 	if signed {
 		params.RevocationEnvelope = envelope
-	} else {
-		params.RevocationUnsignedReason = pgtype.Text{String: opts.UnsignedReason, Valid: true}
 	}
 	if _, err := q.RevokeDeviceKey(ctx, params); err != nil {
 		return nil, 0, err
@@ -122,20 +120,11 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	if err != nil {
 		return nil, 0, err
 	}
-	feedPayload := map[string]any{
-		"revocationKind": "device_key", "keyId": keyID, "revokedAtChainSeq": seq, "revokedAtHeadHash": head, "lost": opts.Lost,
-	}
-	if signed {
-		// The signed document rides with the revocation to relays and daemons (Revocation.key_revocation).
-		feedPayload["keyRevocation"] = json.RawMessage(envelope)
-	}
-	// Q15: the key is inactive everywhere, so it goes on the global feed once. The head is the canonical chain
-	// head at revokedAtChainSeq, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
-	if _, err := store.AppendFeed(ctx, q, "revocation", nil, feedPayload); err != nil {
-		return nil, 0, err
-	}
-	if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
-		"userId": key.UserID.String(), "deviceKeyId": key.ID.String(), "keyId": keyID, "revoked": true,
+	// Q15: the key is inactive everywhere, so it is one global access change. The head is the canonical chain head at
+	// the revocation position, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
+	if _, err := accesschange.Record(ctx, q, accesschange.Change{
+		Kind: accesschange.KindDeviceKey, KeyID: keyID, ChainSeq: int32(seq), HeadHash: head, //nolint:gosec // chain lengths are small
+		Reason: opts.Reason, Envelope: envelope, Actor: actor,
 	}); err != nil {
 		return nil, 0, err
 	}
@@ -238,8 +227,9 @@ func revokeSessionKeysOfPasskey(ctx context.Context, q *db.Queries, userID uuid.
 // feedGrantRevocation announces one revoked grant to its machine and recomputes the AccessView of every user who owns
 // or holds a grant on it, in the same transaction.
 func feedGrantRevocation(ctx context.Context, q *db.Queries, admins accessview.AdminSet, machineID, grantID uuid.UUID) error {
-	mid := machineID
-	if _, err := store.AppendFeed(ctx, q, "revocation", &mid, map[string]any{"revocationKind": "grant", "grantId": grantID.String()}); err != nil {
+	if _, err := accesschange.Record(ctx, q, accesschange.Change{
+		Kind: accesschange.KindGrantRevoked, MachineID: machineID, GrantID: grantID,
+	}); err != nil {
 		return err
 	}
 	owners, err := accessview.OwnersOfMachine(ctx, q, admins, machineID)
