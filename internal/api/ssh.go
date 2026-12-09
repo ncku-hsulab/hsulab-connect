@@ -210,7 +210,7 @@ func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, ma
 		return db.Machine{}, sshLogin{}, err
 	}
 	// "Not offered" is a state, not a signing request: it is answered before any rate limit, so that
-	// a client asking on every ssh call (ssh cert --ensure) never uses up its certificate quota.
+	// a client asking on every ssh call (hsulab connect ssh cert --ensure) never uses up its certificate quota.
 	if !doc.SSH.PortalCert || !doc.SSH.Enabled {
 		return db.Machine{}, sshLogin{}, conflict("portal_cert_not_offered", "Portal-certificate login is not offered on this machine")
 	}

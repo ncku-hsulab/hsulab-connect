@@ -1798,7 +1798,7 @@ not in this repository.
   immediate cut.
 - Tests: the e2e "disable_ssh reduction cuts the open session within 2 s" check (run-level, see E2E report below).
 
-**Portal certificate not offered (`ssh cert --ensure`)**
+**Portal certificate not offered (`hsulab connect ssh cert --ensure`)**
 
 - `POST /ssh/certificates` answers **409** `portal_cert_not_offered` when Portal-certificate login is off on the machine (the
   signed policy, or a reduction, turned it off). The earlier 422 `portal_cert_disabled` is gone.
