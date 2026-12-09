@@ -2565,7 +2565,7 @@ Tests: `TestResetWithTheSamePasskeyCarriesIt`, `TestResetRefusesAPasskeyRevokedB
     `POST /ssh/certificates`).
   - Binds the key to the JWT `sid`, stores it, and appends feed item `terminal_key` `{keyId, userId, machineId,
     publicKey, noiseKey, openUntil, expiresAt}`.
-  - Limit: 20 per user per hour.
+  - Limit: 600 per user per hour (since 2026-12-10, was 20; normal use must never reach it).
   - Audited as `terminal_key.created`.
 - The key is revoked when the sign-in ends (the sid appears in `directory_revoked_sessions`), when the user is
   disabled, when the signing Passkey or session key is revoked, or by `DELETE /terminal-keys/{keyId}` (the tab

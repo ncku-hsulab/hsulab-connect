@@ -1849,8 +1849,8 @@ paths:
         sign-in, whose stored delegation must be within 10 minutes (`session_key_stale`). `userId` is the caller,
         `issuedAt` within 5 minutes of the clock (`issued_at_not_recent`), and the caller may SSH to `machineId`
         with a Portal certificate (the rule of `POST /ssh/certificates`). The key is bound to the token's `sid`,
-        fed to the relay, and opens new streams until `openUntil` (10 minutes after `issuedAt`). At most 20 per
-        user per hour (429 `terminal_key_limit`).
+        fed to the relay, and opens new streams until `openUntil` (10 minutes after `issuedAt`). At most 600 per
+        user per hour (429 `terminal_key_limit`), far above normal use.
       security:
         - bearerAuth: []
       requestBody:

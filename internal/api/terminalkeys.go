@@ -21,8 +21,10 @@ import (
 // checks it as an extra gate and feeds it to the relay; the target daemon verifies the same document again from the
 // requester proof, so Connect is never the trust.
 
-// terminalKeysPerHour bounds registrations per user (12.8).
-const terminalKeysPerHour = 20
+// TerminalKeysPerHour bounds terminal-key registrations per user (12.8). Every terminal tab registers one, so normal
+// use (many tabs, reconnects, several machines) must never reach it (owner rule 2026-12-08: only sign-in, mail and push
+// are strict); it only stops a runaway client.
+const TerminalKeysPerHour = 600
 
 // registerTerminalKey handles POST /terminal-keys {envelope}.
 func (s *Server) registerTerminalKey(w http.ResponseWriter, r *http.Request, p principal) {
@@ -96,7 +98,7 @@ func (s *Server) registerTerminalKey(w http.ResponseWriter, r *http.Request, p p
 		if err != nil {
 			return internalErr(err)
 		}
-		if count >= terminalKeysPerHour {
+		if count >= TerminalKeysPerHour {
 			return &problemError{status: http.StatusTooManyRequests, code: "terminal_key_limit", title: "Too many terminals opened in the last hour"}
 		}
 		openUntil := key.IssuedAt.Add(policy.TerminalOpenWindow)

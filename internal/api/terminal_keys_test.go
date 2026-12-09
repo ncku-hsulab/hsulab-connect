@@ -10,6 +10,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/api"
 )
 
 // Web terminal keys (PROTOCOL.md 12.8): registration against the caller's chain and SSH rights, the relay feed item,
@@ -137,4 +138,44 @@ func expectCode(t *testing.T, res response, code string) {
 	if p.Code != code {
 		t.Fatalf("code %q, want %q: %s", p.Code, code, res.body)
 	}
+}
+
+// Terminal-key registration is limited per user, far above normal use (TerminalKeysPerHour): with one key short of the
+// limit registered in the last hour the next registration succeeds, and the one after it is 429 terminal_key_limit.
+// The keys before are copies of one real registration, so the test does not sign hundreds of Passkey assertions.
+func TestTerminalKeyLimit(t *testing.T) {
+	if api.TerminalKeysPerHour < 600 {
+		t.Fatalf("limit %d: normal use must never reach it", api.TerminalKeysPerHour)
+	}
+	sf := newSigningFixture(t)
+	machine := sf.machine.String()
+	sf.expect(sf.uploadPolicy("owner", sf.machine, "owner", func(p *policy.MachinePolicy) {
+		p.SSH.Enabled = true
+		p.SSH.PortalCert = true
+	}), http.StatusCreated, "enable portal cert")
+	register := func() response {
+		payload, _ := sf.terminalDoc(machine, sf.clock())
+		env := policy.NewEnvelope(payload, sf.passkey.assert(t, payload, 0, "", ""))
+		return sf.callSID("POST", "/api/v1/terminal-keys", "owner", "sid-owner", map[string]any{"envelope": env})
+	}
+	first := register()
+	sf.expect(first, http.StatusCreated, "first terminal key")
+	var out struct {
+		KeyID string `json:"keyId"`
+	}
+	mustJSON(t, first.body, &out)
+	if _, err := sf.st.Pool().Exec(t.Context(), `
+		INSERT INTO terminal_keys (user_id, machine_id, key_id, public_key, noise_key, label, sid, signer_key_id, document,
+			issued_at, open_until, expires_at)
+		SELECT user_id, machine_id, 'sha256:' || lpad(to_hex(i), 64, '0'), public_key, noise_key, label, sid, signer_key_id,
+			document, issued_at, open_until, expires_at
+		FROM terminal_keys, generate_series(1, $2::int) AS i WHERE key_id = $1`, out.KeyID, api.TerminalKeysPerHour-2); err != nil {
+		t.Fatal(err)
+	}
+	sf.expect(register(), http.StatusCreated, "the last key under the limit")
+	res := register()
+	if res.status != http.StatusTooManyRequests {
+		t.Fatalf("over the limit: %d %s", res.status, res.body)
+	}
+	expectCode(t, res, "terminal_key_limit")
 }
