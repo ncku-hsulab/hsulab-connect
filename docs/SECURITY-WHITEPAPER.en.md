@@ -458,7 +458,7 @@ A valid signature proves that our workflow built the artifact from our repositor
 
 - Prometheus alerts reach people through Portal's notification system. Only **critical** alerts notify; a resolved alert updates its notification in place.
 - IT notices (alerts, background jobs, automation accounts, administrator security events) go only to administrators who turn on the **IT／基礎設施人員** switch. It is off by default.
-- Email notifications are off by default, except calendar mail on the website.
+- Portal sends no notification email unless a member turns it on for a category. The website emails meeting invitations and booking results by default.
 - Members and administrators can see every notification of the last 30 days, with each channel's result, on the **通知紀錄** page.
 - Grafana shows sign-in activity and Connect traffic per machine and per user. A daily in-cluster job compares the CLI's vendored API contracts with production and alerts on drift.
 
