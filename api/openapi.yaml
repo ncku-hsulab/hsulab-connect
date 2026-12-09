@@ -2090,7 +2090,8 @@ paths:
         Portal-certificate login disabled. `deviceKeyId` is required: the row ID of an active CLI or Passkey
         device key of the caller, or of a live terminal key of the caller for this machine (PROTOCOL.md 12.8). The
         certificate is bound to that key: hsulabd accepts it only through a tunnel that key opened (12.22). Without
-        it the answer is 422 `device_key_required`; a MACHINE key gets 403 `machine_key_no_ssh`.
+        it the answer is 422 `device_key_required`; a MACHINE key gets 403 `machine_key_no_ssh`. At most 600
+        signings per user per hour (429 `rate_limited`), far above normal and scripted use.
       security:
         - bearerAuth: []
       requestBody:

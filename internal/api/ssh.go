@@ -100,6 +100,11 @@ func dedupe(in []string) []string {
 	return out
 }
 
+// SSHCertificatesPerHour bounds certificate signings per user. Normal and scripted use (ssh in a loop, many machines,
+// VS Code reconnects, debugging) must never reach it (owner rule 2026-12-08: only sign-in, mail and push are strict);
+// it only stops a runaway client from signing without end.
+const SSHCertificatesPerHour = 600
+
 // createSSHCertificate handles POST /ssh/certificates: an 8 hour user certificate whose principals
 // come from the signed policy and the caller's grant. Administrators get nothing without a grant, except
 // on a lab machine, where they get the policy's adminsAllowed.sshAccounts under the "admin" pseudo-grant.
@@ -130,7 +135,7 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	accounts, grantID := login.Accounts, login.GrantID
-	if err := s.rateLimited("ssh:"+p.UserID.String(), 20, time.Hour); err != nil {
+	if err := s.rateLimited("ssh:"+p.UserID.String(), SSHCertificatesPerHour, time.Hour); err != nil {
 		s.fail(w, err)
 		return
 	}

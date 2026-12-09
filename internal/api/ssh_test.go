@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/api"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
@@ -149,4 +150,36 @@ func ed25519Key(t *testing.T) (string, []byte, error) {
 		return "", nil, err
 	}
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), raw, nil
+}
+
+// Certificate signing is limited per user, far above normal and scripted use (SSHCertificatesPerHour): a loop that
+// signs that many succeeds and the next one is 429 rate_limited.
+func TestSSHCertificateLimit(t *testing.T) {
+	st := storetest.Open(t)
+	authority, err := sshca.Open(t.Context(), st, bytes.Repeat([]byte{9}, 32), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixtureWith(t, authority)
+	gpu := f.enrollMachine("owner", "gpu1", "PERSONAL")
+	f.expect(f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) {
+		p.SSH.Enabled = true
+		p.SSH.PortalCert = true
+	}), http.StatusCreated, "enable portal cert")
+	pub, _, err := ed25519Key(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func() response {
+		return f.call("POST", "/api/v1/ssh/certificates", "owner", map[string]any{"machineId": gpu.String(), "publicKey": pub, "deviceKeyId": f.users["owner"].dkID.String()})
+	}
+	if api.SSHCertificatesPerHour < 600 {
+		t.Fatalf("limit %d: normal and scripted use must never reach it", api.SSHCertificatesPerHour)
+	}
+	for i := range api.SSHCertificatesPerHour {
+		if r := sign(); r.status != http.StatusOK {
+			t.Fatalf("certificate %d: %d %s", i+1, r.status, r.body)
+		}
+	}
+	expectProblem(t, sign(), http.StatusTooManyRequests, "rate_limited")
 }

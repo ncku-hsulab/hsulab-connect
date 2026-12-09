@@ -1761,7 +1761,8 @@ not in this repository.
 
 - `POST /ssh/certificates` answers **409** `portal_cert_not_offered` when Portal-certificate login is off on the machine (the
   signed policy, or a reduction, turned it off). The earlier 422 `portal_cert_disabled` is gone.
-- That answer comes before the signing rate limit (20 per user per hour). Only a successful signing consumes it. A client that
+- That answer comes before the signing rate limit (600 per user per hour since 2026-12-10, was 20; normal and scripted
+  use must never reach it). Only a successful signing consumes it. A client that
   asks on every ssh call therefore never sees 429 for this case.
 - The CLI must treat 409 `portal_cert_not_offered` as "not offered" and stay quiet. This is a contract change for the CLI worker.
 - Authorization still comes first: a caller without SSH on the machine gets 403 `ssh_not_granted` as before.
