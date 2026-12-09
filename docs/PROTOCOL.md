@@ -1,14 +1,14 @@
-# HsuLab Connect protocol (C0 contracts)
+# HsuLab Connect protocol
 
 Code location: the client-side protocol packages (`pkg/jcs`, `pkg/noise`, `pkg/policy`, `pkg/transport`
 client side, `pkg/wordlist`, `proto/hsulab/connect/v1`) are in the public module
 `hsulab-connect-protocol`; the relay listeners are in `internal/transportserver`. Paths in this document
 without a module prefix refer to the protocol module unless they start with `internal/`.
 
-Status: contracts for phase C0. Nothing here is implemented beyond the packages named in each
-section. Source of truth: the design doc `hsulab-daemon-design.md` (rev. 4, 2026-11-29). Where
-this document adds a detail the design leaves open, it is marked **Proposal** and listed in
-[Questions for the main agent](#questions-for-the-main-agent). Those items are not decided.
+Status: implemented and in production. Sections 1–11 began as the phase C0 contracts; section 12 records every
+later decision and, where it supersedes an earlier section, says so. The design doc `hsulab-daemon-design.md`
+(rev. 4, 2026-11-29) was the starting point. Items still marked **Proposal** are not decided. The security design as
+a whole is summarised in the [security whitepaper](SECURITY-WHITEPAPER.en.md).
 
 Contents
 
@@ -446,9 +446,9 @@ A feed item that is not a signed document is still checked by the target machine
 
 - **ALPN** `hsulab-connect/1` on QUIC (UDP 443 via the relay VIP) and on TLS 1.3 over TCP (443,
   SNI passthrough through Traefik `apps-wan` and the LAN entrypoint).
-- **WebSocket** `wss://relay.hsulab.net/v1/ws`, then yamux. Used when forced or when both others fail.
-- **Race** (`hsulab-connect-protocol/pkg/transport`): QUIC first; TCP starts after `RaceStagger` (300 ms); the first to connect
-  wins, within `RaceBudget` (3 s). The winner is remembered per network through `PathMemory`.
+- **WebSocket** `wss://relay.hsulab.net/v1/ws`, then yamux.
+- **Race** (`hsulab-connect-protocol/pkg/transport`): QUIC first; TCP starts after `RaceStagger` (300 ms) and WebSocket one
+  stagger later (600 ms); the first to connect wins, within `RaceBudget` (3 s). The winner is remembered per network through `PathMemory`.
   After a fallback, QUIC is re-probed every `ReprobeInterval` (5 min) and only new streams move to it.
 - **QUIC settings**: keepalive 15 s, idle timeout 60 s, handshake timeout 5 s.
 - **yamux**: keepalive 15 s, `MaxStreamWindowSize` 8 MiB.
@@ -458,7 +458,7 @@ A feed item that is not a signed document is still checked by the target machine
 - mTLS. The client certificate is self-signed by the machine key (daemon) or the user device key
   (CLI without daemon). The relay pins the public key from its feed and admits only active keys.
 - Admission: at most 10 new connections per second per source IP. A failed mTLS handshake blocks the
-  source IP for 60 s.
+  source for 1 s, doubling up to 60 s (12.21, F7).
 - A new session from the same machine replaces the older one (`Goodbye{reason: "replaced"}`).
 
 ### 8.3 Control stream (stream 0)

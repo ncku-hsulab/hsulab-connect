@@ -1,0 +1,517 @@
+# HsuLab 安全白皮書
+
+版本 1.0，2026-12-09。[English](SECURITY-WHITEPAPER.en.md)。兩份內容相同，有出入時以本中文版為準。
+
+本文說明 HsuLab 各系統如何保護帳號、機器與資料，信任哪些根源，以及我們接受哪些風險。內容對應上列日期時公開 repo 的程式；依賴特定檔案的敘述會寫出檔名，方便查核。
+
+## 目錄
+
+1. [範圍](#1-範圍)
+2. [威脅模型與信任根源](#2-威脅模型與信任根源)
+3. [身分與 session](#3-身分與-session)
+4. [授權與管理員](#4-授權與管理員)
+5. [Connect 架構與簽章鏈](#5-connect-架構與簽章鏈)
+6. [SSH](#6-ssh)
+7. [網頁終端機](#7-網頁終端機)
+8. [應用閘道](#8-應用閘道)
+9. [資料保護與保留](#9-資料保護與保留)
+10. [供應鏈與發行簽章](#10-供應鏈與發行簽章)
+11. [基礎設施](#11-基礎設施)
+12. [監控與事件應變](#12-監控與事件應變)
+13. [接受的風險](#13-接受的風險)
+14. [回報弱點](#14-回報弱點)
+
+---
+
+## 1. 範圍
+
+| 系統 | 作用 | Repo |
+|---|---|---|
+| Portal | 帳號、登入、角色、通知；OIDC／SAML 身分提供者；管理主控台；應用閘道的控制面 | [hsulab-portal](https://github.com/ncku-hsulab/hsulab-portal) |
+| 應用閘道 | `*.apps.hsulab.net` 與自訂網域的登入、存取權杖與簽章身分標頭 | hsulab-portal（`apps/api/src/features/app-routes`） |
+| 實驗室網站 | 公開網站、發佈工作區、行事曆與預約 | [hsulab-web](https://github.com/ncku-hsulab/hsulab-web) |
+| Connect API 與 relay | 機器、分享、簽章文件、SSH CA，以及承載機器連線的 relay | [hsulab-connect](https://github.com/ncku-hsulab/hsulab-connect) |
+| 協定模組 | 正規化 JSON、簽章文件規則、Noise、傳輸、瀏覽器網頁終端機 | [hsulab-connect-protocol](https://github.com/ncku-hsulab/hsulab-connect-protocol) |
+| `hsulab` CLI 與 `hsulabd` | 使用者的指令列工具，以及每台機器上做最終授權判斷的常駐程式 | [hsulab-cli](https://github.com/ncku-hsulab/hsulab-cli) |
+| 共用 UI | 登入後各 app 共用的元件 | [hsulab-ui](https://github.com/ncku-hsulab/hsulab-ui) |
+
+不在範圍內：實驗室其他自架服務（它們自己的授權）、虛擬化主機與 NAS 的作業系統強化，以及實體安全。
+
+### 設計原則
+
+1. **擴大存取要有機器自己驗證的簽章。** 個人機器上，只有擁有者以 Passkey 為根的裝置鏈能授予存取；任何伺服器都不能。
+2. **縮小存取立即生效，不需簽章。** 由伺服器下發，並切斷進行中的連線。
+3. **伺服器看不到轉送內容。** 轉送與 SSH 在使用者裝置與機器之間端對端加密。
+4. **管理員是集中的角色**，以強 session、即時重新驗證與稽核保護。這是 Tailscale 與 Teleport 的模型；我們不宣稱管理員權限能抵抗 Portal 被入侵。
+
+---
+
+## 2. 威脅模型與信任根源
+
+### 2.1 元件與各自持有的東西
+
+```mermaid
+flowchart LR
+  subgraph User["使用者裝置"]
+    B["瀏覽器<br/>Passkey、不可匯出的 session 金鑰<br/>網頁終端機（WASM）"]
+    C["hsulab CLI<br/>裝置金鑰（作業系統金鑰圈）"]
+  end
+  subgraph Cluster["實驗室叢集"]
+    P["Portal<br/>帳號、角色、目錄簽章金鑰"]
+    G["閘道代理<br/>記憶體中的存取狀態"]
+    A["Connect API<br/>公開金鑰、簽章文件<br/>加密保存的 SSH CA"]
+    R["relay<br/>只轉送密文"]
+    DB[("PostgreSQL")]
+  end
+  subgraph Machine["機器"]
+    D["hsulabd（root）<br/>機器金鑰、已驗證的政策<br/>最終判斷"]
+    S["系統 sshd"]
+  end
+  B -- "HTTPS、session cookie" --> P
+  C -- "HTTPS、OAuth 權杖" --> P
+  B & C -- "HTTPS、短效 JWT" --> A
+  P -- "簽章的目錄快照" --> A
+  A -- "文件、存取變更" --> R
+  D == "mTLS：QUIC／TCP／WebSocket" ==> R
+  C == "Noise 端對端" ==> D
+  B == "WASM 內的 Noise＋SSH，端對端" ==> D
+  D -- "loopback" --> S
+  P -- "推送存取狀態" --> G
+  P & A --> DB
+```
+
+| 元件 | 持有 | 不持有、不做 |
+|---|---|---|
+| `hsulabd` | 機器私鑰、已驗證的政策鏈、撤銷表、新鮮的目錄快照 | 其他機器的金鑰 |
+| CLI | 使用者裝置私鑰（Ed25519 簽章、X25519 用於 Noise） | Passkey 私鑰；它留在驗證器裡 |
+| Connect API | 公開金鑰、簽章文件、分享、稽核、加密保存的 SSH CA 私鑰 | 個人機器的任何政策、分享或裝置連結簽章；機器私鑰 |
+| relay | 線上狀態、記憶體中 24 小時的指標、路由狀態 | 轉送與 SSH 的明文；粗略檢查以外的授權 |
+| Portal | 帳號、角色、session、Passkey 公開金鑰、目錄與閘道簽章金鑰 | 裝置鏈私鑰；轉送內容 |
+
+最終判斷永遠在目標機器的 `hsulabd`。Connect 與 relay 只保存、轉交文件並做粗略限制（`hsulab-connect/docs/PROTOCOL.md` §1）。
+
+### 2.2 信任根源
+
+| 根源 | 錨定什麼 | 在哪裡檢查 |
+|---|---|---|
+| 使用者的 Passkey | 使用者的裝置鏈，並經由它錨定該使用者個人機器上每一次擴大存取 | `hsulabd` 與 Connect（`pkg/policy`） |
+| Portal 網址的 TLS 憑證 | Portal 目錄金鑰組（誰是成員、角色、管理員身分、鏈根、撤銷） | `hsulabd` 只從 Portal 網址以 HTTPS 取得金鑰 |
+| 機器金鑰 | 機器在 relay 上的身分（mTLS），以及它簽署的主機金鑰與分享通知 | relay、Connect、用戶端 |
+| Connect SSH CA | SSH 使用者憑證 | `sshd` 的 `TrustedUserCAKeys` |
+| Portal 閘道金鑰 | 給應用程式的 `X-HsuLab-Identity` | 各應用程式，透過 Portal 公開的 JWKS |
+| GitHub Actions OIDC 與 Sigstore | 發行檔與映像 | `hsulab update`、`hsulabd` 的更新程式、Flux、發行接收端 |
+
+### 2.3 要防的對象
+
+| 攻擊者 | 目標 | 主要防線 |
+|---|---|---|
+| 網路旁觀者或中間人 | 讀取或竄改流量 | TLS 1.3、對 relay 的 mTLS、Noise 端對端 |
+| 偷到密碼、信箱或社群帳號的人 | 以成員身分登入 | Passkey 優先、裝置核准的數字配對、登入限流；管理員權限只在強 session 生效 |
+| 控制 relay 或 Connect 的人 | 連進個人機器、讀取轉送內容 | 擴大存取需擁有者簽章，由機器驗證；Noise 端對端 |
+| 控制 Portal 的人 | 接管成員的個人機器 | 擁有者的鏈以 Passkey 為根；Portal 不能新增簽章裝置，也不能簽署政策 |
+| 被撤銷的使用者 | 繼續使用既有連線 | 存取變更在 relay 與目標機器兩端切斷進行中的資料流；SSH 憑證 1 小時 |
+| 目標機器上的其他本機使用者 | 冒用別人的 SSH 憑證 | 憑證只在憑證所指裝置開的通道上有效 |
+| 網路上未驗證的用戶端 | 耗盡 relay 或 API 的資源 | 驗證前限制、QUIC Retry、有上限的連線管制表（§5.8） |
+
+### 2.4 不防的情況
+
+- Portal 被完全入侵。攻擊者取得帳號與網站資料，並能把自己設為管理員，進而取得實驗室機器的 root（§4.3）。個人機器仍需擁有者簽章。
+- 發行流程或 GitHub 組織被入侵：惡意版本會由我們自己的 workflow 簽章（§10）。
+- 使用者裝置或機器被入侵，以及惡意的管理員。這些以撤銷、稽核與通知限制，無法事前阻止。
+
+### 2.5 假設
+
+- Passkey 驗證器沒有被入侵，並做使用者驗證（UV）。
+- 機器時鐘與 relay 相差在 5 分鐘內；超過時 `hsulabd` 拒絕（`pkg/policy/time.go`，`MaxClockSkew`）。
+- 用代碼加入機器時，使用者會比對兩邊畫面上的 6 個指紋字。
+- 瀏覽器的 WebCrypto、作業系統金鑰圈與 TLS 根憑證正確。
+
+---
+
+## 3. 身分與 session
+
+### 3.1 登入方式
+
+| 方式 | 說明 |
+|---|---|
+| Passkey | 主要方式。要求使用者驗證、可探索的憑證、不收集裝置證明。 |
+| 在其他裝置核准 | 由已登入的裝置核准新的登入（§3.3）。 |
+| Email 驗證碼 | 備援。8 位數字、10 分鐘、最多 5 次；只存 HMAC 摘要並以固定時間比較；每種用途有 60 秒冷卻與每日上限。輸入 email 的步驟有 Cloudflare Turnstile。 |
+| GitHub、Discord | 綁定的帳號。供應商 ID 唯一；email 相同不會合併帳號。 |
+| 驗證器 App（TOTP）、復原碼 | 額外的驗證方式。用復原碼登入時，只能設定新的驗證方式。 |
+
+不存在的帳號在登入頁看到相同的回應。Portal 也是實驗室應用的 OIDC 與 SAML 身分提供者；OIDC 授權綁定中央 session，refresh、token exchange 與 UserInfo 都會重新檢查。
+
+### 3.2 強 session
+
+每個 session 記錄驗證它的方式。Passkey、驗證器代碼、在已登入裝置核准，以及從**已開啟兩步驟驗證**的 GitHub 或 Discord 帳號登入，算是**強**驗證；Email 驗證碼與沒有兩步驟驗證的 OAuth 不算。
+
+- **管理員。** 管理員角色只在強 session 中生效。較弱的 session 裡，管理員以一般成員身分操作；管理主控台會在原地要求重新驗證（Passkey、驗證器代碼，或已開啟兩步驟驗證的綁定帳號），通過後才開啟。
+- **INFRA 路由。** INFRA 區的閘道路由（虛擬化主機、備份伺服器、監控）需要強的 Portal session；Portal session 不再是強 session 時，這些路由的閘道 session 會被移除。
+- **高風險操作**需要 10 分鐘內的強驗證（`packages/recent-sign-in.ts`，Connect 以 `auth.RecentSignInWindow` 對應，並有測試固定兩者一致）。授予或移除管理員、重設成員的驗證方式、停用或刪除帳號，一律需要強驗證（`apps/api/src/http/context.ts`，`highRiskRefusal`）。沒有強驗證方式的帳號會先被引導設定 Passkey。
+- 重新驗證只更新目前 session 的驗證時間，不會建立、延長或恢復 session。
+- 自動化測試帳號以金鑰登入，不能當作本人的重新驗證，也永遠不能成為管理員。
+- Portal 發給 Connect 的權杖帶有 `amr`（`auth_time` 背後的驗證方式），讓 Connect 套用同樣的規則。
+
+### 3.3 在其他裝置核准
+
+- 可核准的裝置：成員已開啟推播、且 7 天內上線過的裝置。
+- 新裝置顯示一個兩位數；核准端從三個選項中選出相同的數字，再用 Passkey 確認。
+- 請求 2 分鐘內有效、只能用一次、綁定發出請求的瀏覽器。核准端只看到請求者的 IP，不做地理定位。
+- 沒有可核准的裝置時，改用 Email 驗證碼。
+
+### 3.4 Session 與 API 存取
+
+- Cookie `__Host-hsulab_session`：`HttpOnly`、`Secure`、`SameSite=Lax`，有效 30 天。資料庫只存 token 的 SHA-256。
+- 每個請求都重新檢查 session 未撤銷、未過期、帳號為啟用，所以撤銷、停用與角色變更立即生效。
+- 以 cookie 送出、會改變狀態的請求必須帶 Portal 的 Origin，否則回 403。帶 `Authorization: Bearer` 的請求不讀 cookie。
+- CLI 以 OAuth 登入（PKCE＋本機回呼，或 RFC 8628 裝置授權）。存取權杖 5 分鐘；refresh token 會輪替，30 天。CLI 登入可限制為「僅限 Connect」，並和成員的其他登入一起列出、可撤銷。
+- 給腳本用的 API 權杖有範圍、只顯示一次，可輪替與撤銷。
+
+### 3.5 瀏覽器簽章金鑰
+
+用 Passkey 登入時，同一次驗證也授權瀏覽器以 WebCrypto 產生的一把 P-256 金鑰，**不可匯出**。它在這次登入期間代為簽署 Connect 文件，一般變更不必再跳 Passkey。
+
+- 授權文件 `hsulab.session-key/1` 由 Passkey 簽署，最長 30 天；登出或撤銷即失效。
+- **高風險**文件（授予 SSH 或管理員存取、變更擁有者、新增簽署裝置）只有在授權它的 Passkey 驗證後 10 分鐘內，才能由 session 金鑰簽署；之後由 Passkey 簽署，或在其他裝置核准。
+- 由 session 金鑰簽署的文件，`issuedAt` 必須在 Connect 時鐘的 2 分鐘內、且不超前 30 秒，避免以倒填時間延長高風險視窗（`PROTOCOL.md` §12.11）。
+- 沒有 Passkey 的裝置不會得到 session 金鑰，改用其他裝置核准（終端機也可用 `hsulab approve`）。
+
+---
+
+## 4. 授權與管理員
+
+### 4.1 角色
+
+所有帳號與角色授予都在 Portal。角色經 Portal **簽章的目錄快照**傳到 Connect 與機器：成員、狀態、角色、管理員身分、目前的鏈根與裝置金鑰撤銷。應用程式仍負責自己物件與欄位層級的授權；應用出現在清單上不等於授權。
+
+### 4.2 管理員
+
+管理員是 Portal 的一個角色。原本簽章的管理員名單（`hsulab.admin-roster/1`）已在協定 v0.14.0 移除（`PROTOCOL.md` §3.5.6、§12.13）。
+
+- 授予或移除這個角色需要 10 分鐘內的強驗證，寫入稽核，並通知當事人。
+- 機器從目錄快照得知誰是管理員；`hsulabd` 以 Portal 網址提供的金鑰組驗證快照（§5.6）。
+- 擁有者沒有允許時，管理員對成員的個人機器**沒有**任何存取（§4.4）。
+
+### 4.3 機器種類
+
+| 種類 | 擁有者 | 誰能擴大存取 |
+|---|---|---|
+| 個人 | 一位成員 | 只有擁有者的裝置鏈 |
+| 實驗室 | 實驗室 | 目前的 Portal 管理員 |
+
+實驗室機器上，目前的管理員可以用 Connect 憑證以 `root` 登入。名單即時跟隨目錄：移除管理員會切斷他進行中的資料流。加入實驗室機器的管理員只被記為加入者。
+
+機器可以移交給另一位成員或實驗室。移交是一個簽章的政策版本；對象是個人時，對方要先用自己的簽章接受（`PROTOCOL.md` §12.1b、`pkg/policy/handover.go`）。擁有者遺失所有簽署裝置時，機器上的 root 是最後的信任錨點：`hsulab machine reset-lock` 以機器自己的金鑰把機器改釘到新的鏈。
+
+### 4.4 個人機器：擴大要簽章，縮小立即生效
+
+下列**擴大存取**必須由擁有者的裝置鏈簽署，並由 `hsulabd` 驗證：
+
+- 分享給人或角色（檢視、轉送、SSH），可設期限；
+- 核准存取請求；
+- **允許管理員**，以及管理員可用的本機帳號；
+- 開放服務、開啟 SSH。
+
+**縮小存取**（撤銷分享、關閉 SSH、移除服務、不再允許管理員、停用使用者、撤銷裝置、移除機器）是同一個模型：**存取變更**（`internal/accesschange`、`PROTOCOL.md` §12.15）。一筆變更在一個交易內記錄，每次機器重新連線都會重播，並且：
+
+- relay 結束它涵蓋的進行中資料流，並不再接受該對象；
+- 目標 `hsulabd` 在每次撤銷或政策變更後、以及每 5 秒，重新檢查進行中的資料流，關閉不再允許的（`internal/daemon/forward/manager.go`，`Recheck`）；
+- 被撤銷的金鑰與分享 ID 永久保存，舊政策無法讓它們復活。
+
+擁有者的縮小會併入下一個簽章政策。一個政策版本只清除在它之前被接受的縮小，依 feed 順序判斷，而不是簽署者自填的 `issuedAt`（協定 v0.19.0，`Policy.feed_seq`）。分享到期也會成為存取變更，所以到期同樣切斷進行中的連線。
+
+### 4.5 機器金鑰
+
+每台加入的機器會以 MACHINE 金鑰連到擁有者的鏈上。這把金鑰只能轉送到**目標政策宣告的服務**：擁有者其他的個人機器，以及有轉送權限的分享。它永遠拿不到 SSH、管理員存取、任意連接埠，或實驗室機器的擁有者存取（`PROTOCOL.md` §12.22、§12.24）。因此取得一台機器的 root，除了宣告的服務以外，無法跳到擁有者的其他機器。`hsulab ssh` 與 `hsulab connect port` 使用本人的裝置金鑰，走自己的通道。
+
+---
+
+## 5. Connect 架構與簽章鏈
+
+### 5.1 金鑰
+
+| 金鑰 | 演算法 | 位置 |
+|---|---|---|
+| Passkey | P-256（ES256）或 Ed25519 | 使用者的驗證器 |
+| CLI 裝置金鑰 | Ed25519 簽章、X25519 用於 Noise | 作業系統金鑰圈 |
+| 瀏覽器 session 金鑰 | P-256，不可匯出 | 瀏覽器（WebCrypto） |
+| 網頁終端機金鑰 | Ed25519 與 X25519，不可匯出，只在記憶體 | 一個瀏覽器分頁 |
+| 機器金鑰 | Ed25519 | `/var/lib/hsulabd/machine.key`，權限 0600，root |
+| Portal 目錄金鑰 | Ed25519 | Portal |
+| Portal → Connect 權杖金鑰 | ES256 | Portal；Connect 經 JWKS 讀取 |
+| 閘道身分金鑰 | ES256 | Portal |
+| SSH CA | Ed25519 | Connect 資料庫，以執行期機密中的金鑰做 AES-256-GCM 加密 |
+
+金鑰 ID 是 `sha256:` 加上公開金鑰位元組 SHA-256 的十六進位。機器金鑰存在檔案中；硬體保護（TPM）尚未實作。
+
+### 5.2 裝置鏈
+
+每位使用者有一條只能附加的裝置鏈。
+
+- **鏈根是 Passkey**（`hsulab.chain-root/1`）。沒有 Passkey 的帳號無法建立鏈，CLI 金鑰永遠不能當鏈根。
+- 新增裝置要由鏈上一把有效金鑰簽署 `hsulab.device-link/1`。Portal 與 Connect 不能新增任何一環，只保存使用者簽好的內容。
+- 每一環帶序號與前一環的雜湊，無法插入或分岔。一個證明最多 1024 環，一份文件最多 8 個證明（`pkg/policy/chain.go`）。
+- 撤銷 Passkey 或重設鏈，需要同一條鏈上的 Passkey。重設會結束所有沒有帶到新鏈的金鑰。
+- 兩份已驗證的撤銷在同一位置互相衝突時，該金鑰在所有分岔上都被拒絕（`hsulab-cli/docs/ARCHITECTURE.md`，「Conflicting revocations」）。
+
+### 5.3 簽章文件
+
+| 型別 | 簽署者 | 用途 |
+|---|---|---|
+| `hsulab.machine-policy/1` | 機器目前的簽署者 | 分享、服務、SSH、管理員開關 |
+| `hsulab.enrollment-approval/1` | 擁有者 | 核准加入，附帶第一版政策 |
+| `hsulab.chain-root/1` | Passkey 本身 | 鏈根 |
+| `hsulab.device-link/1` | 鏈上現有金鑰 | 新增裝置 |
+| `hsulab.session-key/1` | 登入時的 Passkey | 授權瀏覽器簽章金鑰 |
+| `hsulab.terminal-key/1` | Passkey，或 10 分鐘內的 session 金鑰 | 授權一個網頁終端機 |
+| `hsulab.machine-authority-accept/1` | 新擁有者 | 接受移交 |
+| `hsulab.key-revocation/1` | 同一條鏈上的金鑰，或管理員的 Passkey | 撤銷裝置金鑰 |
+| `hsulab.join-token/1` | 發行者的裝置金鑰 | 實驗室批次加入（最多 7 天、1000 次） |
+| `hsulab.grant-notice/1` | 機器金鑰 | 通知擁有者的其他機器有新的分享 |
+| `hsulab.host-keys/1` | 機器金鑰 | SSH 主機金鑰；用戶端直接釘選，不靠首次信任 |
+
+已移除的型別：`hsulab.admin-roster/1`（v0.14.0）、`hsulab.machine-report/1`（v0.15.0）、`hsulab.portal-key-pin/1`（v0.19.0）。
+
+### 5.4 正規化與簽章
+
+- 文件以 RFC 8785 JCS 正規化，限定絕對值不超過 2^53−1 的整數；拒絕小數與指數。拒絕重複的鍵、未知欄位與多餘資料；時間固定為 `YYYY-MM-DDTHH:MM:SSZ`。驗證端重新正規化，位元組不同就拒絕（`pkg/jcs`、`PROTOCOL.md` §3.2）。
+- Passkey 以 `base64url(SHA-256(文件位元組))` 作為 WebAuthn 挑戰值簽署；文件型別在被簽的內容裡。檢查 RP ID 雜湊、UP 與 UV 旗標、`webauthn.get`、挑戰值、允許的 origin，以及 `crossOrigin` 不為 true。不使用簽章計數器，因為同步型 Passkey 回報 0（協定 repo 的 `docs/WEBAUTHN-CHALLENGE.md`）。
+- Go 驗證端與 TypeScript 管理介面共用同一套規則與測試向量（`testdata/vectors`）。
+
+### 5.5 機器接受政策的條件
+
+`hsulabd` 只在下列條件都成立時接受新的政策版本（`PROTOCOL.md` §4.1）：
+
+1. 型別與機器 ID 相符；
+2. 版本剛好是目前版本加一；
+3. `prevHash` 等於目前的鏈頭；
+4. 每個簽章都有效，簽署者都屬於**前一版**的簽署者鏈且未被撤銷；
+5. 文件結構正確，並指向本機的金鑰；
+6. `issuedAt` 不超前本機時鐘 5 分鐘；
+7. 沒有已撤銷的分享 ID 回來，也沒有已過期的分享。
+
+被拒絕的文件不會進入狀態，機器保留最後一份有效政策。Connect 在保存前檢查同樣的規則，並檢查 session 金鑰簽章的高風險規則；`hsulabd` 會再檢查一次。
+
+### 5.6 目錄快照
+
+- 由 Portal 的 Ed25519 金鑰簽署。`hsulabd` 以系統的 TLS 根憑證，從 Portal 網址經 HTTPS 取得金鑰組；離開金鑰組的金鑰立即失效。relay 轉送的金鑰一律忽略。
+- 快照在 `issuedAt` 之後 5 分鐘內視為新鮮，超前 2 分鐘以上拒收。保存世代與時間水位，重新啟動後也拒絕較舊的快照。
+- **失效即關閉：** 沒有列出使用者目前鏈根的新鮮快照時，使用者的分享、角色、管理員身分與信任錨點都不生效。停用的帳號最晚在新鮮視窗結束時失去存取，存取變更送達時立即失去。
+
+### 5.7 傳輸
+
+- ALPN `hsulab-connect/1`。機器（或 CLI）先以 UDP 443 試 QUIC，300 毫秒後開始 TLS 1.3 over TCP，再 300 毫秒後開始 WebSocket；3 秒內先連上的勝出。勝出的方式依網路記住；改用備援後每 5 分鐘重試 QUIC（`pkg/transport`）。
+- TCP 443 依 SNI 直通，TLS 在 relay 終止。
+- mTLS：用戶端憑證由機器金鑰（或 CLI 裝置金鑰）自簽；relay 從 Connect 取得公開金鑰釘選，只接受有效的金鑰。同一台機器的新連線取代舊連線。
+
+### 5.8 relay 與 API 的限制
+
+每項限制都有回歸測試（`PROTOCOL.md` §12.21，稽核 F1–F11）：
+
+- 訊框以 32 KiB 分段讀到上限為止；每條連線最多 64 個資料流同時等待標頭。
+- QUIC 在任何 TLS 運算前以 Retry 驗證來源位址。連線管制表是有上限的 LRU，65,536 個來源（IPv4 位址或 IPv6 /64）。
+- mTLS 交握失敗時封鎖該來源 1 秒，之後倍增到 60 秒；未知金鑰依金鑰封鎖，同一 NAT 後的其他人不受影響。
+- 機器的控制訊息：每條連線每秒 20 則、突發 100 則。分享通知會去重，並依擁有者控制速率。
+- 資料流：每台機器 4,096 條、每位請求者 256 條、每個請求裝置 64 條。
+- Connect API：請求本文要在 60 秒內送完；未驗證的路由先檢查限流，最多讀 16 KiB。加入代碼與裝置連結代碼是 10 個字元（約 49.5 位元），取自 31 個字母；每位使用者一分鐘內查錯 10 次後會被限流。
+- Portal JWKS：共用同一次抓取並退避重試；超過 24 小時的金鑰組不使用。
+- HTTP 路由：路由目標回傳的 `Set-Cookie` 會去掉 `Domain` 屬性，路由無法替其他主機設定 cookie。
+
+機器上，`hsulabd` 限制交握前最多 64 條資料流、每個 relay session 最多 1024 條開啟中的資料流、同時 4 個命令、一次一個更新、本機最多承載 512 條連線，並限制由對方引起的拒絕紀錄的頻率。
+
+### 5.9 端對端加密
+
+- 轉送與 SSH 資料流使用 `Noise_IK_25519_ChaChaPoly_BLAKE2s`（`pkg/noise`）。發起端是使用者的裝置或瀏覽器分頁，回應端是目標機器；雙方的靜態金鑰都由簽章文件釘選。
+- 請求者證明是一個 JSON 物件 `{"links": [...], "delegation"?, "terminal"?}`（協定 v0.16.0）。連到本機服務前，目標機器依它的鏈狀態、已驗證政策中的分享、撤銷表、時鐘，以及（分享有綁定時）請求者的裝置金鑰檢查證明。
+- relay 只轉送密文，無法讀取或竄改。
+- 例外：發佈的 HTTP 路由。TLS 在 Traefik 終止，閘道檢查存取後，把明文請求送到機器。這類流量 relay 看得到。
+
+### 5.10 機器回報
+
+硬體資訊、指標、服務狀態與命令結果，以一般 protobuf 訊框經機器的 mTLS 連線送出（協定 v0.15.0）。relay 依已驗證連線的機器歸屬回報，內容無法指定是哪台機器。SSH 主機金鑰與分享通知仍由機器金鑰簽署，Connect 自己驗證，並拒絕較舊的主機金鑰文件。硬體資訊不含序號、UUID、資產標籤或 MAC 位址。
+
+### 5.11 機器管理
+
+relay 可以要求機器回報、重新啟動、更新或移除自己。更新只會安裝簽章驗證通過的最新版本（§10）。**沒有遠端執行指令。** 移除只把機器移出 Connect；金鑰、本機帳號與密碼都保留。
+
+---
+
+## 6. SSH
+
+Connect 使用機器自己的 OpenSSH 伺服器。`hsulabd` 只寫一個設定檔 `/etc/ssh/sshd_config.d/50-hsulab.conf`（`internal/daemon/sshd/dropin.go`）：
+
+```
+TrustedUserCAKeys <Connect SSH CA 公開金鑰>
+AuthorizedPrincipalsCommand <hsulab> ssh principals %u %i %C
+AuthorizedPrincipalsCommandUser nobody
+```
+
+- 憑證有效 **1 小時**。key ID 是 `userId:grantId:<裝置金鑰 ID>`：Connect 只為本人的裝置金鑰簽發（必須帶 `deviceKeyId`），不為 MACHINE 金鑰簽發。
+- `AuthorizedPrincipalsCommand` 以 `nobody` 執行。它用 `%C`（連線兩端的位址與埠）找出承載這次登入的 `hsulabd` 通道；只有當通道由憑證所指的裝置、為憑證所指的使用者、在有效的分享下開啟時，才回傳允許的本機帳號。從區網直接用 Connect 憑證登入，或經別人的通道登入，都會被拒絕。沒有 `%C` 的 helper 拒絕所有憑證登入。
+- 帳號索引與通道表的權限是 `0640 root:<nobody 的群組>`。
+- 本機帳號預設與成員的使用者名稱相同，擁有者也可以另外指定；系統與保留名稱不會被自動使用。共用伺服器上，`hsulabd` 可以在本人確認後建立帳號。
+- 撤銷分享、SSH 權限、裝置或使用者，會結束進行中的 SSH session（§4.4）。
+- 主機金鑰從機器簽署的 `hsulab.host-keys/1` 釘選，用戶端不靠首次信任。
+- 機器上原有的金鑰與密碼照常可用。不經 Connect 的 SSH 不受 Connect 管控。
+
+---
+
+## 7. 網頁終端機
+
+成員可以在瀏覽器開啟機器的 SSH 終端機。它是端對端的 SSH，不是伺服器上的終端機。
+
+- Noise 與 SSH 以 WebAssembly 在瀏覽器內執行（協定模組的 `cmd/webterm`）。Portal、Connect 與 relay 只看到密文。
+- 金鑰以 WebCrypto 產生、不可匯出、只存在記憶體；關閉分頁就消失。
+- 終端機金鑰（`hsulab.terminal-key/1`）只能用於一台機器的 SSH，不能轉送。最長 8 小時，只能在簽發後 10 分鐘內開新的連線；之後需要重新驗證。它的憑證帶有 `source-address` 限制。
+- 連線前，終端機以擁有者的 Passkey 金鑰 ID 驗證機器簽章的加入資料，並釘選簽章的主機金鑰。
+- 頁面帶 `Cross-Origin-Opener-Policy: same-origin` 與嚴格 CSP：`default-src 'none'; script-src 'self' 'wasm-unsafe-eval'`，只能連到 Portal 與 Connect，禁止內嵌與表單（Portal 的 `deploy/dashboard.conf`）。
+- 限制：程式碼由 Portal 提供。Portal 被入侵時可以送出惡意的終端機，端對端加密無法防範（§13）。
+
+---
+
+## 8. 應用閘道
+
+`*.apps.hsulab.net`、`*.int.hsulab.net` 與核准的自訂網域，經 Traefik 與由 Portal 控制的閘道代理。
+
+- **簽章設定。** 管理員發佈簽章的路由設定；代理自己驗證上游後，以原子方式替換設定檔。中繼資料端點、loopback、控制端點與自身一律不能當上游。
+- **在記憶體裡判斷。** Portal 推送存取狀態；代理在本機判斷每個請求，不呼叫 Portal 或資料庫。撤銷與角色變更約 1 秒內送達。簽章狀態自簽發起最多可用 300 秒；超過時受保護的路由拒絕存取，公開路由照常運作。
+- **Cookie。** 每條路由有自己的 host-only cookie（`HttpOnly`、`SameSite=Lax`、`Secure`），從不設在 `.hsulab.net`。路由的管理者可以登出所有人。
+- **存取方式。** 免登入；單一登入，可限定角色；外部人員以 Email 驗證碼或 magic link 登入，透過名單、規則、邀請或核准。依規則放行的外部人員，在規則不再符合時失去存取。
+- **身分標頭。** `X-HsuLab-Identity` 是 ES256 JWS，有效 60 秒，`aud` 為路由的主機名稱。應用程式以 Portal 公開的 JWKS 驗證；一般的 `x-auth-request-*` 標頭本身不可信（Portal 的 `docs/GATEWAY-IDENTITY.md`）。
+- **權杖。** 個人存取權杖跟隨擁有者目前的權限；服務權杖綁定一條路由的權杖規則。路徑規則是前綴加 HTTP 方法。
+- **目錄查詢。** 應用程式只能查到目前能開啟它的人，無法列舉實驗室成員。
+- **暫時路由**（`hsulab service --temporary`，別名 `hsulab expose`）在指令最後一次心跳約兩分鐘後刪除，程式當掉也不會留下公開的路由。
+
+---
+
+## 9. 資料保護與保留
+
+### 9.1 儲存
+
+- Portal、網站與 Connect 各有自己的 PostgreSQL 資料庫。每個資料庫有只給遷移使用的 schema 擁有者角色，以及只能變更資料的執行期角色（不能 DDL、不能 `TRUNCATE`、不能停用 trigger）。`PUBLIC` 的 `CONNECT` 權限已收回。
+- Session token、Email 驗證碼、復原碼與行事曆訂閱 token 只存雜湊；SSH CA 金鑰以 AES-256-GCM 加密；行事曆訂閱 token 另以加密方式保存以便顯示。
+- 私有媒體放在私有物件儲存，經應用程式自己的授權提供。網站的草稿、內部頁、附件與預覽，與已發佈內容使用相同的權限。
+- 網站在伺服器以白名單清理 rich text 與匯入的 HTML；不論作者角色，一律拒絕腳本、事件屬性與不安全的網址。
+
+### 9.2 備份
+
+| 備份 | 時間 | 內容 |
+|---|---|---|
+| 每小時 | 每個 UTC 整點後第 17 分 | Portal、網站與 Connect 資料庫的邏輯匯出 |
+| 每天 | 19:10 UTC | 資料庫、私有物件儲存、執行期機密、工作負載與映像 |
+| 發行前 | 每次遷移前，停止寫入時 | 受影響專案的資料與還原設定 |
+
+- 匯出以加密保存（CMS、AES-256-GCM、RSA 還原公開金鑰）。解密金鑰不在叢集內。
+- NAS 接收端檢查長度與 SHA-256 後才確認。備份只有 root 可讀，至少保留 30 天。
+- 備份 Job 以非 root 執行，沒有 hostPath 或 Kubernetes 寫入權限；網路政策只允許資料庫、儲存、Kubernetes API 與接收端。GitHub Actions 不持有 NAS 或叢集的任何憑證。
+
+### 9.3 保留
+
+| 資料 | 保留 |
+|---|---|
+| Portal 稽核紀錄、網站操作紀錄 | 60 天 |
+| Portal 與網站的其他歷史、通知與通知紀錄 | 30 天 |
+| Connect 稽核、已決定的請求、已解除的存取變更、分享歷史 | 30 天 |
+| Connect 連線活動 | 30 天，每台機器最多 5,000 筆 |
+| relay 指標 | 24 小時，只在記憶體 |
+| 備份 | 至少 30 天 |
+
+只有內容會持續增加。仍有效的存取變更是狀態，會一直保留。
+
+---
+
+## 10. 供應鏈與發行簽章
+
+- **CLI 與常駐程式。** `hsulab` 由 GitHub Actions 建置；`checksums.txt` 以 Sigstore 無金鑰簽章，並附 GitHub 建置來源證明。`hsulab update`、安裝腳本（有 `cosign` 時）與 `hsulabd` 的更新程式，只接受本 repo 的 `release.yml` 在版本 tag 上的簽章（發行者 `https://token.actions.githubusercontent.com`），且壓縮檔必須符合校驗和（`internal/update/verify.go`）。
+- **自動更新。** `hsulabd` 在 10 分鐘內沒有 SSH 或轉送連線時安裝新版，最晚在第一次看到新版後 24 小時。每台機器可以選擇不自動更新。
+- **伺服器映像。** Portal、網站與 Connect 以 Sigstore 無金鑰簽署映像摘要與發行中繼資料。Flux 驗證中繼資料；叢集內的發行接收端在**任何變更之前**，對每個映像執行 `cosign verify`，要求是該 repo 的 `release.yml` 在這個 tag 上簽的。檢查失敗就什麼都不改。
+- **部署順序。** Flux 只拉取發行中繼資料。接收端依序執行備份 → 遷移 → 更新，從不執行發行物提供的程式或清單。映像以摘要部署。
+- **建置。** 第三方 Actions 以 commit SHA 釘選。映像以 `bun install --ignore-scripts` 安裝依賴。CI 會做依賴稽核。
+- **公開原始碼。** CLI 與協定模組（MIT）、Connect、Portal、網站與 UI 函式庫都是公開的，用戶端與伺服器的行為都可以審查。
+
+有效的簽章只證明產物由我們的 workflow 從我們的 repo 建置，不證明它無害（§13）。
+
+---
+
+## 11. 基礎設施
+
+- **主機。** 正式環境在實驗室自有的硬體上：Proxmox 上的 K3s 叢集，PostgreSQL 與私有物件儲存在叢集內，加密副本在實驗室的 NAS。
+- **入口。** 公開網站與 Portal 只經 Cloudflare 對網際網路提供；實驗室外連到這兩個主機名稱時，來源只接受 Cloudflare 邊緣。Connect、relay 與閘道路由直接提供。內部路由（`*.int.hsulab.net`）只能從實驗室網路與 VPN 連線。
+- **Traefik。** RBAC 只給需要的權限：叢集層級只讀 IngressClass、Node 與 Namespace；路由與 Secret 只在有路由的 namespace 中讀取。
+- **Pod。** Portal 與網站在 Pod Security `restricted` 下執行：固定的非 root UID、唯讀根檔案系統、沒有 capability、seccomp `RuntimeDefault`、資源上限。發行 Job 以非 root 並啟用 seccomp 執行。預設拒絕的網路政策只開放需要的路徑。
+- **機密。** 存在 Kubernetes Secret，只給需要的容器讀取。供應商憑證（GitHub App 金鑰、Cloudflare 盤點權杖）放在只有盤點容器能讀的 Secret。
+- **限流。** 一般使用與 CLI 不會碰到限制。嚴格限制只用在登入、寄信與推播：邊緣依用戶端位址（IPv6 以 /64 計），應用程式內另有一層。登入連續失敗依序封鎖 15 分鐘、1 小時、1 天。
+- **瀏覽器政策。** 禁止內嵌，限制 `base-uri`、`object-src` 與 `frame-ancestors`，不送 referrer，HSTS；網站另送自己的 nonce CSP。
+
+---
+
+## 12. 監控與事件應變
+
+### 12.1 稽核
+
+- Portal 稽核登入、角色與管理員變更、驗證方式變更、權杖、應用與路由設定，以及刪除。
+- Connect 稽核加入、政策、分享、存取變更、SSH 憑證、終端機金鑰與移交。
+- 由瀏覽器 session 金鑰簽署的文件會通知簽署者本人。新的分享會由機器簽署通知，送到擁有者的其他機器。自動化測試帳號簽署的每份文件都回報給 Portal。
+
+### 12.2 告警與通知
+
+- Prometheus 告警經 Portal 的通知系統送達。只有**嚴重**告警會通知；告警解除時更新原本的通知，不另外發送。
+- IT 通知（告警、背景工作、自動化帳號、管理員安全事件）只送給開啟 **IT／基礎設施人員** 的管理員。預設關閉。
+- Email 通知預設關閉；網站的行事曆郵件除外。
+- 成員與管理員可以在 **通知紀錄** 看到最近 30 天的每則通知，以及每個管道的結果。
+- Grafana 顯示登入活動，以及依機器與使用者的 Connect 流量。叢集內每天比對 CLI 內建的 API 契約與正式環境，不一致時告警。
+
+目前沒有 SSH session 錄影或指令紀錄。
+
+### 12.3 應變工具
+
+事件由實驗室的管理員處理。可用的工具：
+
+| 情況 | 動作 | 效果 |
+|---|---|---|
+| 帳號被盜 | 停用帳號，或重設它的驗證方式 | Session 結束；目錄標示停用，機器結束它的資料流 |
+| 裝置或 Passkey 遺失 | 撤銷裝置，或讓那把 Passkey 停止簽署；全部遺失時重設鏈 | 存取變更結束該金鑰的資料流；那把金鑰不能再簽署 |
+| 路由外洩 | 刪除路由，或登出所有人 | 閘道立即停止提供 |
+| 機器被入侵 | 移除機器 | 撤銷它的分享，拒絕它的連線 |
+| 發行有問題 | 在 infra repo 釘回上一個摘要 | Flux 回復；資料庫用發行前備份還原 |
+| 資料遺失 | 從加密備份還原 | 步驟見 Portal 的 `deploy/k8s/README.md` |
+
+---
+
+## 13. 接受的風險
+
+| 情況 | 後果 | 接受的理由 |
+|---|---|---|
+| Portal 被入侵 | 帳號與網站資料；攻擊者可成為管理員，取得實驗室機器的 root | Tailscale 與 Teleport 的模型。個人機器仍需擁有者簽章。 |
+| Portal 送出惡意的前端程式 | 可在成員登入期間使用瀏覽器 session 金鑰，10 分鐘內也能簽高風險文件；可送出惡意的網頁終端機 | 簽署會產生通知，事後看得到 |
+| relay 被入侵 | 中繼資料、阻斷服務、延遲縮小存取；可偽造一般的機器回報（例如命令結果） | 看不到明文，也不能擴大存取。主機金鑰與分享通知仍有簽章。目標機器也會自己重新檢查資料流。 |
+| 發行流程或 GitHub 組織被入侵 | 惡意版本由我們的 workflow 簽章，並自動更新到機器 | 簽章證明來源，不證明意圖 |
+| 別人取得 Portal 網址的憑證 | 可以對 `hsulabd` 提供另一組目錄金鑰 | 與 Teleport、Headscale 對控制伺服器的信任相同 |
+| 成員裝置或機器被入侵 | 它的金鑰可被濫用；macOS 與 Windows 上任何本機帳號都能使用擁有者的掛載 | 可以撤銷裝置。Linux 上的掛載只服務擁有者帳號與 root；共用電腦使用 Linux。 |
+| 機器金鑰存在檔案 | 機器上的 root 可以複製它 | TPM 尚未實作；MACHINE 金鑰只能到宣告的服務 |
+| 不經 Connect 的 SSH | 既有的金鑰與密碼不受管控 | 保留，避免把人鎖在外面 |
+| 沒有比對指紋字 | 成員可能核准到錯的機器 | 依賴成員比對 6 個字 |
+| 惡意的管理員 | 實驗室機器的 root 與 Portal 管理權限 | 強 session、稽核與通知；技術上無法阻止 |
+| 撤銷加入機器時用的裝置 | 那台機器由常駐程式發起的轉送會中斷，直到重新加入 | 失效即關閉 |
+
+各元件的細節與接受的風險：`hsulab-cli/docs/AUTHENTICATION.md`（「Accepted risks」）、`hsulab-connect/docs/PROTOCOL.md` §12。
+
+我們沒有外部稽核或認證。
+
+---
+
+## 14. 回報弱點
+
+請在相關 repo 使用 GitHub 的私下回報：**Security › Report a vulnerability**。不要開公開的 issue、PR 或討論。各 repo 的 `SECURITY.md` 列出範圍與支援的版本。
+
+| 元件 | Repo |
+|---|---|
+| Connect API、relay、SSH CA、本白皮書 | [hsulab-connect](https://github.com/ncku-hsulab/hsulab-connect/security/advisories/new) |
+| 協定、簽章文件、網頁終端機 | [hsulab-connect-protocol](https://github.com/ncku-hsulab/hsulab-connect-protocol/security/advisories/new) |
+| CLI、`hsulabd`、安裝腳本、更新 | [hsulab-cli](https://github.com/ncku-hsulab/hsulab-cli/security/advisories/new) |
+| Portal、登入、閘道、管理主控台 | [hsulab-portal](https://github.com/ncku-hsulab/hsulab-portal/security/advisories/new) |
+| 實驗室網站 | [hsulab-web](https://github.com/ncku-hsulab/hsulab-web/security/advisories/new) |
+| 共用 UI | [hsulab-ui](https://github.com/ncku-hsulab/hsulab-ui/security/advisories/new) |
+
+請附上元件與版本、重現步驟、影響，以及測試用的帳號或網址。只用你自己的帳號與資料測試；不要做阻斷服務測試，也不要掃描實驗室的網路。我們會盡快回覆，修正後在 advisory 註明回報者（不想具名也可以）。
