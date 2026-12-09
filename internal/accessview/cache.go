@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -59,13 +58,9 @@ func (c *Cache) Views(ctx context.Context, st *store.Store, owners []uuid.UUID) 
 	if len(missing) == 0 {
 		return out, nil
 	}
-	admins, err := adminset.Trusted(ctx, q)
-	if err != nil {
-		return nil, err
-	}
 	computed := make(map[uuid.UUID]json.RawMessage, len(missing))
 	for _, owner := range missing {
-		entries, err := Compute(ctx, q, admins, owner)
+		entries, err := Compute(ctx, q, owner)
 		if err != nil {
 			return nil, err
 		}

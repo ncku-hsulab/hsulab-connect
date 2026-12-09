@@ -37,7 +37,6 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
-	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
@@ -209,7 +208,7 @@ func NewClient(st *store.Store, baseURL, token string, log *slog.Logger, now fun
 }
 
 // admins returns the trusted administrator set (internal/adminset): Portal's directory administrators with a Passkey chain.
-func (c *Client) admins(ctx context.Context, q *db.Queries) (accessview.AdminSet, error) {
+func (c *Client) admins(ctx context.Context, q *db.Queries) (map[uuid.UUID]bool, error) {
 	return adminset.Trusted(ctx, q)
 }
 

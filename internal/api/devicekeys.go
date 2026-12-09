@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminnotify"
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 
@@ -796,7 +795,7 @@ func (s *Server) checkIssuedAtRecent(issued time.Time) error {
 }
 
 // adminUserIDs returns the trusted administrator set as the user IDs VerifyKeyRevocation takes.
-func adminUserIDs(admins accessview.AdminSet) map[string]bool {
+func adminUserIDs(admins map[uuid.UUID]bool) map[string]bool {
 	out := make(map[string]bool, len(admins))
 	for id := range admins {
 		out[id.String()] = true

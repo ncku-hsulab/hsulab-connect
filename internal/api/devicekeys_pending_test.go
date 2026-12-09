@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net/http"
+	"regexp"
 	"testing"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
@@ -192,4 +193,29 @@ func TestPendingNeedsPasskeyOrChain(t *testing.T) {
 		"publicKey": policy.EncodeBase64URL(pub), "noiseKey": noise, "label": "laptop",
 	})
 	f.expectCode(status, body, http.StatusConflict, "first_use_root")
+}
+
+// TestDeviceLinkCodeFormatAndMisses (PROTOCOL.md 12.24): a device-link code is XXXXX-XXXXX like an enrollment code.
+// Polling one's own code is never limited; ten lookups that find nothing in a minute refuse every lookup.
+func TestDeviceLinkCodeFormatAndMisses(t *testing.T) {
+	f := newPKFixture(t)
+	u := f.addUser("pending-codes", true)
+	pub, _, noise := newPendingCLI(t)
+	code, _ := f.createPending(u, pub, noise, "laptop")
+	if !regexp.MustCompile(`^[A-HJ-KM-NP-Z2-9]{5}-[A-HJ-KM-NP-Z2-9]{5}$`).MatchString(code) {
+		t.Fatalf("code %q is not XXXXX-XXXXX", code)
+	}
+	for range 20 {
+		if st, raw := f.do(http.MethodGet, "/api/v1/device-link-requests/"+code, u, nil); st != http.StatusOK {
+			t.Fatalf("polling one's own code: %d %s", st, raw)
+		}
+	}
+	for i := range 10 {
+		if st, _ := f.do(http.MethodGet, "/api/v1/device-link-requests/ZZZZZ-ZZZZ"+string(rune('A'+i)), u, nil); st != http.StatusNotFound {
+			t.Fatalf("miss %d: %d", i, st)
+		}
+	}
+	if st, _ := f.do(http.MethodGet, "/api/v1/device-link-requests/"+code, u, nil); st != http.StatusTooManyRequests {
+		t.Fatalf("after ten misses: %d, want 429", st)
+	}
 }

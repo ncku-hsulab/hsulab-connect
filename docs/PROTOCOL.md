@@ -183,7 +183,7 @@ The signed administrator roster (`hsulab.admin-roster/1`, protocol v0.7.0 to v0.
 that Portal keeps again, as in Tailscale and Teleport. Connect trusts the administrator set of Portal's signed directory
 snapshot: `directory_users.admin` stored as admin and ACTIVE, never an automation account (`internal/adminset`). Only an
 administrator whose active chain root is a Passkey that Portal lists counts as trusted, for the administrator revocation path
-and for AccessView admin entries. Changing the administrator set is protected in Portal (fresh Passkey, notice to all
+(AccessViews list no admin entries since 12.24). Changing the administrator set is protected in Portal (fresh Passkey, notice to all
 administrators, audit), not by signatures that machines verify.
 
 What Connect changed (removed in the commit "Remove the signed administrator roster (protocol v0.14.0)"):
@@ -1008,9 +1008,8 @@ Everything below is implemented and covered by tests in this repository (`mise r
     (**decision needed**, see below).
   - Storage: `machine_reductions` (migration `00006`). Each reduction appends a `reduction` feed item with payload
     `{reductionId, reductionKind, target, serverTime}`. `serverTime` is whole seconds.
-  - The AccessView changes at once. `disable_ssh` turns ssh off; `disable_portal_cert` empties the account list;
-    `remove_service` removes the service; `disable_admins` removes admin entries; `remove_grantee_account` removes
-    the account for that grantee. `unpublish_route` and `disable_shared_server` do not appear in the view.
+  - The AccessView changes at once: `remove_service` removes the service. The view lists services only (12.24), so the
+    other kinds do not appear in it.
   - `GET /machines/{id}/policy/draft` folds active reductions into the next document (services removed, `publicRoute`
     off, `ssh.enabled` off, `portalCert` off, `sharedServer` off, admin tunnel and accounts off, account removed from
     the grantee's map and grants). The draft's `issuedAt` is at least one second after the latest active reduction.
@@ -1470,7 +1469,7 @@ Implemented in this repository, with tests (`mise run check`; the database tests
   - `POST /device-keys/pending {publicKey, noiseKey, label}` returns `{code, words, expiresAt}` (10 minutes). `words` are the fingerprint of `publicKey`. An account without a passkey, on an empty chain, is refused with `first_use_root`.
   - `GET` status. Deviation from the decision: the route is `GET /device-link-requests/{code}`, not `GET /device-keys/pending/{code}`. Under Go's mux, a `GET /device-keys/<literal>/{code}` overlaps `GET /device-keys/{id}/grants` and the server panics at start. The POST routes keep their paths. The response carries `status` (PENDING, LINKED, EXPIRED) and, while pending, `draft`: `payload`, `challenge`, `chainSeq`, `prevHash`, `userId`, `emptyChain`.
   - `POST /device-keys/pending/{code}/link {link, passkeyRoot?}`. `link` must equal the draft payload byte for byte, so the signer signs only what the server computed. An empty chain also needs `passkeyRoot`. A chain that exists needs one signature by an active chain key. A code is single-use (`request_used`, 409), and an expired one answers `request_expired` (410).
-  - The code is 8 characters from a 32-character alphabet without 0, O, 1 or I, shown as XXXX-XXXX. The stored row is `device_link_requests` (migration 00011).
+  - The code uses the enrollment code format, 10 characters shown as XXXXX-XXXXX (12.24). The stored row is `device_link_requests` (migration 00011).
 - **Device-code sign-in** for a passkey account points to `hsulab device link`, or to `hsulab device approve <code>` from another signed device.
 - **Vectors.** `testdata/vectors/passkey-root.json` covers the accepted and rejected passkey-root chains, including the root-with-no-link and cross-user cases.
 - **Open.** `hsulab device link` needs a root command registration by the CLI owner. The status route name above needs the main agent's approval.
@@ -3049,7 +3048,7 @@ Each limit has a regression test. None changes a message format.
 - **F10, enrollment codes.**
   - A method A user code is 10 characters from the 31-letter alphabet (about 49.5 bits), drawn by rejection sampling
     and shown as `XXXXX-XXXXX` (was 8 characters, about 38 bits, biased).
-  - `GET /enrollments/by-code/{code}` allows 10 lookups per minute per user.
+  - `GET /enrollments/by-code/{code}` allows 10 lookups per minute per user (changed to misses only in 12.24).
   - Method A creation allows 10 per minute per IP and 60 per hour per IPv4 /24 or IPv6 /48. The global 100-per-hour
     bound is removed, so one source cannot block method A for everyone.
 - **F11, HTTP routes.** `Set-Cookie` from a route target loses its `Domain` attribute, in plain responses and in the
@@ -3092,3 +3091,29 @@ Each limit has a regression test. None changes a message format.
   one format.
 - **Wire.** hsulabd and the CLI send and read only the object form (both already on v0.16.0). Nothing changes on
   Connect's HTTP API.
+
+### 12.24 One code format; no DirectoryStatus; AccessViews list declared services only (2026-12-09, owner approved)
+
+- **One code format.** Method A enrollment codes and device-link codes come from one generator (`internal/api/codes.go`):
+  10 characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, drawn by rejection sampling, shown as `XXXXX-XXXXX`, stored
+  without the dash.
+  - Device-link codes were 8 characters from a 32-letter alphabet. Migration 00045 removes the old device-link rows
+    (they live 10 minutes) and checks the new form.
+  - One per-user limit covers both kinds: after 10 lookups in a minute that find nothing (an unknown code, or another
+    person's), every code lookup of that user answers 429 until the minute passes. A CLI polling its own device-link
+    code never misses, so polling is not limited.
+- **`DirectoryStatus` is a protocol error.** The relay no longer accepts the frame; a daemon that sends it is
+  disconnected as for any unexpected control message.
+- **AccessViews list declared services only.** A daemon opens streams with its MACHINE key, which a target lets
+  forward only to declared services. Any other port, SSH and administrator access are refused for it.
+  - An `owner` entry lists the declared services of one of the owner's personal machines. A machine without
+    declared services is left out.
+  - A grant entry lists the machine's declared services for a live grant with `FORWARD`, to the owner's user ID or
+    one of the owner's roles. A grant without `FORWARD`, or a machine without declared services, is left out.
+  - Admin entries are gone, and no entry carries `anyPort`, `ssh` or `sshAccounts`. The view no longer needs the
+    administrator set.
+  - Reductions: only `remove_service` changes a view.
+- **Wire.**
+  - hsulabd: AccessView entries leave `any_port`, `ssh` and `ssh_accounts` unset. Never send `DirectoryStatus`.
+  - CLI and Portal: device-link codes are `XXXXX-XXXXX` (10 characters). `GET /device-link-requests/{code}`,
+    `POST /device-keys/pending/{code}/link` and `GET /enrollments/by-code/{code}` can answer 429 after 10 misses.

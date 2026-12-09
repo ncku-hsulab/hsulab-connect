@@ -556,6 +556,23 @@ func (l *limiter) allow(key string, max int, window time.Duration) (bool, int) {
 	return true, 0
 }
 
+// full reports whether key has no request left in its window, without taking one, and when to retry.
+func (l *limiter) full(key string, max int, window time.Duration) (int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	e, ok := l.seen[key]
+	if !ok {
+		return 0, false
+	}
+	e.window = window
+	e.prune(now)
+	if len(e.times) < max {
+		return 0, false
+	}
+	return int(e.times[0].Add(window).Sub(now).Seconds()) + 1, true
+}
+
 // sweepLocked removes every key with no request left in its window. The caller holds l.mu.
 func (l *limiter) sweepLocked(now time.Time) {
 	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < limiterSweepEvery {

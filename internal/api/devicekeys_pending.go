@@ -3,11 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,9 +25,6 @@ import (
 
 const pendingLinkTTL = 10 * time.Minute
 
-// pendingAlphabet has 32 characters with no 0, O, 1 or I, so 8 characters are read aloud without confusion.
-const pendingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
 const (
 	pendingKindCLI     = "CLI"
 	pendingKindPasskey = "PASSKEY"
@@ -40,36 +35,6 @@ const (
 	pendingStatusLinked  = "LINKED"
 	pendingStatusExpired = "EXPIRED"
 )
-
-// newPendingCode returns a random 8-character code (32 divides 256, so every character is uniform).
-func newPendingCode() (string, error) {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	out := make([]byte, len(buf))
-	for i, b := range buf {
-		out[i] = pendingAlphabet[int(b)%len(pendingAlphabet)]
-	}
-	return string(out), nil
-}
-
-// displayPendingCode formats a code as XXXX-XXXX.
-func displayPendingCode(code string) string { return code[:4] + "-" + code[4:] }
-
-// normalizePendingCode accepts a code with or without the dash, in any case.
-func normalizePendingCode(raw string) (string, bool) {
-	code := strings.ToUpper(strings.ReplaceAll(raw, "-", ""))
-	if len(code) != 8 {
-		return "", false
-	}
-	for _, c := range code {
-		if !strings.ContainsRune(pendingAlphabet, c) {
-			return "", false
-		}
-	}
-	return code, true
-}
 
 func pendingStatus(req pending.DeviceLink, now time.Time) string {
 	switch {
@@ -231,7 +196,7 @@ func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, p pri
 	var code string
 	for attempt := 0; ; attempt++ {
 		var err error
-		code, err = newPendingCode()
+		code, err = newCode()
 		if err != nil {
 			s.fail(w, internalErr(err))
 			return
@@ -248,7 +213,7 @@ func (s *Server) insertPendingLink(w http.ResponseWriter, r *http.Request, p pri
 		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"code":      displayPendingCode(code),
+		"code":      displayCode(code),
 		"words":     wordlist.Fingerprint(body.PublicKey),
 		"expiresAt": expires,
 	})
@@ -273,7 +238,7 @@ func (s *Server) listPendingLinks(w http.ResponseWriter, r *http.Request, p prin
 			return
 		}
 		items = append(items, map[string]any{
-			"code":      displayPendingCode(req.Code),
+			"code":      displayCode(req.Code),
 			"kind":      req.Kind,
 			"label":     req.Label,
 			"keyId":     policy.KeyIDFor(req.PublicKey),
@@ -286,18 +251,24 @@ func (s *Server) listPendingLinks(w http.ResponseWriter, r *http.Request, p prin
 
 // loadPendingLink returns the request for code when the caller owns it. Other people's codes look absent.
 func (s *Server) loadPendingLink(ctx context.Context, p principal, rawCode string) (pending.DeviceLink, error) {
-	code, ok := normalizePendingCode(rawCode)
+	if err := s.checkCodeLookups(p.UserID); err != nil {
+		return pending.DeviceLink{}, err
+	}
+	code, ok := normalizeCode(rawCode)
 	if !ok {
+		s.chargeCodeMiss(p.UserID)
 		return pending.DeviceLink{}, notFound()
 	}
 	req, err := pending.GetDeviceLink(ctx, s.st.Queries(), code)
 	if err != nil {
 		if noRows(err) {
+			s.chargeCodeMiss(p.UserID)
 			return pending.DeviceLink{}, notFound()
 		}
 		return pending.DeviceLink{}, internalErr(err)
 	}
 	if req.UserID != p.UserID {
+		s.chargeCodeMiss(p.UserID)
 		return pending.DeviceLink{}, notFound()
 	}
 	return req, nil
@@ -314,7 +285,7 @@ func (s *Server) getPendingLink(w http.ResponseWriter, r *http.Request, p princi
 	}
 	status := pendingStatus(req, s.now())
 	out := map[string]any{
-		"code":      displayPendingCode(req.Code),
+		"code":      displayCode(req.Code),
 		"kind":      req.Kind,
 		"keyId":     policy.KeyIDFor(req.PublicKey),
 		"label":     req.Label,
@@ -365,6 +336,10 @@ func prevHashOf(payload []byte, rows []db.UserDeviceKey) string {
 // expected link byte for byte. An empty chain needs passkeyRoot; a chain that exists needs a signature by one of
 // its active keys.
 func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.checkCodeLookups(p.UserID); err != nil {
+		s.fail(w, err)
+		return
+	}
 	var body struct {
 		Link        json.RawMessage  `json:"link"`
 		PasskeyRoot *passkeyRootBody `json:"passkeyRoot"`
@@ -392,18 +367,21 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
 			return internalErr(err)
 		}
-		code, ok := normalizePendingCode(r.PathValue("code"))
+		code, ok := normalizeCode(r.PathValue("code"))
 		if !ok {
+			s.chargeCodeMiss(p.UserID)
 			return notFound()
 		}
 		req, err := pending.GetDeviceLink(ctx, q, code)
 		if err != nil {
 			if noRows(err) {
+				s.chargeCodeMiss(p.UserID)
 				return notFound()
 			}
 			return internalErr(err)
 		}
 		if req.UserID != p.UserID {
+			s.chargeCodeMiss(p.UserID)
 			return notFound()
 		}
 		switch pendingStatus(req, s.now()) {

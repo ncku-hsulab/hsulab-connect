@@ -66,15 +66,40 @@ func TestReductionsFoldAndClear(t *testing.T) {
 func TestAccessViewRoleGrants(t *testing.T) {
 	f := newFixture(t)
 	m := f.enrollMachine("owner", "box2", "PERSONAL")
-	grant := uuid.New()
-	if _, err := f.st.Pool().Exec(t.Context(),
-		`INSERT INTO machine_grants (id, machine_id, grantee_role_id, permissions, policy_version) VALUES ($1, $2, $3, ARRAY['VIEW'], 1)`,
-		grant, m, f.roleLab); err != nil {
-		t.Fatal(err)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.st.Pool().Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// An owner entry lists the declared services and nothing else: no any-port, SSH or accounts (PROTOCOL.md 12.24).
+	var owned []map[string]json.RawMessage
+	if err := json.Unmarshal(viewEntries(t, f, f.users["owner"].id), &owned); err != nil || len(owned) != 1 {
+		t.Fatalf("owner view: %v %v", owned, err)
+	}
+	for _, k := range []string{"anyPort", "ssh", "sshAccounts"} {
+		if _, ok := owned[0][k]; ok {
+			t.Fatalf("owner entry carries %s", k)
+		}
+	}
+	// Without declared services the machine offers a MACHINE key nothing, so no view lists it.
+	exec(`DELETE FROM machine_services WHERE machine_id = $1`, m)
+	if raw := viewEntries(t, f, f.users["owner"].id); containsEntry(raw, m.String(), "owner") {
+		t.Fatalf("owner entry without services: %s", raw)
+	}
+	exec(`INSERT INTO machine_services (machine_id, name, protocol, port) VALUES ($1, 'web', 'TCP', 8000)`, m)
+	viewOnly, grant := uuid.New(), uuid.New()
+	exec(`INSERT INTO machine_grants (id, machine_id, grantee_role_id, permissions, policy_version) VALUES ($1, $2, $3, ARRAY['VIEW'], 1)`,
+		viewOnly, m, f.roleLab)
+	exec(`INSERT INTO machine_grants (id, machine_id, grantee_role_id, permissions, policy_version) VALUES ($1, $2, $3, ARRAY['FORWARD'], 1)`,
+		grant, m, f.roleLab)
 	member := f.users["grantee"].id
-	if entries := viewEntries(t, f, member); !containsEntry(entries, m.String(), grant.String()) {
+	entries := viewEntries(t, f, member)
+	if !containsEntry(entries, m.String(), grant.String()) {
 		t.Fatalf("role member's view lacks the role grant: %s", entries)
+	}
+	if containsEntry(entries, m.String(), viewOnly.String()) {
+		t.Fatalf("a grant without FORWARD is listed: %s", entries)
 	}
 	// Someone outside the role gets nothing from it.
 	if containsEntry(viewEntries(t, f, f.users["member"].id), m.String(), grant.String()) {

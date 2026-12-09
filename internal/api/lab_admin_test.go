@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -59,19 +58,10 @@ func TestLabMachineBelongsToTheLab(t *testing.T) {
 		t.Fatalf("lab detail for admin %+v", detail)
 	}
 
-	raw := viewEntries(t, f, f.users["admin"].id)
-	var entries []struct {
-		MachineID   string   `json:"machineId"`
-		GrantID     string   `json:"grantId"`
-		SSH         bool     `json:"ssh"`
-		SSHAccounts []string `json:"sshAccounts"`
-	}
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].MachineID != pve.String() || entries[0].GrantID != "admin" || !entries[0].SSH ||
-		len(entries[0].SSHAccounts) != 1 || entries[0].SSHAccounts[0] != "root" {
-		t.Fatalf("admin access view %s", raw)
+	// A daemon's MACHINE key gets no administrator access, so the administrator's view lists no lab machine
+	// (PROTOCOL.md 12.24).
+	if raw := viewEntries(t, f, f.users["admin"].id); string(raw) != "[]" {
+		t.Fatalf("admin access view %s, want empty", raw)
 	}
 
 	expectProblem(t, f.call("POST", "/api/v1/ssh/certificates", "member", map[string]any{"machineId": pve.String(), "publicKey": pub, "deviceKeyId": f.users["member"].dkID.String()}),

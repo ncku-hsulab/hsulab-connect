@@ -45,9 +45,6 @@ func accessViewItemFor(owner string, version uint64, machineName string) map[str
 			"noiseKey":    noise,
 			"grantId":     "owner",
 			"services":    []any{map[string]any{"name": "ssh", "protocol": "TCP", "port": 22}},
-			"anyPort":     true,
-			"sshAccounts": []any{"alice"},
-			"ssh":         true,
 		}},
 	}
 }
@@ -110,8 +107,8 @@ func TestAccessViewPushedToOnlineOwnedMachineAndSentOnConnect(t *testing.T) {
 		t.Fatalf("view entries = %v", view.GetEntries())
 	}
 	entry := view.GetEntries()[0]
-	if len(entry.GetNoiseKey()) != 32 || entry.GetServices()[0].GetPort() != 22 || !entry.GetAnyPort() || !entry.GetSsh() ||
-		len(entry.GetSshAccounts()) != 1 || entry.GetSshAccounts()[0] != "alice" {
+	if len(entry.GetNoiseKey()) != 32 || entry.GetServices()[0].GetPort() != 22 || entry.GetAnyPort() || entry.GetSsh() ||
+		len(entry.GetSshAccounts()) != 0 {
 		t.Fatalf("entry mapped wrongly: %v", entry)
 	}
 

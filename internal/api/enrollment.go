@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -36,16 +35,6 @@ const (
 	methodAPerBlockPerHour = 60
 )
 
-// codeLookupsPerMinute bounds GET /enrollments/by-code per user, so guessing a code is impractical (audit F10).
-const codeLookupsPerMinute = 10
-
-// userCodeLength is the number of code characters: 10 from the 31-letter alphabet is about 49.5 bits (at least 48,
-// audit F10). The code is shown as XXXXX-XXXXX.
-const userCodeLength = 10
-
-// userCodeAlphabet has no look-alike characters (no 0, O, 1, I, L).
-const userCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-
 func validLabel(s string) bool {
 	if len(s) < 1 || len(s) > 40 {
 		return false
@@ -62,32 +51,6 @@ func validLabel(s string) bool {
 func hexSHA256(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
-}
-
-// normalizeUserCode removes separators and case so that the typed code matches the stored hash.
-func normalizeUserCode(code string) string {
-	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
-}
-
-// newUserCode returns XXXXX-XXXXX from the unambiguous alphabet. Each character is drawn uniformly: random bytes at
-// or above the largest multiple of the alphabet size are discarded (rejection sampling), so no character is likelier.
-func newUserCode() (string, error) {
-	n := len(userCodeAlphabet)
-	limit := 256 - 256%n
-	buf := make([]byte, 0, userCodeLength)
-	var raw [32]byte
-	for len(buf) < userCodeLength {
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", err
-		}
-		for _, b := range raw {
-			if int(b) < limit && len(buf) < userCodeLength {
-				buf = append(buf, userCodeAlphabet[int(b)%n])
-			}
-		}
-	}
-	half := userCodeLength / 2
-	return string(buf[:half]) + "-" + string(buf[half:]), nil
 }
 
 // networkBlock is the rate-limit block of an address: its IPv4 /24 or IPv6 /48.
@@ -252,7 +215,7 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, unprocessable("requester", "hostname must be a DNS name and os 1..64 printable characters"))
 		return
 	}
-	userCode, err := newUserCode()
+	userCode, err := newCode()
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
@@ -263,7 +226,7 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	enr, err := s.insertEnrollment(r.Context(), body.Name, body.Kind, pub, db.InsertMachineEnrollmentParams{
-		CodeHash: hexSHA256([]byte(normalizeUserCode(userCode))),
+		CodeHash: hexSHA256([]byte(userCode)),
 	}, &methodAExtra{
 		pollHash: hexSHA256([]byte(pollSecret)), noise: noise,
 		requester: requesterInfo{hostname: body.Hostname, os: body.OS, ip: ip},
@@ -273,7 +236,7 @@ func (s *Server) createEnrollmentA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := s.enrollmentJSON(enr)
-	out["userCode"] = userCode
+	out["userCode"] = displayCode(userCode)
 	out["verificationUri"] = s.cfg.PortalOrigin + "/connect/enroll"
 	out["pollSecret"] = pollSecret
 	writeJSON(w, http.StatusCreated, out)
@@ -572,7 +535,7 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		}
 		var presented string
 		if enr.Method == "A" {
-			presented = normalizeUserCode(body.UserCode)
+			presented, _ = normalizeCode(body.UserCode)
 		} else {
 			if !enr.UserID.Valid || enr.UserID.UUID != p.UserID {
 				return notFound()
@@ -896,16 +859,22 @@ func signerChainFingerprint(signers []policy.SignerChain) string {
 // roots, the chain fingerprint as words, and an unsigned genesis draft (payload and challenge).
 // The draft is a convenience; the approver checks it and signs it, and approval re-verifies it.
 func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p principal) {
-	if err := s.rateLimited("code-lookup:"+p.UserID.String(), codeLookupsPerMinute, time.Minute); err != nil {
+	if err := s.checkCodeLookups(p.UserID); err != nil {
 		s.fail(w, err)
 		return
 	}
-	code := normalizeUserCode(r.PathValue("userCode"))
+	code, ok := normalizeCode(r.PathValue("userCode"))
+	if !ok {
+		s.chargeCodeMiss(p.UserID)
+		s.fail(w, notFound())
+		return
+	}
 	ctx := r.Context()
 	q := s.st.Queries()
 	enr, err := q.GetMachineEnrollmentByCodeHash(ctx, hexSHA256([]byte(code)))
 	if err != nil {
 		if noRows(err) {
+			s.chargeCodeMiss(p.UserID)
 			s.fail(w, notFound())
 			return
 		}
@@ -913,6 +882,7 @@ func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		return
 	}
 	if enr.Method != "A" || enr.ConsumedAt.Valid || !enr.ExpiresAt.Time.After(s.now()) {
+		s.chargeCodeMiss(p.UserID)
 		s.fail(w, notFound())
 		return
 	}

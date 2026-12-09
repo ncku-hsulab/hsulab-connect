@@ -739,8 +739,6 @@ func reportFrame(t *testing.T, msg proto.Message) *controlv1.Envelope {
 		return &controlv1.Envelope{Body: &controlv1.Envelope_AccountRemovalResult{AccountRemovalResult: m}}
 	case *controlv1.AccountCreateResult:
 		return &controlv1.Envelope{Body: &controlv1.Envelope_AccountCreateResult{AccountCreateResult: m}}
-	case *controlv1.DirectoryStatus:
-		return &controlv1.Envelope{Body: &controlv1.Envelope_DirectoryStatus{DirectoryStatus: m}}
 	case *controlv1.SshdStatus:
 		return &controlv1.Envelope{Body: &controlv1.Envelope_SshdStatus{SshdStatus: m}}
 	}

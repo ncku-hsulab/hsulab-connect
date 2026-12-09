@@ -118,6 +118,11 @@ func newFixture(t *testing.T) *fixture {
 		ownerB, []byte(devicePub)); err != nil {
 		t.Fatalf("seed device key: %v", err)
 	}
+	// Machine A declares one service; a view lists only machines with declared services (PROTOCOL.md 12.24).
+	if _, err := st.Pool().Exec(ctx,
+		`INSERT INTO machine_services (machine_id, name, protocol, port) VALUES ($1, 'web', 'TCP', 8000)`, f.machineA); err != nil {
+		t.Fatalf("seed service: %v", err)
+	}
 	// Owner B's machine B holds nothing; user B holds a FORWARD grant on machine A.
 	if _, err := st.Pool().Exec(ctx,
 		`INSERT INTO machine_grants (id, machine_id, grantee_user_id, permissions, policy_version) VALUES ($1, $2, $3, ARRAY['FORWARD'], 1)`,

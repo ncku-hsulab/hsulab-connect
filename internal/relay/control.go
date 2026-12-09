@@ -284,9 +284,6 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 		*controlv1.Envelope_CommandResult, *controlv1.Envelope_PolicyResult, *controlv1.Envelope_AccountRemovalResult,
 		*controlv1.Envelope_AccountCreateResult:
 		r.handleReport(c, env)
-	case *controlv1.Envelope_DirectoryStatus:
-		// The daemon trusts only the Portal key set it fetches from Portal (PROTOCOL.md 12.22); Connect keeps no
-		// directory status, so the report is read and dropped.
 	case *controlv1.Envelope_GrantNoticeOut:
 		r.handleGrantNotice(c, body.GrantNoticeOut)
 	case *controlv1.Envelope_AccessViewRequest:

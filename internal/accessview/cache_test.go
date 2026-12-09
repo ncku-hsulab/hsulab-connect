@@ -16,6 +16,9 @@ func TestCacheFollowsInputs(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
 	machine := storetest.SeedMachine(t, st, "gpu1")
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO machine_services (machine_id, name, protocol, port) VALUES ($1, 'web', 'TCP', 8000)`, machine); err != nil {
+		t.Fatal(err)
+	}
 	grantee := uuid.New()
 	c := &accessview.Cache{}
 

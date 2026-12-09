@@ -530,9 +530,6 @@ type accessEntryItem struct {
 	GenesisPolicy string              `json:"genesisPolicy"`
 	GrantID       string              `json:"grantId"`
 	Services      []accessServiceItem `json:"services"`
-	AnyPort       bool                `json:"anyPort"`
-	SSHAccounts   []string            `json:"sshAccounts"`
-	SSH           bool                `json:"ssh"`
 }
 
 type accessServiceItem struct {
@@ -751,7 +748,7 @@ func accessViewProto(p accessViewItem) (*controlv1.AccessView, error) {
 		}
 		view.Entries = append(view.Entries, &controlv1.AccessEntry{
 			MachineId: e.MachineID, MachineName: e.MachineName, NoiseKey: noise, GenesisPolicy: genesis,
-			GrantId: e.GrantID, Services: services, AnyPort: e.AnyPort, SshAccounts: e.SSHAccounts, Ssh: e.SSH,
+			GrantId: e.GrantID, Services: services,
 		})
 	}
 	return view, nil

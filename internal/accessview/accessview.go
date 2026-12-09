@@ -1,13 +1,14 @@
-// Package accessview computes each Portal user's AccessView: the machines and services they can
-// reach, which the relay pushes to the daemons of the machines they own (PROTOCOL.md 12.1, S6).
-// A view is computed when the relay asks for it and is never stored (PROTOCOL.md 12.17); Cache keeps
-// the views of the current inputs version.
+// Package accessview computes each Portal user's AccessView: the services the daemons of the machines they own may
+// mount (PROTOCOL.md 12.1, S6, 12.24). A daemon opens streams with its MACHINE key, which a target lets forward only
+// to declared services: on the owner's other personal machines, and through the owner's user and role grants that
+// carry FORWARD. Any other port, SSH and administrator access are refused for it, so the view lists none of them.
+// A view is computed when the relay asks for it and is never stored (PROTOCOL.md 12.17); Cache keeps the views of the
+// current inputs version.
 package accessview
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
-// Entry is one reachable machine. Field names match the relay's AccessView decoding.
+// Entry is one machine with services the owner's daemons may mount. Field names match the relay's AccessView decoding.
 type Entry struct {
 	MachineID     string    `json:"machineId"`
 	MachineName   string    `json:"machineName"`
@@ -26,12 +27,9 @@ type Entry struct {
 	GenesisPolicy string    `json:"genesisPolicy"`
 	GrantID       string    `json:"grantId"`
 	Services      []Service `json:"services"`
-	AnyPort       bool      `json:"anyPort"`
-	SSHAccounts   []string  `json:"sshAccounts"`
-	SSH           bool      `json:"ssh"`
 }
 
-// Service is one service of a reachable machine.
+// Service is one declared service of a machine.
 type Service struct {
 	Name     string `json:"name"`
 	Protocol string `json:"protocol"`
@@ -40,15 +38,26 @@ type Service struct {
 	Enabled bool `json:"enabled"`
 }
 
-// AdminSet is the set of trusted administrators (internal/adminset). The directory's
-// admin flag is Portal's record and grants nothing here: a lab admin entry is computed only for a trusted administrator.
-type AdminSet = map[uuid.UUID]bool
-
-// Compute builds the view of one owner from the current state. Membership comes from the directory
-// mirror: the owner's grants are the grants to the owner's user ID and to every role in the owner's
-// role_ids (PROTOCOL.md 12.1a, role grants). Active reductions of each machine are folded in last.
-func Compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUID) ([]Entry, error) {
+// Compute builds the view of one owner from the current state: an "owner" entry for each of the owner's personal
+// machines, and an entry for each live grant with FORWARD to the owner's user ID or one of the owner's roles
+// (PROTOCOL.md 12.1a, role grants). Active reductions are folded in. An entry without services is left out.
+func Compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, error) {
 	out := []Entry{}
+	add := func(m db.Machine, grantID string) error {
+		e, err := entryFor(ctx, q, m, grantID)
+		if err != nil {
+			return err
+		}
+		reds, err := q.ListActiveReductionsForMachine(ctx, m.ID)
+		if err != nil {
+			return err
+		}
+		FoldReductions(&e, reds)
+		if len(e.Services) > 0 {
+			out = append(out, e)
+		}
+		return nil
+	}
 	owned, err := q.ListMachinesOwnedBy(ctx, owner)
 	if err != nil {
 		return nil, err
@@ -58,16 +67,9 @@ func Compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUI
 		if m.Kind == kindLab {
 			continue
 		}
-		e, err := entryFor(ctx, q, m, "owner", true, nil, nil)
-		if err != nil {
+		if err := add(m, "owner"); err != nil {
 			return nil, err
 		}
-		reds, err := q.ListActiveReductionsForMachine(ctx, m.ID)
-		if err != nil {
-			return nil, err
-		}
-		FoldReductions(&e, owner.String(), reds)
-		out = append(out, e)
 	}
 	grants, err := q.ListActiveGrantsForGrantee(ctx, uuid.NullUUID{UUID: owner, Valid: true})
 	if err != nil {
@@ -85,7 +87,7 @@ func Compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUI
 		grants = append(grants, roleGrants...)
 	}
 	for _, g := range grants {
-		if g.ExpiresAt.Valid && !g.ExpiresAt.Time.After(nowUTC()) {
+		if g.ExpiresAt.Valid && !g.ExpiresAt.Time.After(nowUTC()) || !slices.Contains(g.Permissions, "FORWARD") {
 			continue
 		}
 		m, err := q.GetMachine(ctx, g.MachineID)
@@ -96,34 +98,12 @@ func Compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUI
 			return nil, err
 		}
 		if m.OwnerUserID == owner && m.Kind != kindLab {
-			continue // the owner already has the full entry
+			continue // the owner entry already lists every declared service
 		}
-		hasSSH := false
-		for _, p := range g.Permissions {
-			if p == "SSH" {
-				hasSSH = true
-			}
-		}
-		e, err := entryFor(ctx, q, m, g.ID.String(), false, &hasSSH, g.SshAccounts)
-		if err != nil {
+		if err := add(m, g.ID.String()); err != nil {
 			return nil, err
 		}
-		reds, err := q.ListActiveReductionsForMachine(ctx, m.ID)
-		if err != nil {
-			return nil, err
-		}
-		granteeID := owner.String()
-		if g.GranteeUserID.Valid {
-			granteeID = g.GranteeUserID.UUID.String()
-		}
-		FoldReductions(&e, granteeID, reds)
-		out = append(out, e)
 	}
-	adminEntries, err := labAdminEntries(ctx, q, admins, owner)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, adminEntries...)
 	mounts, err := q.ListServiceMountsForUser(ctx, owner)
 	if err != nil {
 		return nil, err
@@ -148,49 +128,6 @@ func Compute(ctx context.Context, q *db.Queries, admins AdminSet, owner uuid.UUI
 	return out, nil
 }
 
-// labAdminEntries returns the "admin" entries of a current administrator: one per lab machine whose
-// signed policy lets administrators in (adminsAllowed). SSH accounts are the policy's adminsAllowed.sshAccounts;
-// services are listed only when adminsAllowed.tunnel is on. Anyone else gets none.
-func labAdminEntries(ctx context.Context, q *db.Queries, admins AdminSet, user uuid.UUID) ([]Entry, error) {
-	if !admins[user] {
-		return nil, nil
-	}
-	machines, err := q.ListAllMachines(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []Entry
-	for _, m := range machines {
-		if m.Kind != kindLab || m.DisabledAt.Valid {
-			continue
-		}
-		doc, err := policyOf(m.PolicyEnvelope)
-		if err != nil {
-			continue
-		}
-		allowed := doc.AdminsAllowed
-		if !allowed.Tunnel && len(allowed.SSHAccounts) == 0 {
-			continue
-		}
-		e, err := entryFor(ctx, q, m, "admin", false, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		if !allowed.Tunnel {
-			e.Services = []Service{}
-		}
-		e.SSH = doc.SSH.Enabled && len(allowed.SSHAccounts) > 0
-		e.SSHAccounts = append([]string{}, allowed.SSHAccounts...)
-		reds, err := q.ListActiveReductionsForMachine(ctx, m.ID)
-		if err != nil {
-			return nil, err
-		}
-		FoldReductions(&e, user.String(), reds)
-		out = append(out, e)
-	}
-	return out, nil
-}
-
 // kindLab is the stored kind of a lab machine.
 const kindLab = "LAB"
 
@@ -206,10 +143,9 @@ func ownerRoles(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]uuid.UUI
 	return du.RoleIds, nil
 }
 
-// entryFor builds one entry. For the owner, ssh and any-port come from the signed policy and the
-// accounts are the machine's local accounts. For a grant, ssh and accounts come from the grant.
-func entryFor(ctx context.Context, q *db.Queries, m db.Machine, grantID string, owner bool, grantSSH *bool, grantAccounts []string) (Entry, error) {
-	e := Entry{MachineID: m.ID.String(), MachineName: m.Name, GrantID: grantID, SSHAccounts: []string{}}
+// entryFor builds one entry with the machine's declared services.
+func entryFor(ctx context.Context, q *db.Queries, m db.Machine, grantID string) (Entry, error) {
+	e := Entry{MachineID: m.ID.String(), MachineName: m.Name, GrantID: grantID, Services: []Service{}}
 	if len(m.NoiseKey) == 32 {
 		e.NoiseKey = policy.EncodeBase64URL(m.NoiseKey)
 	}
@@ -220,48 +156,10 @@ func entryFor(ctx context.Context, q *db.Queries, m db.Machine, grantID string, 
 	if err != nil {
 		return e, err
 	}
-	e.Services = []Service{}
 	for _, s := range services {
 		e.Services = append(e.Services, Service{Name: s.Name, Protocol: s.Protocol, Port: int(s.Port), Enabled: true})
 	}
-	if owner {
-		if doc, err := policyOf(m.PolicyEnvelope); err == nil {
-			e.AnyPort = doc.OwnerAnyPort
-			e.SSH = doc.SSH.Enabled
-		}
-		accounts, err := q.ListActiveLocalAccountsForMachine(ctx, m.ID)
-		if err != nil {
-			return e, err
-		}
-		for _, a := range accounts {
-			e.SSHAccounts = append(e.SSHAccounts, a.Username)
-		}
-		return e, nil
-	}
-	e.SSH = grantSSH != nil && *grantSSH
-	if grantAccounts != nil {
-		e.SSHAccounts = append(e.SSHAccounts, grantAccounts...)
-	}
 	return e, nil
-}
-
-// policyOf decodes the payload of a stored machine-policy envelope.
-func policyOf(envelope []byte) (policy.MachinePolicy, error) {
-	var env struct {
-		Payload string `json:"payload"`
-	}
-	if err := json.Unmarshal(envelope, &env); err != nil {
-		return policy.MachinePolicy{}, err
-	}
-	payload, err := policy.DecodeBase64URL(env.Payload)
-	if err != nil {
-		return policy.MachinePolicy{}, err
-	}
-	var doc policy.MachinePolicy
-	if err := json.Unmarshal(payload, &doc); err != nil {
-		return policy.MachinePolicy{}, fmt.Errorf("policy payload: %w", err)
-	}
-	return doc, nil
 }
 
 func nowUTC() time.Time { return time.Now().UTC() }

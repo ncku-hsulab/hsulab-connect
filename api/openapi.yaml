@@ -145,7 +145,8 @@ paths:
         chains, a join token: its own signers), each with its name and chain root, the chain
         fingerprint and its six words, and an unsigned genesis draft (`payload`, `challenge`). A LAB
         kind needs an administrator approver. The approval re-verifies everything.
-        At most 10 lookups per minute per user (429). Separators and case in the code are ignored.
+        After 10 lookups in a minute that find nothing (enrollment and device-link codes together), every lookup
+        answers 429. Separators and case in the code are ignored.
       security:
         - bearerAuth: []
       parameters:
@@ -1353,7 +1354,7 @@ paths:
                 type: object
                 required: [code, words, expiresAt]
                 properties:
-                  code: {type: string, description: "XXXX-XXXX."}
+                  code: {type: string, description: "XXXXX-XXXXX (10 characters, the enrollment code format)."}
                   words: {type: array, items: {type: string}}
                   expiresAt: {type: string, format: date-time}
         "401": {$ref: "#/components/responses/Unauthorized"}
@@ -1406,7 +1407,8 @@ paths:
         `payload` (base64url canonical hsulab.device-link/1), `challenge` (base64url SHA-256 of the payload, for
         a passkey), `chainSeq`, `prevHash`, and `emptyChain` (true when the passkey root must be sent).
         This route is not under /device-keys/pending/{code}: the mux would reject that pattern against
-        GET /device-keys/{id}/grants.
+        GET /device-keys/{id}/grants. Polling one's own code is not limited; after 10 lookups in a minute that
+        find nothing (enrollment and device-link codes together), every lookup answers 429.
       security:
         - bearerAuth: []
       parameters:
@@ -1432,6 +1434,7 @@ paths:
                   draft: {type: object}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
         default: {$ref: "#/components/responses/Error"}
 
   /device-keys/pending/{code}/link:
@@ -1478,6 +1481,7 @@ paths:
             application/problem+json:
               schema: {type: object}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
         default: {$ref: "#/components/responses/Error"}
 
   /device-keys/link-draft:

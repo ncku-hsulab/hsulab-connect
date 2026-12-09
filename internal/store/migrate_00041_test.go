@@ -73,9 +73,11 @@ func TestMigration00041MovesPendingRows(t *testing.T) {
 		t.Fatalf("signing request: %+v %v", signed, err)
 	}
 
-	link, err := pending.GetDeviceLink(ctx, q, "ABCDEFGH")
-	if err != nil || link.Status != pending.StatusPending || link.Kind != "CLI" || !bytes.Equal(link.NoiseKey, bytes.Repeat([]byte{2}, 32)) {
-		t.Fatalf("device link: %+v %v", link, err)
+	// 00041 moved the device link; 00045 then removes links with an 8-character code (device-link codes are now 10
+	// characters, PROTOCOL.md 12.24).
+	var links int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pending_decisions WHERE kind = 'device_link'`).Scan(&links); err != nil || links != 0 {
+		t.Fatalf("old device links left: %d %v", links, err)
 	}
 
 	row, err = q.GetPendingDecision(ctx, db.GetPendingDecisionParams{Kind: pending.KindAccountConfirmation, ID: confID})
