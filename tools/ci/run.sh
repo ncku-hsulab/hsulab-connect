@@ -20,8 +20,8 @@ if [ -n "${CI_PG_PORT:-}" ]; then
   esac
   publish="127.0.0.1:${CI_PG_PORT}:5432"
 fi
-# The database is disposable. Avoid flushing every test transaction to disk.
-docker run -d --rm --name "$name" \
+# The database is disposable: its data lives in memory and nothing is flushed, so tests never write the SSD.
+docker run -d --rm --name "$name" --tmpfs /var/lib/postgresql/data \
   -e POSTGRES_USER=connect -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=connect_test \
   -p "$publish" postgres:17-alpine \
   -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
