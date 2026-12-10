@@ -454,7 +454,10 @@ A feed item that is not a signed document is still checked by the target machine
   SNI passthrough through Traefik `apps-wan` and the LAN entrypoint).
 - **WebSocket** `wss://relay.hsulab.net/v1/ws`, then yamux.
 - **Race** (`hsulab-connect-protocol/pkg/transport`): QUIC first; TCP starts after `RaceStagger` (300 ms) and WebSocket one
-  stagger later (600 ms); the first to connect wins, within `RaceBudget` (3 s). The winner is remembered per network through `PathMemory`.
+  stagger later (600 ms); the first to connect wins. Each attempt has its own budget, counted from its own start: `RaceBudget` (3 s) for
+  QUIC and TCP, `WebSocketRaceBudget` (20 s: outer handshake and upgrade plus the tunnel's inner TLS) for WebSocket and ws-tunnel,
+  which through a TLS-inspecting proxy need several more round trips (protocol v0.20.1). A fast QUIC or TCP win still returns at once;
+  only a total failure takes longer to report. The winner is remembered per network through `PathMemory`.
   After a fallback, QUIC is re-probed every `ReprobeInterval` (5 min) and only new streams move to it.
 - **QUIC settings**: keepalive 15 s, idle timeout 60 s, handshake timeout 5 s.
 - **yamux**: keepalive 15 s, `MaxStreamWindowSize` 8 MiB.
