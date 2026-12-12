@@ -290,6 +290,9 @@ type Querier interface {
 	MarkBridgeOutboxDone(ctx context.Context, id string) (int64, error)
 	MarkBridgeOutboxRetry(ctx context.Context, arg MarkBridgeOutboxRetryParams) (int64, error)
 	MaxFeedSeq(ctx context.Context) (int64, error)
+	// A route is an attachment only while its exact service is still published.
+	// Match the head again when projecting the signed grant to avoid mixing versions.
+	MeshGatewayRoutes(ctx context.Context) ([]MeshGatewayRoutesRow, error)
 	// Lookup starts at either the caller's grants or the caller's directory
 	// principal. Never expand policies to search for a user or a role.
 	MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]MeshNeighborEdgesRow, error)
@@ -297,6 +300,8 @@ type Querier interface {
 	MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID) ([]MeshNeighborNodesRow, error)
 	MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error)
 	MeshScopeChanged(ctx context.Context, machineID uuid.UUID) (bool, error)
+	// Account authorization remains a separate requirement on every SSH stream.
+	MeshTerminalHeads(ctx context.Context) ([]MeshTerminalHeadsRow, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
 	// When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
 	NextBridgeOutboxDue(ctx context.Context, channel string) (pgtype.Timestamptz, error)

@@ -3498,3 +3498,19 @@ Each request still requires local authorization. Gateway routes must match
 the attached HTTP service and its signed public port. Withdrawal or replacement
 closes active overlay connections. No overlay failure may fall back to a
 legacy route. Browser terminal logins retain proof and SSH account checks.
+
+Ingress control carriers (alpha.5). The gateway (ClientKind 3) and browser
+terminal (4) open the existing authenticated control stream without a machine
+ID. The relay uses the transport key ID and the requested role to fetch
+`GET /internal/mesh-edge-view?kind=…&key=…` over mTLS before Welcome.
+The API checks the registered key for that role. No user or machine identity
+is inferred. Only pings, pongs and outgoing MESH streams are supported.
+
+The initial and refreshed MeshView contain only destination cards in
+neighbors, each with its machine ID and grant ID. Gateway cards also carry
+current attachment IDs, service names and exact HTTP ports. Browser cards
+never carry routes. A withdrawn destination closes its streams. Every MESH
+stream still passes through the existing quota and revocation checks.
+The recipient independently verifies the Portal service proof, signed key
+binding and its local grants. LAB ingress is withheld until its signer chain
+is verifiable. These preview roles do not switch any existing listeners.

@@ -86,3 +86,30 @@ SELECT k.user_id,k.public_key,k.kind,k.chain_seq
 FROM user_device_keys k
 WHERE k.user_id=ANY(@user_ids::uuid[]) AND k.revoked_at IS NULL AND k.kind IN ('CLI','PASSKEY')
   AND k.chain_generation=(SELECT max(h.chain_generation) FROM user_device_keys h WHERE h.user_id=k.user_id);
+
+-- name: MeshGatewayRoutes :many
+-- A route is an attachment only while its exact service is still published.
+-- Match the head again when projecting the signed grant to avoid mixing versions.
+SELECT r.machine_id, p.version, r.route_id, r.service, s.port
+FROM directory_machine_routes r
+JOIN machine_services s ON s.machine_id=r.machine_id AND s.name=r.service
+JOIN mesh_policies p ON p.machine_id=r.machine_id AND p.version=(
+    SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id=r.machine_id
+)
+WHERE s.protocol='HTTP' AND s.public_route AND s.port<>22
+  AND NOT EXISTS (
+      SELECT 1 FROM access_changes c WHERE c.machine_id=r.machine_id AND c.cleared_at IS NULL
+        AND c.kind IN ('remove_service','unpublish_route') AND c.target=r.service
+  )
+ORDER BY r.machine_id,r.route_id;
+
+-- name: MeshTerminalHeads :many
+-- Account authorization remains a separate requirement on every SSH stream.
+SELECT p.machine_id, max(p.version)::bigint AS version
+FROM mesh_policies p
+WHERE NOT EXISTS (
+    SELECT 1 FROM access_changes c WHERE c.machine_id=p.machine_id AND c.cleared_at IS NULL
+      AND c.kind IN ('disable_ssh','disable_portal_cert')
+)
+GROUP BY p.machine_id
+ORDER BY p.machine_id;

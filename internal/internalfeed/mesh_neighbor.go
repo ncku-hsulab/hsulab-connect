@@ -102,7 +102,7 @@ func (target *neighborNode) allows(source *neighborNode, edge db.MeshNeighborEdg
 
 func loadNeighborNodes(ctx context.Context, q *db.Queries, edges []db.MeshNeighborEdgesRow) (map[uuid.UUID]*neighborNode, error) {
 	ids := make(map[uuid.UUID]bool)
-	var machines, users []uuid.UUID
+	var machines []uuid.UUID
 	for _, e := range edges {
 		for _, id := range []uuid.UUID{e.SourceID, e.TargetID} {
 			if !ids[id] {
@@ -111,6 +111,11 @@ func loadNeighborNodes(ctx context.Context, q *db.Queries, edges []db.MeshNeighb
 			}
 		}
 	}
+	return nodesByID(ctx, q, machines)
+}
+
+func nodesByID(ctx context.Context, q *db.Queries, machines []uuid.UUID) (map[uuid.UUID]*neighborNode, error) {
+	var users []uuid.UUID
 	rows, err := q.MeshNeighborNodes(ctx, machines)
 	if err != nil {
 		return nil, err
@@ -131,6 +136,22 @@ func loadNeighborNodes(ctx context.Context, q *db.Queries, edges []db.MeshNeighb
 		nodes[row.ID] = neighborFromHead(row, byUser[row.OwnerUserID])
 	}
 	return nodes, nil
+}
+
+func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, grant string, dial bool) (*controlv1.MeshNeighbor, error) {
+	p, err := client.Proof(ctx, n.pin, n.env)
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	proof, err := jcs.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	return &controlv1.MeshNeighbor{
+		CardProof: n.card, PublicKey: n.row.PublicKey,
+		SignerProof: proof, SignerPublicKey: n.signer, RootKeyId: n.pin.RootKeyID,
+		GrantId: grant, Dial: dial,
+	}, nil
 }
 
 // Both endpoints see the same ordering by target, source and grant. Take the
@@ -172,24 +193,15 @@ func meshNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client
 			}
 			continue
 		}
-		n := nodes[peer]
-		p, err := client.Proof(ctx, n.pin, n.env)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			continue
-		}
-		proof, err := jcs.Marshal(p)
+		card, err := nodes[peer].disclose(ctx, client, e.GrantID.String(), dial)
 		if err != nil {
 			return nil, err
 		}
-		selected[peer] = &controlv1.MeshNeighbor{
-			CardProof: n.card, PublicKey: n.row.PublicKey,
-			SignerProof: proof, SignerPublicKey: n.signer, RootKeyId: n.pin.RootKeyID,
-			GrantId: e.GrantID.String(), Dial: dial,
+		if card == nil {
+			continue
 		}
-		out = append(out, selected[peer])
+		selected[peer] = card
+		out = append(out, card)
 	}
 	return out, nil
 }

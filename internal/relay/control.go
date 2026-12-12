@@ -64,9 +64,20 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 		return
 	}
 	c.hello = hello
-	c.client = clientDaemon
-	if hello.GetKind() == controlv1.ClientKind_CLIENT_KIND_CLI {
+	switch hello.GetKind() {
+	case controlv1.ClientKind_CLIENT_KIND_DAEMON:
+		c.client = clientDaemon
+	case controlv1.ClientKind_CLIENT_KIND_CLI:
 		c.client = clientCLI
+	case controlv1.ClientKind_CLIENT_KIND_GATEWAY, controlv1.ClientKind_CLIENT_KIND_WEB_TERMINAL:
+		c.client = clientEdge
+		if !r.admitEdge(ctx, c) {
+			r.goodbyeRaw(c, goodbyeUnknownKey)
+			return
+		}
+	default:
+		r.goodbyeRaw(c, goodbyeHelloInvalid)
+		return
 	}
 	res := r.hub.attach(c, hello)
 	if res.goodbye != "" {
@@ -76,6 +87,11 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 	}
 	defer r.hub.detach(c)
 	r.welcome(c)
+	if c.client == clientEdge {
+		if !r.welcomeEdge(c) {
+			return
+		}
+	}
 	if res.activated {
 		r.catchUp(c)
 	}
@@ -100,6 +116,9 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 
 // role names the client kind of a carrier for metrics.
 func (c *carrier) role() string {
+	if c.client == clientEdge {
+		return c.edgeKind()
+	}
 	if c.client == clientCLI {
 		return "cli"
 	}
@@ -306,14 +325,14 @@ func (r *Relay) dispatchControl(c *carrier, env *controlv1.Envelope) error {
 		return nil
 	case *controlv1.Envelope_Hello:
 		// After the handshake a daemon's Hello is its startup report (PROTOCOL.md 8.9). A CLI may not send one.
-		if c.client == clientCLI {
+		if c.client != clientDaemon {
 			return errProtocol
 		}
 		r.handleReport(c, env)
 		return nil
 	}
-	if c.client == clientCLI {
-		// CLI sessions only open data streams and keep the control stream alive.
+	if c.client != clientDaemon {
+		// CLI and edge sessions only open data streams and keep the control stream alive.
 		return nil
 	}
 	switch body := env.GetBody().(type) {

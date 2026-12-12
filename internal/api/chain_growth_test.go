@@ -2,6 +2,9 @@ package api_test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -285,6 +288,20 @@ func TestChainSizeStaysFlat(t *testing.T) {
 // enrollments and versions work on the rewritten chain.
 func TestMigrationFlattensChainEntries(t *testing.T) {
 	st, finish := storetest.OpenAt(t, 45)
+	// Today's enrollment handler allocates a lease in the same transaction.
+	// Supply only its real table while seeding v45, then restore the exact
+	// old schema so the actual upgrade must backfill every legacy machine.
+	migration, err := os.ReadFile(filepath.Join(storetest.MigrationsDir(), "00049_mesh_leases.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, down, ok := strings.Cut(string(migration), "-- +goose Down")
+	if !ok {
+		t.Fatal("missing lease rollback")
+	}
+	if _, err = st.Pool().Exec(t.Context(), up); err != nil {
+		t.Fatal(err)
+	}
 	f := newFixtureOn(t, st, nil, nil, nil)
 	ctx := t.Context()
 	var machines []uuid.UUID
@@ -384,7 +401,16 @@ func TestMigrationFlattensChainEntries(t *testing.T) {
 	f.verifyRows("owner", machines, false)
 
 	before := totalBytes(t, f)
+	if _, err = st.Pool().Exec(ctx, down); err != nil {
+		t.Fatal(err)
+	}
 	finish()
+	for _, id := range machines {
+		var host int
+		if err = st.Pool().QueryRow(ctx, "SELECT host_number FROM mesh_leases WHERE machine_id = $1", id).Scan(&host); err != nil || host < 256 {
+			t.Fatalf("missing migrated lease: %v", err)
+		}
+	}
 	after := totalBytes(t, f)
 	t.Logf("stored chain and envelope bytes: %d before 00046, %d after", before, after)
 	if after >= before {

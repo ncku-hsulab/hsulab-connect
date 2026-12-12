@@ -30,10 +30,15 @@ import (
 // files. Neither direction disables certificate or hostname verification.
 func meshFeedTLS(t *testing.T, st *store.Store) (*httptest.Server, func(*Config)) {
 	t.Helper()
+	return scopedFeedTLS(t, internalfeed.Handler(st, slog.New(slog.DiscardHandler)))
+}
+
+func scopedFeedTLS(t *testing.T, handler http.Handler) (*httptest.Server, func(*Config)) {
+	t.Helper()
 	client := newClientIdentity(t, 0x71, nil)
 	roots := x509.NewCertPool()
 	roots.AddCert(client.cert.Leaf)
-	srv := httptest.NewUnstartedServer(internalfeed.Handler(st, slog.New(slog.DiscardHandler)))
+	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

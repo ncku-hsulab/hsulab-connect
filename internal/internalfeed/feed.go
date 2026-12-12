@@ -7,6 +7,7 @@
 //	POST /internal/audit            batched audit events from the relay
 //	GET  /internal/directory-proof  last verified Portal snapshot envelope and P2 key set (12.1a)
 //	GET  /internal/mesh-view        one signed machine-scoped directory after replay
+//	GET  /internal/mesh-edge-view   authorized destinations of one authenticated ingress
 //	GET  /internal/access-views     the AccessViews of the owners named by ?owner= (12.17)
 package internalfeed
 
@@ -61,6 +62,7 @@ func WithMeshSigner(st *store.Store, log *slog.Logger, signer *meshsigner.Client
 	mux.HandleFunc("GET /internal/directory-proof", h.directoryProof)
 	mux.HandleFunc("GET /internal/access-views", h.accessViews)
 	mux.HandleFunc("GET /internal/mesh-view", h.meshView)
+	mux.HandleFunc("GET /internal/mesh-edge-view", h.meshEdgeView)
 	return apimetrics.Middleware(mux, true)
 }
 

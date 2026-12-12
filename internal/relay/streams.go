@@ -178,7 +178,7 @@ func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *contro
 			r.refuseClose(client, refuseTargetUnknown)
 			return
 		}
-		if c.client != clientDaemon || c.hello.GetKind() != controlv1.ClientKind_CLIENT_KIND_DAEMON {
+		if !c.edgeAllows(machineID, h.GetGrantId()) && (c.client != clientDaemon || c.hello.GetKind() != controlv1.ClientKind_CLIENT_KIND_DAEMON) {
 			r.refuseClose(client, refuseNoRequester)
 			return
 		}
@@ -266,7 +266,7 @@ func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.Stream
 	// Check after registration so a concurrent revocation either fails this check or cuts the pipe.
 	if p.kind == controlv1.StreamHeader_KIND_MESH {
 		reason := r.checkRequest(p.keyID, p.userID, p.machineID, "", p.grantID, p.kind)
-		if !r.currentMeshCarrier(p.clientCarrier) {
+		if !p.clientCarrier.edgeAllows(p.machineID, p.grantID) && !r.currentMeshCarrier(p.clientCarrier) {
 			reason = refuseRevokedKey
 		}
 		if reason != "" {

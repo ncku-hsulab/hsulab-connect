@@ -36,11 +36,9 @@ func (r *Relay) startMeshView(c *carrier) {
 }
 
 func (r *Relay) invalidateMeshViews() {
-	for _, id := range r.hub.onlineMachines() {
-		c := r.hub.activeCarrier(id)
-		if c == nil {
-			continue
-		}
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	for c := range r.hub.carriers {
 		if sub := c.meshView.Load(); sub != nil {
 			sub.generation.Add(1)
 			select {
@@ -52,7 +50,7 @@ func (r *Relay) invalidateMeshViews() {
 }
 
 func (r *Relay) activeMeshView(c *carrier) bool {
-	return !c.bye.Load() && !r.shuttingDown() && r.hub.activeCarrier(c.machineID) == c && r.currentMeshCarrier(c)
+	return !c.bye.Load() && !r.shuttingDown() && (c.client == clientEdge || (r.hub.activeCarrier(c.machineID) == c && r.currentMeshCarrier(c)))
 }
 
 func (r *Relay) runMeshView(c *carrier, sub *meshSubscription) {
@@ -86,6 +84,19 @@ func (r *Relay) runMeshView(c *carrier, sub *meshSubscription) {
 		view, digest, err := r.fetchMeshView(ctx, c)
 		cancel()
 		if epoch != sub.generation.Load() {
+			continue
+		}
+		if c.client == clientEdge {
+			if err != nil {
+				c.edgeScope.Store(nil)
+				c.close()
+				return
+			}
+			timer.Reset(2 * time.Minute)
+			if !r.publishEdge(c, view, digest) {
+				c.close()
+				return
+			}
 			continue
 		}
 		if err != nil {
@@ -131,7 +142,11 @@ var errMeshView = errors.New("invalid mesh view")
 
 func (r *Relay) fetchMeshView(ctx context.Context, c *carrier) (*controlv1.MeshView, [sha256.Size]byte, error) {
 	var empty [sha256.Size]byte
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.FeedURL+"/internal/mesh-view?machine="+url.QueryEscape(c.machineID), nil)
+	path := "/internal/mesh-view?machine=" + url.QueryEscape(c.machineID)
+	if c.client == clientEdge {
+		path = "/internal/mesh-edge-view?kind=" + url.QueryEscape(c.edgeKind()) + "&key=" + url.QueryEscape(c.keyID)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.FeedURL+path, nil)
 	if err != nil {
 		return nil, empty, errMeshView
 	}
@@ -157,6 +172,9 @@ func (r *Relay) fetchMeshView(ctx context.Context, c *carrier) (*controlv1.MeshV
 // The API filters the rows. Double-check the enrolled identities before
 // disclosure. Only a personal owner's own machines are in this first scope.
 func (r *Relay) meshScope(c *carrier, v *controlv1.MeshView) bool {
+	if c.client == clientEdge {
+		return r.validEdgeView(c, v)
+	}
 	if len(v.GetGroups()) != 0 {
 		return false
 	}

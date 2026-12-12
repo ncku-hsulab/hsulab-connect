@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
@@ -77,6 +78,9 @@ func TestMeshNeighborProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, g := range grants {
+			if g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" {
+				continue
+			}
 			row := db.ProjectMeshGrantParams{MachineID: s.m.ID, Version: s.version, GrantID: uuid.MustParse(g.ID)}
 			principal := uuid.NullUUID{UUID: uuid.MustParse(g.Grantee.ID), Valid: true}
 			if g.Grantee.Type == "role" {
@@ -90,6 +94,10 @@ func TestMeshNeighborProjection(t *testing.T) {
 		}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == meshsigner.EdgePath {
+			issueTestEdge(w, r)
+			return
+		}
 		var in struct {
 			UserID, RootKeyID, KeyID string
 			Links                    []policy.Envelope
@@ -158,6 +166,48 @@ func TestMeshNeighborProjection(t *testing.T) {
 	if get(a) != nil || get(b) != nil {
 		t.Fatal("removed grant or former role retained")
 	}
+	t.Run("edge view", func(t *testing.T) {
+		h := WithMeshSigner(st, nil, client)
+		view := func(kind string) []*controlv1.MeshNeighbor {
+			t.Helper()
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, testEdgeQuery(kind), nil))
+			var v controlv1.MeshView
+			raw := w.Body.Bytes()
+			if w.Code != http.StatusOK || proto.Unmarshal(raw, &v) != nil || len(v.Machines) != 0 || len(v.Edges) != 0 {
+				t.Fatalf("unexpected %s response, status %d", kind, w.Code)
+			}
+			for _, secret := range []string{"private-account", "private-chain", "grants", "sshAccounts", "salt"} {
+				if bytes.Contains(raw, []byte(secret)) {
+					t.Fatal("private edge disclosure")
+				}
+			}
+			return v.Neighbors
+		}
+		gw := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "gateway"}, docs.Ports{Ranges: []docs.Range{{Proto: "TCP", From: 8080, To: 8080}}}, time.Now())
+		term := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "web-terminal"}, docs.Ports{Ranges: []docs.Range{{Proto: "TCP", From: 22, To: 22}}}, time.Now())
+		term.SSHAccounts = []string{"private-account"}
+		put(b, gw, term)
+		exec("INSERT INTO machine_services(machine_id,name,protocol,port,public_route) VALUES ($1,'jupyter','HTTP',8080,true)", b.m.ID)
+		if len(view("gateway")) != 0 {
+			t.Fatal("published service without route")
+		}
+		rid := storetest.SeedRoute(t, st, b.m.ID, nil)
+		if ns := view("gateway"); len(ns) != 1 || !ns[0].Dial || ns[0].MachineId != b.m.ID.String() || ns[0].GrantId != gw.ID || len(ns[0].Routes) != 1 || ns[0].Routes[0].RouteId != rid.String() {
+			t.Fatal("missing gateway route")
+		}
+		if ns := view("web-terminal"); len(ns) != 1 || !ns[0].Dial || ns[0].MachineId != b.m.ID.String() || ns[0].GrantId != term.ID || len(ns[0].Routes) != 0 {
+			t.Fatal("invalid terminal scope")
+		}
+		exec("UPDATE machine_services SET public_route=false WHERE machine_id=$1", b.m.ID)
+		if len(view("gateway")) != 0 {
+			t.Fatal("retained unpublished service")
+		}
+		put(b)
+		if len(view("web-terminal")) != 0 {
+			t.Fatal("retained removed terminal")
+		}
+	})
 	exec("UPDATE directory_users SET role_ids=ARRAY[$1::uuid] WHERE id=$2", role, b.m.OwnerUserID)
 	exec("UPDATE machines SET owner_user_id=$1 WHERE id=$2", uuid.New(), b.m.ID)
 	if get(a) != nil || get(b) != nil {

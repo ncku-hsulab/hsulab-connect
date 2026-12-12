@@ -78,6 +78,57 @@ func (q *Queries) InsertMeshPolicy(ctx context.Context, arg InsertMeshPolicyPara
 	return err
 }
 
+const meshGatewayRoutes = `-- name: MeshGatewayRoutes :many
+SELECT r.machine_id, p.version, r.route_id, r.service, s.port
+FROM directory_machine_routes r
+JOIN machine_services s ON s.machine_id=r.machine_id AND s.name=r.service
+JOIN mesh_policies p ON p.machine_id=r.machine_id AND p.version=(
+    SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id=r.machine_id
+)
+WHERE s.protocol='HTTP' AND s.public_route AND s.port<>22
+  AND NOT EXISTS (
+      SELECT 1 FROM access_changes c WHERE c.machine_id=r.machine_id AND c.cleared_at IS NULL
+        AND c.kind IN ('remove_service','unpublish_route') AND c.target=r.service
+  )
+ORDER BY r.machine_id,r.route_id
+`
+
+type MeshGatewayRoutesRow struct {
+	MachineID uuid.UUID
+	Version   int64
+	RouteID   uuid.UUID
+	Service   string
+	Port      int32
+}
+
+// A route is an attachment only while its exact service is still published.
+// Match the head again when projecting the signed grant to avoid mixing versions.
+func (q *Queries) MeshGatewayRoutes(ctx context.Context) ([]MeshGatewayRoutesRow, error) {
+	rows, err := q.db.Query(ctx, meshGatewayRoutes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MeshGatewayRoutesRow{}
+	for rows.Next() {
+		var i MeshGatewayRoutesRow
+		if err := rows.Scan(
+			&i.MachineID,
+			&i.Version,
+			&i.RouteID,
+			&i.Service,
+			&i.Port,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const meshNeighborEdges = `-- name: MeshNeighborEdges :many
 WITH candidates AS (
     SELECT s.id AS source_id, g.machine_id AS target_id, g.grant_id, g.version
@@ -291,6 +342,43 @@ func (q *Queries) MeshScopeChanged(ctx context.Context, machineID uuid.UUID) (bo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const meshTerminalHeads = `-- name: MeshTerminalHeads :many
+SELECT p.machine_id, max(p.version)::bigint AS version
+FROM mesh_policies p
+WHERE NOT EXISTS (
+    SELECT 1 FROM access_changes c WHERE c.machine_id=p.machine_id AND c.cleared_at IS NULL
+      AND c.kind IN ('disable_ssh','disable_portal_cert')
+)
+GROUP BY p.machine_id
+ORDER BY p.machine_id
+`
+
+type MeshTerminalHeadsRow struct {
+	MachineID uuid.UUID
+	Version   int64
+}
+
+// Account authorization remains a separate requirement on every SSH stream.
+func (q *Queries) MeshTerminalHeads(ctx context.Context) ([]MeshTerminalHeadsRow, error) {
+	rows, err := q.db.Query(ctx, meshTerminalHeads)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MeshTerminalHeadsRow{}
+	for rows.Next() {
+		var i MeshTerminalHeadsRow
+		if err := rows.Scan(&i.MachineID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const projectMeshGrant = `-- name: ProjectMeshGrant :execrows
