@@ -1,0 +1,166 @@
+package internalfeed
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
+	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
+)
+
+func TestMeshNeighborProjection(t *testing.T) {
+	st := storetest.Open(t)
+	q, ctx := st.Queries(), t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	role := uuid.New()
+	type site struct {
+		m       db.Machine
+		b       docs.Enrollment
+		root    string
+		version int64
+		head    string
+	}
+	seed := func(name string) *site {
+		t.Helper()
+		id := storetest.SeedMachine(t, st, name)
+		m, err := q.GetMachine(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := ipam.Ensure(ctx, q, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := append([]byte{0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 32}, m.PublicKey...)
+		exec("INSERT INTO directory_users(id,username,status,role_ids) VALUES($1,$2,'ACTIVE',ARRAY[$3::uuid])", m.OwnerUserID, name, role)
+		exec("INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq) VALUES ($1,'PASSKEY',$2,'root',0)", m.OwnerUserID, key)
+		exec("INSERT INTO machine_policy_versions(machine_id,version,head_hash,signer_key_id,uploaded_by_user_id,envelope,issued_at) VALUES ($1,1,'head',$2,$3,'genesis',now())", id, policy.KeyIDFor(key), m.OwnerUserID)
+		return &site{m: m, root: policy.KeyIDFor(key), b: docs.Enrollment{Owner: m.OwnerUserID.String(), Name: name, Kind: "PERSONAL", Address: lease.IPv4, KeyID: policy.KeyIDFor(m.PublicKey)}}
+	}
+	a, b := seed("source"), seed("target")
+	// Seed accepted policy records. Cryptographic acceptance is covered by
+	// API tests. This test exercises the SQL projection and disclosure boundary.
+	put := func(s *site, grants ...docs.Grant) {
+		t.Helper()
+		s.version++
+		doc := docs.Policy{Type: docs.PolicyType, Machine: s.m.ID.String(), Enrollment: &s.b, Version: uint64(s.version), PrevHash: s.head, Salt: policy.HashBase64URL(s.m.ID[:]), Grants: append([]docs.Grant{}, grants...)}
+		payload, err := jcs.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := policy.NewEnvelope(payload, policy.Signature{Type: policy.KeyTypeWebAuthn, KeyID: s.root})
+		env.Chains = []policy.ChainProof{{Links: []policy.Envelope{{Payload: "private-chain"}}}}
+		raw, err := env.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.head = policy.HashBase64URL(payload)
+		if err = q.InsertMeshPolicy(ctx, db.InsertMeshPolicyParams{MachineID: s.m.ID, Version: s.version, HeadHash: s.head, Envelope: raw, UploadedByUserID: s.m.OwnerUserID}); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range grants {
+			row := db.ProjectMeshGrantParams{MachineID: s.m.ID, Version: s.version, GrantID: uuid.MustParse(g.ID)}
+			principal := uuid.NullUUID{UUID: uuid.MustParse(g.Grantee.ID), Valid: true}
+			if g.Grantee.Type == "role" {
+				row.GranteeRoleID = principal
+			} else {
+				row.GranteeUserID = principal
+			}
+			if n, err := q.ProjectMeshGrant(ctx, row); err != nil || n != 1 {
+				t.Fatalf("project grant: %v", err)
+			}
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			UserID, RootKeyID, KeyID string
+			Links                    []policy.Envelope
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Links == nil || len(in.Links) != 0 || in.KeyID != in.RootKeyID {
+			t.Error("root disclosed a chain")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		body, _ := jcs.Marshal(map[string]string{"type": "hsulab.mesh-signer/1", "userId": in.UserID, "rootKeyId": in.RootKeyID, "keyId": in.KeyID, "issuedAt": now.Format(time.RFC3339), "expiresAt": now.Add(10 * time.Minute).Format(time.RFC3339)})
+		_ = json.NewEncoder(w).Encode(meshsigner.Proof{Kid: "stream", Body: string(body), Signature: policy.EncodeBase64URL(make([]byte, 64))})
+	}))
+	defer srv.Close()
+	client := meshsigner.New(notifybridge.NewBridge(srv.URL, "test"))
+	get := func(s *site) *controlv1.MeshNeighbor {
+		t.Helper()
+		view, err := meshNeighbors(ctx, q, client, s.m.ID)
+		if err != nil || len(view) > 1 {
+			t.Fatalf("unexpected neighbor view: %v", err)
+		}
+		if len(view) == 0 {
+			return nil
+		}
+		n := view[0]
+		for _, secret := range []string{"private-chain", "grants", "salt", "sshAccounts", "private-account", "links"} {
+			if bytes.Contains(n.CardProof, []byte(secret)) || bytes.Contains(n.SignerProof, []byte(secret)) {
+				t.Fatal("private data in neighbor")
+			}
+		}
+		if len(n.SignerProof) == 0 || policy.KeyIDFor(n.SignerPublicKey) != n.RootKeyId {
+			t.Fatal("incomplete signer binding")
+		}
+		return n
+	}
+	user := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "user", ID: a.b.Owner, ChainRootKeyID: a.root}, docs.Ports{All: true}, time.Now())
+	user.DeviceKey = a.b.KeyID
+	user.SSHAccounts = []string{"private-account"}
+	put(b, user)
+	if get(a) != nil {
+		t.Fatal("unsigned source")
+	}
+	put(a)
+	x, y := get(a), get(b)
+	if x == nil || y == nil || !x.Dial || y.Dial || x.Reciprocal || y.Reciprocal || x.GrantId != user.ID || x.GrantId != y.GrantId || !bytes.Equal(x.PublicKey, b.m.PublicKey) {
+		t.Fatal("missing one-way grant")
+	}
+	user.DeviceKey = b.b.KeyID
+	put(b, user)
+	if get(a) != nil || get(b) != nil {
+		t.Fatal("wrong source device")
+	}
+	group := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "role", ID: role.String()}, docs.Ports{All: true}, time.Now())
+	put(a, group)
+	if n := get(b); n == nil || !n.Dial || n.Reciprocal || n.GrantId != group.ID {
+		t.Fatal("role not matched")
+	}
+	user.DeviceKey = a.b.KeyID
+	put(b, user)
+	x, y = get(a), get(b)
+	if x == nil || y == nil || x.Dial == y.Dial || !x.Reciprocal || !y.Reciprocal || x.GrantId != y.GrantId {
+		t.Fatal("asymmetric grant selection")
+	}
+	put(b)
+	exec("UPDATE directory_users SET role_ids='{}' WHERE id=$1", b.m.OwnerUserID)
+	if get(a) != nil || get(b) != nil {
+		t.Fatal("removed grant or former role retained")
+	}
+	exec("UPDATE directory_users SET role_ids=ARRAY[$1::uuid] WHERE id=$2", role, b.m.OwnerUserID)
+	exec("UPDATE machines SET owner_user_id=$1 WHERE id=$2", uuid.New(), b.m.ID)
+	if get(a) != nil || get(b) != nil {
+		t.Fatal("transferred peer retained")
+	}
+}

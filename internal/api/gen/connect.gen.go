@@ -1577,6 +1577,21 @@ func (e GetMachineMetrics200JSONResponseBodyRange) Valid() bool {
 	}
 }
 
+// Defines values for GetMachinePolicyDraftParamsFormat.
+const (
+	Mesh GetMachinePolicyDraftParamsFormat = "mesh"
+)
+
+// Valid indicates whether the value is a known member of the GetMachinePolicyDraftParamsFormat enum.
+func (e GetMachinePolicyDraftParamsFormat) Valid() bool {
+	switch e {
+	case Mesh:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreateReductionJSONBodyKind.
 const (
 	CreateReductionJSONBodyKindDisableAdmins        CreateReductionJSONBodyKind = "disable_admins"
@@ -3465,6 +3480,15 @@ type GetMachineMetricsParamsRange string
 
 // GetMachineMetrics200JSONResponseBodyRange defines model for GetMachineMetrics200JSONResponseBody.Range.
 type GetMachineMetrics200JSONResponseBodyRange string
+
+// GetMachinePolicyDraftParams defines parameters for GetMachinePolicyDraft.
+type GetMachinePolicyDraftParams struct {
+	// Format Request a Connect 2 policy draft for review and re-signing.
+	Format *GetMachinePolicyDraftParamsFormat `form:"format,omitempty" json:"format,omitempty"`
+}
+
+// GetMachinePolicyDraftParamsFormat defines parameters for GetMachinePolicyDraft.
+type GetMachinePolicyDraftParamsFormat string
 
 // GetMachinePolicyHistoryParams defines parameters for GetMachinePolicyHistory.
 type GetMachinePolicyHistoryParams struct {

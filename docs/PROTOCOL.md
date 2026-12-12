@@ -3329,3 +3329,172 @@ whether root is allowed. Ownership stays with the owner, and nothing opens witho
   - `internal/api/personal_admin_test.go`
   - `internal/directory/admin_removed_test.go`
   - `internal/relay/access_change_test.go` (`TestAdminRemovedCutsOnlyAdminStreams`, `TestTargetHeaderKeepsSSHAccount`)
+
+## Connect 2 development contract (approved 2026-12-13, not deployed)
+
+Admission reserves a single permanent host number in the enrollment transaction.
+Pre-existing active machines receive numbers during migration. Deleting a machine
+retires its number. Neither a lease nor a relay connection grants network access.
+
+KIND_MESH (5) uses a dedicated bidirectional stream on an authenticated machine
+carrier. The request names the target machine and, when applicable, the grant.
+The relay supplies the authenticated machine key ID, ignores asserted requester
+fields, enforces existing quotas and revocations, and never chooses the peer's
+WireGuard key. No service, account, port or HTTP route is accepted on this stream.
+Both nodes exchange their signed mesh-key envelopes (initiator first, using the
+existing two-byte big-endian record framing), verify the independently pinned
+enrollment key, lease and lifetime, then exchange framed WireGuard datagrams.
+Unknown kinds and failed verification close the stream without legacy fallback.
+
+For one-way grants the initiator accepts matching replies from the authenticated
+peer without a second grant. Bind return traffic to the peer key, addresses,
+protocol and reversed ports. Track TCP state, expire idle UDP mappings after
+30 seconds and consume matching echo replies once. Revocation drops the state.
+This never grants an inbound SSH login or authorizes an unsolicited connection.
+
+The v1 production contract above remains in force until coordinated cutover. Owners re-sign before migration.
+Desktop names become <machine>.hsulab.internal with a search suffix. Phone VPN is deferred until end-to-end
+encryption is available. Browser terminal and gateway access remain.
+
+- Reuse the canonical JCS envelope and pinned keys. Only authorized human signers can extend policy or group
+  chains. Never derive trust from the incoming signer list. Each successor binds the preceding signed payload hash.
+  Any current administrator can manage a lab group. Group access requires both membership and a target grant.
+- Each node signs its own address binding and expiring WireGuard public key. Path responses bind both peers,
+  the endpoint and a single-use challenge. Ordinary IPv4 nodes start at 10.77.1.0. DNS is 10.77.0.53.
+- Enrollment offers a preselected, optional permanent grant to personal machines of the same owner.
+  All ports includes TCP, UDP and ICMP echo only. SSH accounts require explicit authorization and certificate
+  checks. Other users, roles, groups and future phones default to 30 days idle, starting when the grant takes
+  effect. Only the target tracks use. Expired grants require fresh authorization.
+- A relay forwards opaque packets. No mobile tunnel termination at the relay. Rollout requires verification
+  of live revocation, isolation and end-to-end confidentiality on the real data plane.
+
+M1 local implementation decisions (2026-12-13). A permanent PostgreSQL host number
+maps to the low 16 bits of both address families. Retire the number on deletion.
+Use the current authenticated relay session for a dedicated bidirectional stream of
+length-delimited WireGuard datagrams. A session determines the source, never a claimed
+sender in a datagram. QUIC datagrams follow later. Only user-bound personal devices
+may exercise user and role grants. Shared machines require explicit group membership.
+Overlay TCP 22 requires Connect certificates and account checks. LAN SSH stays separate.
+
+An explicit empty ports array preserves VIEW as status-only. It grants neither DNS
+resolution nor network or SSH access. Null and omitted ports are invalid. A migrated
+grant retains its device binding, user chain root and absolute expiry. Only effective
+grants and services after reductions are eligible for an unsigned migration draft.
+
+### Connect 2 automatic discovery (approved 2026-12-13, pre-release)
+
+The authenticated control session distributes signed machine and lease bindings, policy
+and group chains. Endpoints verify these against locally trusted signers, never keys
+supplied solely by the relay. Direct candidates are disclosed only to authorized peers.
+Signed JCS UDP challenges use hsulab.mesh-probe-request/1 and responses use
+hsulab.mesh-probe/1 with reversed node IDs, the same one-time nonce and endpoint.
+Only a confirmed path can supersede relay. Larger LAN probes use a separate nonce
+and trailing space padding, with replies no larger than requests. Fall back to 1280
+when the path changes. These messages do not confer access to services.
+
+MeshView (control field 40) is scoped to one receiving machine. Each machine entry
+carries its enrollment genesis, Ed25519 public key, and canonical signed policy chain.
+The signed policy's enrollment binds the machine key ID, owner, kind, DNS label and
+assigned address. A network endpoint requires this binding even for a view-only
+policy. Group chains have independent heads. Reject duplicate keys, addresses and
+names, a missing local entry, broken signatures, rollback or divergent chains.
+No relay assertion can replace a missing human signature. On reconnection, replay
+the scoped view after directory and revocation catch-up.
+
+After signed bindings, the lower node ID writes its signed hsulab.mesh-candidates/1
+envelope first, then reads the peer's envelope. The other end reads first. Maximum
+4096 bytes per framed envelope. The JCS fields from, to, fromKey, toKey, expiresAt,
+lan bind both current transport keys (base64url), IDs and up to eight RFC1918 IPv4
+endpoints for 60 seconds. Empty lan selects relay. Only send to an authorized pair.
+Control metadata is visible to relay. No application payload travels outside WireGuard.
+
+Machine policies with payload type hsulab.machine-policy/2 use the existing signed
+policy upload and an independent version/hash chain. The draft endpoint accepts
+format=mesh for the enrollment and reviewed grant draft. Existing policies remain
+effective on the previous data path until cutover. The internal mTLS endpoint
+GET /internal/mesh-view?machine=<id> returns one binary MeshView for that
+authenticated daemon. The relay refreshes this after catch-up and on access_view
+invalidation, only for carriers advertising mesh. No view is distributed before
+owner re-signing. Enforce the existing frame bound.
+
+Cross-owner discovery (approved 2026-12-13) must not copy a policy, an
+enrollment bundle containing a policy, group lists or SSH accounts to another
+owner. The owner signs a public machine card (hsulab.mesh-card/1) binding only
+the machine ID, machine public key ID, name, owner, kind and lease. A receiving
+machine can issue a scoped hsulab.mesh-invite/1 for one source machine, one
+destination and one grant, expiring no later than the signing transport binding.
+This is a discovery hint only. Each endpoint checks the peer card against local
+directory roots. The receiving endpoint still applies the full policy for packets.
+No additional user confirmation is required for automatic discovery.
+
+Durable approval (2026-12-13). One owner review per saved expansion of rights.
+Connect 2 policies, groups and machine cards use a direct Passkey assertion or
+an enrolled CLI device signature. They cannot depend on a transient P-256 session
+delegation. Reductions remain available without a new grant or signature and take
+effect immediately. Routine connections do not require human confirmation.
+
+Single confirmation for enrollment and access (approved 2026-12-13).
+The draft is unsigned and has no salt. After review, the signing client generates
+32 fresh random bytes, encodes them as unpadded base64url and sets the private
+policy's salt field. H below is unpadded base64url SHA-256 of JCS bytes.
+
+* P is the complete private hsulab.machine-policy/2 including salt.
+* C is {type:"hsulab.mesh-card/1", machine:P.machine, enrollment:P.enrollment}.
+* The only signing input is JCS({type:"hsulab.mesh-commitment/1",
+  cardHash:H(C), policyHash:H(P)}). WebAuthn uses the SHA-256 of those bytes
+  as the challenge. A CLI key signs the bytes directly.
+* The uploaded envelope contains base64url(JCS(P)) as payload. The verifier
+  reconstructs the signing input locally. The returned head and the next
+  prevHash are H(P), never the hash of the signing input.
+* Disclosure consists of C, H(P) and its signature with independently trusted
+  signer keys. Never forward P, its salt, enrollment bundles or a signing
+  chain containing private data. A valid card establishes identity only.
+  The destination still checks source, grant, expiry and each packet.
+
+The Unix SSH preview isolates overlay TCP 22 in a private TCP stack. A live
+personal peer needs explicit signed SSH accounts and an active Connect CA
+login. Intersect the local account index with those accounts and require
+a non-revoked CLI signing device from the peer owner's verified chain.
+One dedicated sshd -i process handles each accepted socket, without adding
+a system listener or changing LAN authentication. Missing prerequisites
+disable this path. Never fall back to forwarding raw packets to host port 22.
+
+Scoped signing-key binding (approved 2026-12-13). Only authenticated
+connect-api may POST /api/v1/connect-bridge/mesh-signer (roster:write) with
+{userId,rootKeyId,keyId,links}. Supply the minimal chain through the signer
+link (empty for the active root). Only Portal may receive these links to
+verify them. Never log them or send them to another owner. Portal checks
+the active user, registered Passkey root, chain signatures and revocations.
+It returns {kid,body,signature} using a trusted Portal STREAM key over the
+JCS body string {type:"hsulab.mesh-signer/1",userId,rootKeyId,keyId,issuedAt,
+expiresAt}. Times are UTC RFC3339 whole seconds, valid for 600 seconds.
+The signature uses raw base64url. Only relevant peers receive this proof.
+The daemon checks the signed body, trusted origin, freshness, current root,
+key hash and revocations before verifying the card. This proof cannot
+authorize connections, policies, grants, SSH accounts or group changes.
+
+The alpha.3 MeshNeighbor projection contains the signed card proof, machine
+and signer public keys, Portal signer proof, root key ID, grant ID and dial
+direction. Only the owner's own machines receive full policy histories.
+A reciprocal projection still needs an independent live grant for each
+direction. A signed invitation binds the peers before candidate exchange.
+Receiving a projection or invitation alone never opens a port.
+
+Dedicated service identities (approved 2026-12-13). Authenticated connect-api
+uses the existing roster:write bridge credential to POST
+`/api/v1/connect-bridge/mesh-edge` with only `{kind}`, either `gateway` or
+`web-terminal`. Portal selects the configured service key and returns
+`{kid,body,signature}`. The STREAM key signs the exact JCS body string
+`{type:"hsulab.mesh-edge/1",kind,publicKey,issuedAt,expiresAt}`. The Ed25519
+public key is 32 bytes in unpadded base64url. UTC whole-second timestamps
+span ten minutes. Connect may reuse each proof for five minutes.
+
+The authenticated origin's latest signed grant determines which identities
+appear in `MeshView.edges` (field 4). Each `MeshEdge` carries the kind and
+the proof JSON in `signer_proof`. An unavailable identity is omitted. Daemons
+verify the Portal signature, kind, lifetime and service binding before use.
+Only `gateway` may bind 10.77.0.2 and only `web-terminal` may bind 10.77.0.3.
+Each request still requires local authorization. Gateway routes must match
+the attached HTTP service and its signed public port. Withdrawal or replacement
+closes active overlay connections. No overlay failure may fall back to a
+legacy route. Browser terminal logins retain proof and SSH account checks.

@@ -85,8 +85,9 @@ type carrier struct {
 	machineID string
 	userID    string
 
-	ctrl    transport.Stream
-	writeMu sync.Mutex
+	meshView atomic.Pointer[meshSubscription]
+	ctrl     transport.Stream
+	writeMu  sync.Mutex
 	// welcomed is set once Welcome is the first frame on the control stream. Frames that other
 	// goroutines send before that (a feed item for the machine, say) wait in held and go out right
 	// after Welcome, so the daemon never reads anything before it. Guarded by writeMu.

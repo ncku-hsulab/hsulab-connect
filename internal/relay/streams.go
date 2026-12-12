@@ -56,7 +56,7 @@ type reasonCloser interface {
 var errNoTarget = errors.New("relay: no carrier can open a stream to the target")
 
 // pipe is one data stream spliced between a requester and a target. The relay never reads the
-// bytes of FORWARD, SSH and UDP pipes: they are Noise between the endpoints.
+// payloads of FORWARD, SSH, UDP or MESH pipes. The endpoints own their framing and encryption.
 type pipe struct {
 	machineID     string
 	clientCarrier *carrier // nil for HTTP_ROUTE requests from Traefik
@@ -167,19 +167,33 @@ func (r *Relay) handleClientStream(c *carrier, s transport.Stream, headerRead fu
 // not already known to be revoked or aimed at something that does not exist.
 func (r *Relay) openClientRequest(c *carrier, client transport.Stream, h *controlv1.StreamHeader) {
 	kind := h.GetKind()
-	if kind != controlv1.StreamHeader_KIND_FORWARD && kind != controlv1.StreamHeader_KIND_SSH && kind != controlv1.StreamHeader_KIND_UDP {
-		r.refuseClose(client, refuseKind)
-		return
-	}
 	machineID := h.GetTargetMachineId()
-	// A lab machine acts as no person: the feed gives it no owner, so its daemon cannot open forwards or
-	// SSH to other machines as the administrator who enrolled it (2026-12-08).
-	if c.userID == "" {
-		r.refuseClose(client, refuseNoRequester)
-		return
-	}
-	if reason := r.checkRequest(c.keyID, c.userID, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
-		r.refuseClose(client, reason)
+	switch kind {
+	case controlv1.StreamHeader_KIND_MESH:
+		if h.GetRouteId() != "" || h.GetService() != "" || h.GetPort() != 0 || h.GetSshAccount() != "" {
+			r.refuseClose(client, refuseHeader)
+			return
+		}
+		if machineID == "" || machineID == c.machineID {
+			r.refuseClose(client, refuseTargetUnknown)
+			return
+		}
+		if c.client != clientDaemon || c.hello.GetKind() != controlv1.ClientKind_CLIENT_KIND_DAEMON {
+			r.refuseClose(client, refuseNoRequester)
+			return
+		}
+	case controlv1.StreamHeader_KIND_FORWARD, controlv1.StreamHeader_KIND_SSH, controlv1.StreamHeader_KIND_UDP:
+		// A lab machine acts as no person. Only MESH can use the machine identity alone.
+		if c.userID == "" {
+			r.refuseClose(client, refuseNoRequester)
+			return
+		}
+		if reason := r.checkRequest(c.keyID, c.userID, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
+			r.refuseClose(client, reason)
+			return
+		}
+	default:
+		r.refuseClose(client, refuseKind)
 		return
 	}
 	p := &pipe{
@@ -227,10 +241,17 @@ func (r *Relay) checkRequest(keyID, userID, machineID, service, grantID string, 
 	if !r.hub.isOnline(machineID) {
 		return refuseTargetOffline
 	}
-	if kind != controlv1.StreamHeader_KIND_SSH && !ts.hasSvc {
+	if kind != controlv1.StreamHeader_KIND_SSH && kind != controlv1.StreamHeader_KIND_MESH && !ts.hasSvc {
 		return refuseServiceUnknown
 	}
 	return ""
+}
+
+// A long-lived carrier can outlast a directory update or a change of owner.
+func (r *Relay) currentMeshCarrier(c *carrier) bool {
+	id, ok := r.dir.identifyMachine(c.keyID)
+	return ok && !id.removed && !id.revoked && id.id == c.machineID && id.owner == c.userID &&
+		c.client == clientDaemon && c.hello.GetKind() == controlv1.ClientKind_CLIENT_KIND_DAEMON
 }
 
 // startPipe reserves the stream slot for p, opens the target stream with header and runs the
@@ -241,6 +262,19 @@ func (r *Relay) startPipe(ctx context.Context, p *pipe, header *controlv1.Stream
 		r.refusePipe(p, code)
 		p.cut(code)
 		return
+	}
+	// Check after registration so a concurrent revocation either fails this check or cuts the pipe.
+	if p.kind == controlv1.StreamHeader_KIND_MESH {
+		reason := r.checkRequest(p.keyID, p.userID, p.machineID, "", p.grantID, p.kind)
+		if !r.currentMeshCarrier(p.clientCarrier) {
+			reason = refuseRevokedKey
+		}
+		if reason != "" {
+			r.hub.releasePipe(p)
+			r.refusePipe(p, reason)
+			p.cut(reason)
+			return
+		}
 	}
 	t, tc, err := r.openTarget(ctx, p.machineID, header)
 	if err != nil {
@@ -272,6 +306,9 @@ func (r *Relay) countPipeOpened(p *pipe) {
 // order, active control carrier first.
 func (r *Relay) openTarget(ctx context.Context, machineID string, header *controlv1.StreamHeader) (transport.Stream, *carrier, error) {
 	for _, tc := range r.hub.streamCarriers(machineID) {
+		if header.GetKind() == controlv1.StreamHeader_KIND_MESH && !r.currentMeshCarrier(tc) {
+			continue
+		}
 		octx, cancel := context.WithTimeout(ctx, helloTimeout)
 		s, err := tc.sess.OpenStream(octx)
 		cancel()
@@ -289,8 +326,7 @@ func (r *Relay) openTarget(ctx context.Context, machineID string, header *contro
 	return nil, nil, errNoTarget
 }
 
-// runPipe copies both directions until both sides end. A half-close on one side closes the write
-// side of the other, as TCP does.
+// runPipe preserves requester half-close for TCP. Mesh datagrams require a live duplex stream.
 func (r *Relay) runPipe(p *pipe) {
 	t := p.target
 	p.startedAt = time.Now()
@@ -304,6 +340,10 @@ func (r *Relay) runPipe(p *pipe) {
 		if err != nil {
 			// The requester reset. Nothing can be delivered any more, so the stream ends now.
 			p.cut(cutRequesterReset)
+			return
+		}
+		if p.kind == controlv1.StreamHeader_KIND_MESH {
+			p.cut(cutDone)
 			return
 		}
 		closeWrite(t)

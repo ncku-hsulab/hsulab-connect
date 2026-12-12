@@ -53,6 +53,10 @@ func TestMethodAEnrollment(t *testing.T) {
 		"userCode": enr.UserCode, "approval": env,
 	})
 	f.expect(r, http.StatusCreated, "approve method A")
+	var host int
+	if err := f.st.Pool().QueryRow(t.Context(), "SELECT host_number FROM mesh_leases WHERE machine_id=$1", uuid.MustParse(enr.ID)).Scan(&host); err != nil || host < 256 {
+		t.Fatalf("approved machine did not receive a lease: %d, %v", host, err)
+	}
 
 	var done struct {
 		Status                 string         `json:"status"`

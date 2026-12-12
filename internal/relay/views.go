@@ -29,6 +29,7 @@ const (
 // machines are asked for again.
 func (r *Relay) accessViewsChanged() []func() {
 	r.dir.markAccessViewsStale()
+	r.invalidateMeshViews()
 	return []func(){r.scheduleViewRefresh}
 }
 

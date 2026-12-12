@@ -138,14 +138,23 @@ func (s *browserSlots) acquire(userID string) (release func(), ok bool) {
 
 // browserHandler serves the browser endpoint.
 func (r *Relay) browserHandler() http.Handler {
+	return r.browserEndpoint(r.spliceBrowser)
+}
+
+// browserOpen is called only with a verified terminal key and signed hello.
+type browserOpen func(context.Context, *browserStream, terminalKeyRec, *controlv1.StreamHeader)
+
+func (r *Relay) browserEndpoint(open browserOpen) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+browserPath, r.serveBrowser)
+	mux.HandleFunc("GET "+browserPath, func(w http.ResponseWriter, req *http.Request) {
+		r.serveBrowser(w, req, open)
+	})
 	return mux
 }
 
 // serveBrowser admits the client address, upgrades and runs one browser stream. The Origin is checked
 // after the upgrade so that the browser can read the refusal code (a failed upgrade shows only 1006).
-func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
+func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request, open browserOpen) {
 	ip := browserClientIP(req, r.cfg.ProxyTrusted)
 	if err := r.adm.Admit(ip); err != nil {
 		r.metrics.handshakeFail.Inc("browser_admission")
@@ -181,7 +190,7 @@ func (r *Relay) serveBrowser(w http.ResponseWriter, req *http.Request) {
 		r.refuseBrowser(bs, refuseBrowserOrigin)
 		return
 	}
-	r.runBrowserStream(bs, release)
+	r.runBrowserStream(req.Context(), bs, release, open)
 }
 
 // browserPending counts the browser connections that have not completed their hello, in total and per source.
@@ -290,7 +299,7 @@ func (r *Relay) refuseBrowserFor(bs *browserStream, code string, who browserWho)
 
 // runBrowserStream runs the challenge and hello, applies the checks of 12.8 and splices the stream. release frees the
 // connection's pending slot once the hello is read or refused.
-func (r *Relay) runBrowserStream(bs *browserStream, release func()) {
+func (r *Relay) runBrowserStream(ctx context.Context, bs *browserStream, release func(), open browserOpen) {
 	hello, nonce, ok := r.readBrowserHello(bs)
 	release()
 	if !ok {
@@ -332,7 +341,7 @@ func (r *Relay) runBrowserStream(bs *browserStream, release func()) {
 		return
 	}
 	defer slot()
-	r.spliceBrowser(bs, key, h)
+	open(ctx, bs, key, h)
 }
 
 // readBrowserHello sends the challenge and reads the hello within browserHelloTimeout. On failure the
@@ -375,7 +384,7 @@ func browserKeyRefusal(key terminalKeyRec, h *controlv1.StreamHeader, now time.T
 
 // spliceBrowser sets the requester from the terminal key and splices the stream exactly like a client
 // request. The pipe is cut when the key expires; a revocation of the key or user cuts it through the feed.
-func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv1.StreamHeader) {
+func (r *Relay) spliceBrowser(_ context.Context, bs *browserStream, key terminalKeyRec, h *controlv1.StreamHeader) {
 	kind := h.GetKind()
 	machineID := h.GetTargetMachineId()
 	if reason := r.checkRequest(key.keyID, key.userID, machineID, h.GetService(), h.GetGrantId(), kind); reason != "" {
@@ -384,22 +393,26 @@ func (r *Relay) spliceBrowser(bs *browserStream, key terminalKeyRec, h *controlv
 		r.auditBrowserRefusal(bs, reason, browserWho{userID: key.userID, keyID: key.keyID, machineID: machineID})
 		return
 	}
-	p := &pipe{
-		machineID: machineID,
+	p := browserPipe(bs, key, h)
+	expiry := time.AfterFunc(time.Until(key.expiresAt), func() { p.cut(refuseBrowserKeyExpired) })
+	defer expiry.Stop()
+	r.startPipe(context.Background(), p, targetHeader(h, key.userID, key.keyID), refuseTargetOpen)
+}
+
+func browserPipe(bs *browserStream, key terminalKeyRec, h *controlv1.StreamHeader) *pipe {
+	return &pipe{
+		machineID: key.machineID,
 		userID:    key.userID,
 		keyID:     key.keyID,
 		grantID:   h.GetGrantId(),
 		account:   h.GetSshAccount(),
 		service:   h.GetService(),
-		kind:      kind,
+		kind:      h.GetKind(),
 		client:    bs,
 		browser:   true,
 		sourceIP:  bs.source,
 		sessionID: uuid.NewString(),
 	}
-	expiry := time.AfterFunc(time.Until(key.expiresAt), func() { p.cut(refuseBrowserKeyExpired) })
-	defer expiry.Stop()
-	r.startPipe(context.Background(), p, targetHeader(h, key.userID, key.keyID), refuseTargetOpen)
 }
 
 // browserOpened counts and audits a browser stream whose splice starts. The event names the terminal key, the session

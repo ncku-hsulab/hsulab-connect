@@ -6,6 +6,7 @@
 //	POST /internal/presence         batched presence transitions from the relay
 //	POST /internal/audit            batched audit events from the relay
 //	GET  /internal/directory-proof  last verified Portal snapshot envelope and P2 key set (12.1a)
+//	GET  /internal/mesh-view        one signed machine-scoped directory after replay
 //	GET  /internal/access-views     the AccessViews of the owners named by ?owner= (12.17)
 package internalfeed
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accessview"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -44,7 +46,12 @@ const (
 
 // Handler returns the internal mux.
 func Handler(st *store.Store, log *slog.Logger) http.Handler {
-	h := &handler{st: st, log: log, views: &accessview.Cache{}}
+	return WithMeshSigner(st, log, nil)
+}
+
+// WithMeshSigner adds selectively disclosed peer cards on the authenticated API.
+func WithMeshSigner(st *store.Store, log *slog.Logger, signer *meshsigner.Client) http.Handler {
+	h := &handler{signer: signer, st: st, log: log, views: &accessview.Cache{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /internal/feed", h.feed)
 	mux.HandleFunc("POST /internal/presence", h.presence)
@@ -53,13 +60,15 @@ func Handler(st *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /internal/reports", h.reports)
 	mux.HandleFunc("GET /internal/directory-proof", h.directoryProof)
 	mux.HandleFunc("GET /internal/access-views", h.accessViews)
+	mux.HandleFunc("GET /internal/mesh-view", h.meshView)
 	return apimetrics.Middleware(mux, true)
 }
 
 type handler struct {
-	st    *store.Store
-	log   *slog.Logger
-	views *accessview.Cache
+	signer *meshsigner.Client
+	st     *store.Store
+	log    *slog.Logger
+	views  *accessview.Cache
 }
 
 // MaxAccessViewOwners bounds the owners of one GET /internal/access-views.

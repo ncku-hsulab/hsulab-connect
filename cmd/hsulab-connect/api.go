@@ -20,6 +20,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/leases"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
 	"github.com/ncku-hsulab/hsulab-connect/internal/retention"
@@ -166,9 +167,15 @@ func ignoreClosed(err error) error {
 // internalServer serves the feed and presence and audit receivers. With TLS configured the listener
 // requires a client certificate from the internal CA (mTLS between connect-api and connect-relay).
 func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Server, error) {
+	// Share one proof cache for machine signers and dedicated service
+	// identities. Neither is distributed on the local plaintext test feed.
+	var proofs *meshsigner.Client
+	if cfg.BridgeToken != "" && cfg.InternalTLSCert != "" {
+		proofs = meshsigner.New(notifybridge.NewBridge(cfg.PortalBridgeURL, cfg.BridgeToken))
+	}
 	srv := &http.Server{
 		Addr:              cfg.InternalListenAddr,
-		Handler:           internalfeed.Handler(st, log),
+		Handler:           internalfeed.WithMeshSigner(st, log, proofs),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

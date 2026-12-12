@@ -15,6 +15,8 @@ type Querier interface {
 	// The inputs version of every AccessView (PROTOCOL.md 12.17): the seq of the newest access_view hint item. Retention
 	// keeps that item, so the version never goes back.
 	AccessViewInputsVersion(ctx context.Context) (int64, error)
+	// Caller holds LockMachine and has checked for an existing assignment in the same transaction.
+	AllocateMeshHost(ctx context.Context, machineID uuid.UUID) (int32, error)
 	BridgeOutboxBacklog(ctx context.Context) ([]BridgeOutboxBacklogRow, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no access change announces it, and the key stays trusted through its new row.
@@ -121,6 +123,8 @@ type Querier interface {
 	GetMachineByName(ctx context.Context, name string) (Machine, error)
 	GetMachineEnrollment(ctx context.Context, id uuid.UUID) (MachineEnrollment, error)
 	GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash string) (MachineEnrollment, error)
+	GetMeshHead(ctx context.Context, machineID uuid.UUID) (GetMeshHeadRow, error)
+	GetMeshHost(ctx context.Context, machineID uuid.NullUUID) (int32, error)
 	GetOpenAuthorityChangeForMachine(ctx context.Context, machineID uuid.UUID) (MachineAuthorityChange, error)
 	GetPendingDecision(ctx context.Context, arg GetPendingDecisionParams) (PendingDecision, error)
 	GetPendingDecisionByCode(ctx context.Context, arg GetPendingDecisionByCodeParams) (PendingDecision, error)
@@ -157,6 +161,7 @@ type Querier interface {
 	InsertMachineEnrollmentMethodA(ctx context.Context, arg InsertMachineEnrollmentMethodAParams) (MachineEnrollment, error)
 	InsertMachineService(ctx context.Context, arg InsertMachineServiceParams) error
 	InsertMachineTombstone(ctx context.Context, arg InsertMachineTombstoneParams) error
+	InsertMeshPolicy(ctx context.Context, arg InsertMeshPolicyParams) error
 	// Pending decisions (PROTOCOL.md 12.16): one table and one state machine for access requests, signing requests,
 	// device-link requests and account confirmations. internal/pending is the only writer.
 	InsertPendingDecision(ctx context.Context, arg InsertPendingDecisionParams) (PendingDecision, error)
@@ -285,11 +290,20 @@ type Querier interface {
 	MarkBridgeOutboxDone(ctx context.Context, id string) (int64, error)
 	MarkBridgeOutboxRetry(ctx context.Context, arg MarkBridgeOutboxRetryParams) (int64, error)
 	MaxFeedSeq(ctx context.Context) (int64, error)
+	// Lookup starts at either the caller's grants or the caller's directory
+	// principal. Never expand policies to search for a user or a role.
+	MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]MeshNeighborEdgesRow, error)
+	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error)
+	MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID) ([]MeshNeighborNodesRow, error)
+	MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error)
+	MeshScopeChanged(ctx context.Context, machineID uuid.UUID) (bool, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
 	// When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
 	NextBridgeOutboxDue(ctx context.Context, channel string) (pgtype.Timestamptz, error)
 	// A denial its decider may take back until @undo_until. Set in the transaction of the denial.
 	OpenUndoWindow(ctx context.Context, arg OpenUndoWindowParams) (PendingDecision, error)
+	// Never re-use a retired ID or change the principal under an existing ID.
+	ProjectMeshGrant(ctx context.Context, arg ProjectMeshGrantParams) (int64, error)
 	// A re-bind replaces the delegation of a live key (PROTOCOL.md 12.3.2).
 	RebindSessionKey(ctx context.Context, arg RebindSessionKeyParams) (SessionKey, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.

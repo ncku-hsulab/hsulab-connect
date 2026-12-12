@@ -130,6 +130,15 @@ func (r *Relay) routePlain(ctx context.Context, w http.ResponseWriter, req *http
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	forwardRoutePlain(w, req, t, func(body io.Reader) {
+		r.countPipeOpened(p)
+		_, _ = r.copyPipeDirection(p, w, body, "target_to_requester")
+	})
+}
+
+// Both ingress paths send exactly one HTTP request on a fresh target
+// connection. Byte accounting belongs to the ingress that opened it.
+func forwardRoutePlain(w http.ResponseWriter, req *http.Request, t io.ReadWriter, copyBody func(io.Reader)) {
 	req.Header.Del("Connection")
 	req.Close = true
 	if err := req.Write(t); err != nil {
@@ -142,7 +151,6 @@ func (r *Relay) routePlain(ctx context.Context, w http.ResponseWriter, req *http
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	r.countPipeOpened(p)
 	for name, values := range resp.Header {
 		if isHopByHop(name) {
 			continue
@@ -155,7 +163,7 @@ func (r *Relay) routePlain(ctx context.Context, w http.ResponseWriter, req *http
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = r.copyPipeDirection(p, w, resp.Body, "target_to_requester")
+	copyBody(resp.Body)
 }
 
 // routeUpgrade splices an upgrade request (WebSocket and the like) to its target. The connection is hijacked, so it
@@ -229,6 +237,10 @@ const (
 // Traefik and browsers would join them) and written again, one line per header value, so a folded line cannot carry a
 // Domain attribute past the rewrite. The bytes after the final head are left in br.
 func copyResponseHeads(w io.Writer, br *bufio.Reader) error {
+	return copyRouteHeads(w, br, false)
+}
+
+func copyRouteHeads(w io.Writer, br *bufio.Reader, requireWebSocket bool) error {
 	size := 0
 	readLine := func() ([]byte, error) {
 		line, err := br.ReadSlice('\n')
@@ -266,6 +278,11 @@ func copyResponseHeads(w io.Writer, br *bufio.Reader) error {
 		if err != nil {
 			return errors.New("relay: malformed route response head")
 		}
+		final := status < 100 || status >= 200 || status == http.StatusSwitchingProtocols
+		if requireWebSocket && final &&
+			(status != http.StatusSwitchingProtocols || !containsToken(hdr.Get("Connection"), "upgrade") || !strings.EqualFold(hdr.Get("Upgrade"), "websocket")) {
+			return errors.New("gateway: target did not switch to WebSocket")
+		}
 		var head strings.Builder
 		head.WriteString(statusLine + "\r\n")
 		names := make([]string, 0, len(hdr))
@@ -288,7 +305,7 @@ func copyResponseHeads(w io.Writer, br *bufio.Reader) error {
 		if _, err := io.WriteString(w, head.String()); err != nil {
 			return err
 		}
-		if status < 100 || status >= 200 || status == http.StatusSwitchingProtocols {
+		if final {
 			return nil
 		}
 	}

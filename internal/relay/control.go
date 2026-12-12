@@ -197,9 +197,11 @@ func (r *Relay) catchUp(c *carrier) {
 		_ = c.send(metricsModeEnvelope(metricsLiveMS))
 	}
 	// The replay is whole (PROTOCOL.md 12.25). The AccessView above may follow on its own; it is not part of it.
-	_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_ReplayComplete{ReplayComplete: &controlv1.ReplayComplete{
+	if err := c.send(&controlv1.Envelope{Body: &controlv1.Envelope_ReplayComplete{ReplayComplete: &controlv1.ReplayComplete{
 		FeedSeq: feedSeq,
-	}}})
+	}}}); err == nil {
+		r.startMeshView(c)
+	}
 }
 
 // metricsModeEnvelope builds a MetricsMode message.

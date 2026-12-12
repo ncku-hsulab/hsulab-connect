@@ -570,6 +570,10 @@ func (s *Server) uploadPolicy(w http.ResponseWriter, r *http.Request, p principa
 		s.fail(w, err)
 		return
 	}
+	if isMeshPolicy(env) {
+		s.uploadMeshPolicy(w, r, p, id, env)
+		return
+	}
 	var doc policy.MachinePolicy
 	err = s.st.InTx(r.Context(), func(q *db.Queries) error {
 		d, err := s.acceptPolicy(r.Context(), q, p, id, env, nil)
@@ -629,7 +633,17 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		s.fail(w, err)
 		return
 	}
-	raw, err := jcs.Marshal(doc)
+	var draft any = doc
+	if r.URL.Query().Get("format") == "mesh" {
+		next, e := s.meshDraft(ctx, s.st.Queries(), a, doc)
+		if e != nil {
+			s.fail(w, e)
+			return
+		}
+		doc.Version, doc.PrevHash = next.Version, next.PrevHash
+		draft = next
+	}
+	raw, err := jcs.Marshal(draft)
 	if err != nil {
 		s.fail(w, internalErr(err))
 		return
