@@ -23,6 +23,7 @@ type apiConfig struct {
 	InternalTLSCert    string
 	InternalTLSKey     string
 	InternalClientCA   string
+	EdgeClientCA       string
 	Audience           string
 	Issuer             string
 	PortalOrigin       string
@@ -85,6 +86,7 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 		MetricsAddr:         get("CONNECT_METRICS_ADDR", defaultMetrics),
 		InternalTLSCert:     getenv("CONNECT_INTERNAL_TLS_CERT"),
 		InternalTLSKey:      getenv("CONNECT_INTERNAL_TLS_KEY"),
+		EdgeClientCA:        getenv("CONNECT_EDGE_CLIENT_CA"),
 		InternalClientCA:    getenv("CONNECT_INTERNAL_CLIENT_CA"),
 		Audience:            get("CONNECT_AUDIENCE", defaultAudience),
 		Issuer:              get("CONNECT_TOKEN_ISSUER", defaultPortal),
@@ -177,6 +179,9 @@ func loadAPIConfig(getenv func(string) string) (apiConfig, error) {
 	}
 	if cfg.InternalTLSCert == "" && getenv("CONNECT_INTERNAL_INSECURE_HTTP") != "true" {
 		errs = append(errs, errors.New("the internal listener needs TLS (CONNECT_INTERNAL_TLS_CERT/KEY, client CA); CONNECT_INTERNAL_INSECURE_HTTP=true is for local development only"))
+	}
+	if cfg.EdgeClientCA != "" && cfg.InternalTLSCert == "" {
+		errs = append(errs, errors.New("CONNECT_EDGE_CLIENT_CA requires internal mTLS"))
 	}
 	if cfg.InternalTLSCert != "" && cfg.InternalClientCA == "" {
 		errs = append(errs, errors.New("CONNECT_INTERNAL_CLIENT_CA is required with the internal TLS certificate"))

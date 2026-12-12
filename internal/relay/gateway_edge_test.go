@@ -32,10 +32,10 @@ func TestGatewayEdgeAdmission(t *testing.T) {
 	good := edgeRoute(done)
 	rt := good
 	calls := 0
-	handler := NewGatewayEdge(func(_ context.Context, id string) (GatewayRoute, bool) { return rt, id == "app-route" }, func(_ context.Context, m string, p uint16) (net.Conn, error) {
+	handler := NewGatewayEdge(func(_ context.Context, id string) (GatewayRoute, bool) { return rt, id == "app-route" }, func(_ context.Context, route, m, service string, p uint16) (net.Conn, error) {
 		calls++
-		if m != good.MachineID || p != 8080 {
-			t.Fatal("used a request-supplied target")
+		if route != "app-route" || m != good.MachineID || service != good.Service.Name || p != 8080 {
+			t.Fatal("dial did not match the approved route, machine, service and port")
 		}
 		return nil, net.ErrClosed
 	})
@@ -59,6 +59,7 @@ func TestGatewayEdgeAdmission(t *testing.T) {
 	check(req, http.StatusBadRequest)
 	for _, change := range []func(*GatewayRoute){
 		func(r *GatewayRoute) { r.MachineID = "localhost" },
+		func(r *GatewayRoute) { r.Service.Name = "" },
 		func(r *GatewayRoute) { r.Service.PublicRoute = false },
 		func(r *GatewayRoute) { r.Service.Protocol = "TCP" },
 		func(r *GatewayRoute) { r.Port = 8081 },
@@ -101,7 +102,7 @@ func TestGatewayEdgeForward(t *testing.T) {
 			deadline := time.Now().Add(2 * time.Second)
 			_ = b.SetDeadline(deadline)
 			_ = visitor.SetDeadline(deadline)
-			h := NewGatewayEdge(func(_ context.Context, id string) (GatewayRoute, bool) { return rt, id == "app-route" }, func(_ context.Context, _ string, _ uint16) (net.Conn, error) { return a, nil })
+			h := NewGatewayEdge(func(_ context.Context, id string) (GatewayRoute, bool) { return rt, id == "app-route" }, func(context.Context, string, string, string, uint16) (net.Conn, error) { return a, nil })
 			req := edgeRequest(t)
 			if mode == "websocket" {
 				req.Header.Set("Connection", "Upgrade")
@@ -179,7 +180,7 @@ func TestGatewayEdgeDialWithdrawal(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
 	h := NewGatewayEdge(func(context.Context, string) (GatewayRoute, bool) { return rt, true },
-		func(ctx context.Context, _ string, _ uint16) (net.Conn, error) {
+		func(ctx context.Context, _, _, _ string, _ uint16) (net.Conn, error) {
 			close(done)
 			select {
 			case <-ctx.Done():

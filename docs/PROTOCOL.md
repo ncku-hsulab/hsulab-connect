@@ -3514,3 +3514,42 @@ stream still passes through the existing quota and revocation checks.
 The recipient independently verifies the Portal service proof, signed key
 binding and its local grants. LAB ingress is withheld until its signer chain
 is verifiable. These preview roles do not switch any existing listeners.
+
+### Scoped ingress deployment (Connect 2 preview)
+
+Build `go build -tags connect2 ./cmd/hsulab-edge` and run a separate process
+for each role. This binary uses the pinned CLI module's `pkg/connectedge`
+library. It installs no CLI executable, host routes or DNS configuration.
+Keep the existing listeners until both new paths pass cutover acceptance.
+
+* Configure `CONNECT_EDGE_CLIENT_CA` on connect-api with a dedicated CA
+  independent of the relay client CA. Keep internal mTLS enabled. Without
+  this setting the existing relay mux is unchanged. Clients verifying under
+  both CA sets are denied. Never issue ingress credentials under the relay CA.
+* On each ingress set `CONNECT_EDGE_KIND` to `gateway` or `web-terminal`,
+  `CONNECT_EDGE_LISTEN` to a private HTTP address behind the existing
+  ingress, `CONNECT_EDGE_API_ORIGIN` to the internal HTTPS origin,
+  `CONNECT_EDGE_API_CA` to its CA bundle and `CONNECT_EDGE_CERT` and
+  `CONNECT_EDGE_KEY` to that role's mTLS certificate and Ed25519 private key.
+  The public key must match its Portal registration. Set
+  `CONNECT_EDGE_RELAY_HOST` to the TLS hostname on port 443,
+  `CONNECT_EDGE_PORTAL_ORIGIN` to the Portal HTTPS origin and
+  `CONNECT_EDGE_RP_ID` to its WebAuthn relying party ID. Restart only the
+  affected process after key rotation.
+* Only trusted ingress may supply route headers after forwardAuth. Keep
+  browser traffic on the terminal's /v1/browser path. Never expose the
+  gateway listener directly. Restore the previous upstreams before stopping
+  a preview. No database rollback is needed for an ingress-only test.
+
+GET /internal/edge-state?kind=gateway or web-terminal returns a complete
+replacement with arrays machines, routes, terminalKeys and changes. The
+API binds the leaf key to the role's Portal proof on every request. The
+gateway receives only authorized route tuples. The terminal receives only
+eligible machine keys, scoped login keys and applicable changes. Neither
+can read the relay feed or directory. Only the terminal can POST browser
+session.open and browser.refused events to /internal/audit. It never sends
+relay presence. Both roles refresh every three seconds. A failed refresh
+withdraws the current state and disconnects the carrier. Routing changes
+close only the affected paths. Portal signing keys come from the configured
+origin, independently of relay hints. The target checks the service identity,
+its local authorization and the terminal user's login proof.

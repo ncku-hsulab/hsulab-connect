@@ -112,10 +112,22 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 	if err != nil {
 		return nil, err
 	}
+	r := newServiceCore(cfg, log, feedHTTP)
+	r.certs = certs
+	if err := r.bindListeners(); err != nil {
+		r.closeListeners()
+		return nil, err
+	}
+	return r, nil
+}
+
+// newServiceCore shares admission, audit and stream accounting with
+// standalone ingress processes. No relay sockets or feed readers are started.
+func newServiceCore(cfg Config, log *slog.Logger, feedHTTP *http.Client) *Relay {
 	r := &Relay{
-		cfg:            cfg,
-		log:            log,
-		certs:          certs,
+		cfg: cfg,
+		log: log,
+
 		dir:            newDirectory(),
 		metrics:        newRelayMetrics(),
 		adm:            transportserver.NewAdmission(cfg.admissionClock),
@@ -128,11 +140,7 @@ func New(cfg Config, log *slog.Logger) (*Relay, error) {
 	r.meta = newMetricsStore(func(id string, watching bool) { r.hub.setMetricsMode(id, watching) })
 	r.uplink = newUplink(r, cfg.FeedURL, feedHTTP)
 	r.registerGauges()
-	if err := r.bindListeners(); err != nil {
-		r.closeListeners()
-		return nil, err
-	}
-	return r, nil
+	return r
 }
 
 // bindListeners opens every socket the relay serves.

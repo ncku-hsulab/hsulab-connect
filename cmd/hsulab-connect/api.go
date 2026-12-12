@@ -194,6 +194,19 @@ func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Ser
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, errors.New("internal client CA has no certificates")
 	}
+	if cfg.EdgeClientCA != "" {
+		raw, e := os.ReadFile(cfg.EdgeClientCA)
+		if e != nil {
+			return nil, fmt.Errorf("edge CA: %w", e)
+		}
+		edge := x509.NewCertPool()
+		if !edge.AppendCertsFromPEM(raw) || proofs == nil {
+			return nil, errors.New("edge service requires a dedicated CA and Portal bridge")
+		}
+		relayRoots := pool.Clone()
+		pool.AppendCertsFromPEM(raw)
+		srv.Handler = separateEdgeClients(relayRoots, edge, srv.Handler, internalfeed.EdgeHandler(st, log, proofs))
+	}
 	srv.TLSConfig = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{cert},

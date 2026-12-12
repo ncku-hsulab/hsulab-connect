@@ -29,9 +29,9 @@ type GatewayRoute struct {
 // It must check gateway authorization, reductions and service name binding.
 type GatewayResolver func(context.Context, string) (GatewayRoute, bool)
 
-// GatewayDial opens a TCP connection to an authenticated overlay machine.
-// Neither a hostname nor an arbitrary network address is accepted.
-type GatewayDial func(context.Context, string, uint16) (net.Conn, error)
+// GatewayDial checks the entire attachment against the current overlay view
+// before opening TCP. Several routes can share a machine and port.
+type GatewayDial func(ctx context.Context, route, machine, service string, port uint16) (net.Conn, error)
 
 // NewGatewayEdge serves trusted ingress requests after forwardAuth. The
 // handler owns no carrier or network dialer. It cannot fall back to the
@@ -68,7 +68,7 @@ func NewGatewayEdge(resolve GatewayResolver, dial GatewayDial) http.Handler {
 			return
 		}
 		defer budgets.releasePipe(p)
-		rt.serve(w, req, dial, port, upgrade)
+		rt.serve(w, req, dial, id, port, upgrade)
 	})
 }
 
@@ -87,7 +87,7 @@ func (rt GatewayRoute) approvedPort() uint16 {
 	}
 }
 
-func (rt GatewayRoute) serve(w http.ResponseWriter, req *http.Request, dial GatewayDial, port uint16, upgrade bool) {
+func (rt GatewayRoute) serve(w http.ResponseWriter, req *http.Request, dial GatewayDial, route string, port uint16, upgrade bool) {
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
 	go func() {
@@ -98,7 +98,7 @@ func (rt GatewayRoute) serve(w http.ResponseWriter, req *http.Request, dial Gate
 		}
 	}()
 	dialCtx, stopDial := context.WithTimeout(ctx, helloTimeout)
-	conn, err := dial(dialCtx, rt.MachineID, port)
+	conn, err := dial(dialCtx, route, rt.MachineID, rt.Service.Name, port)
 	expired := dialCtx.Err() != nil
 	stopDial()
 	if conn != nil {

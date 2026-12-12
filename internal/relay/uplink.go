@@ -79,9 +79,10 @@ type auditItem struct {
 
 // uplink queues outgoing batches and posts them to connect-api.
 type uplink struct {
-	r      *Relay
-	base   string
-	client *http.Client
+	auditOnly bool // Standalone web terminals must never publish a relay heartbeat.
+	r         *Relay
+	base      string
+	client    *http.Client
 
 	presenceQ []presenceItem
 	auditQ    []auditItem
@@ -261,11 +262,13 @@ func (u *uplink) flush(ctx context.Context) {
 	if presence == nil {
 		presence = []presenceItem{}
 	}
-	postSplit(ctx, u, "presence", "/internal/presence", presence, u.restorePresence)
+	if !u.auditOnly {
+		postSplit(ctx, u, "presence", "/internal/presence", presence, u.restorePresence)
+	}
 	if len(audit) > 0 {
 		postSplit(ctx, u, "audit", "/internal/audit", audit, u.restoreAudit)
 	}
-	if len(reports) > 0 {
+	if !u.auditOnly && len(reports) > 0 {
 		postSplit(ctx, u, "reports", "/internal/reports", reports, u.restoreReports)
 	}
 }

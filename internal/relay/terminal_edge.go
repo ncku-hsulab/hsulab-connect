@@ -118,7 +118,7 @@ func (r *Relay) terminalRequest(key terminalKeyRec, h *controlv1.StreamHeader) (
 		return none, refuseBrowserUserDisabled
 	}
 	grant := h.GetGrantId()
-	if r.dir.grantRevoked(grant) {
+	if r.dir.grantRevoked(grant) || (grant == adminGrant && r.dir.adminRemoved(key.userID)) {
 		return none, refuseGrantRevoked
 	}
 	pub, owner, ok := r.dir.machineKey(key.machineID)

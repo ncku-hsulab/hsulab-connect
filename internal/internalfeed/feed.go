@@ -267,6 +267,10 @@ func (h *handler) audit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.writeAudit(w, r, items)
+}
+
+func (h *handler) writeAudit(w http.ResponseWriter, r *http.Request, items []auditItem) {
 	q := h.st.Queries()
 	for _, it := range items {
 		if it.Action == "" || len(it.Action) > 64 {
