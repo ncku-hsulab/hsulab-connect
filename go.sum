@@ -149,6 +149,8 @@ github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212230127-c7a16fc733d9 h1:FpblG
 github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212230127-c7a16fc733d9/go.mod h1:/90sucg6/vUtOiOGd1YXr7wwzwcuRC8KqCW0xqTRq6Y=
 github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212232335-9f167747a81d h1:p6wmKWh9GrH9PDgnVIy1bMRm54OTiJ2xnO854KVywRo=
 github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212232335-9f167747a81d/go.mod h1:UjYKf1fZIiXp6kvrvcbJVfKMARUrJe3WSarKwvRRx50=
+github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212234525-d92cb3c58f2e h1:YKqKtssIEJQjplHs90w1FN6v1YoqSYgyrC1WGKhMqf0=
+github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212234525-d92cb3c58f2e/go.mod h1:YIILqT8DRj1MSl56DNc4pQmy7GtaRvXb7GDIKgbqNXM=
 github.com/ncku-hsulab/hsulab-connect-protocol v0.20.0 h1:Qb1FP6l+qcewiFByjepSn8WLMbLfbz5buAAcJ/Bt9mI=
 github.com/ncku-hsulab/hsulab-connect-protocol v0.20.0/go.mod h1:Hfovc770pnyrKZf6WRrdqMSGyQxjIz/53k70ltZcBFc=
 github.com/ncku-hsulab/hsulab-connect-protocol v0.21.0-alpha.5 h1:bdhH+tOuomXkGDZ16vsjLYij4p3pukeIw5Uf0tge+V8=

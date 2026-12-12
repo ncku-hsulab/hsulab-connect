@@ -3591,3 +3591,9 @@ its pair with each eligible peer, the proof paths and the head attestation.
 No historical roster, salts for unrelated members or signing chain travel
 to the relay. A connected client withdraws access on removal. In the
 absence of fresh evidence the group permission expires with its proof.
+
+For the isolated ingress image use `docker build --target edge .`.
+Run that image twice with distinct identities and the role-specific
+environment above. The image contains no CLI, daemon, migration files or
+deployment keys. The default image remains the API and relay. Keep public
+routes on the current service until ingress and SSH acceptance is complete.

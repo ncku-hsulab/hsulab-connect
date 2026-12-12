@@ -41,3 +41,6 @@ mise run check
 
 # The standalone service shares the CLI's userspace WireGuard implementation.
 go test -race -tags connect2 -run '^TestEdgeService' ./internal/relay ./cmd/hsulab-edge
+
+# Link the same standalone Linux binary used by the optional edge target.
+CGO_ENABLED=0 GOOS=linux go build -tags connect2 -trimpath -ldflags="-s -w" -o /dev/null ./cmd/hsulab-edge

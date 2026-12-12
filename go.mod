@@ -15,7 +15,7 @@ require (
 	github.com/google/uuid v1.6.0 // UUID type used by the sqlc overrides in sqlc.yaml
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jackc/pgx/v5 v5.13.0 // driver for the sqlc-generated store (internal/store/db)
-	github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212232335-9f167747a81d
+	github.com/ncku-hsulab/hsulab-cli v0.1.34-0.20261212234525-d92cb3c58f2e
 	github.com/ncku-hsulab/hsulab-connect-protocol v0.21.0-alpha.7
 	github.com/oapi-codegen/runtime v1.9.1 // runtime for the generated Connect API types (internal/api/gen)
 	github.com/pressly/goose/v3 v3.30.2

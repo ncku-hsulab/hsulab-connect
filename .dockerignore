@@ -1,3 +1,4 @@
 .git
 .github
 docs
+deploy/local/out
