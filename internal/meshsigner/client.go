@@ -34,6 +34,7 @@ type entry struct {
 }
 
 type cacheKey struct {
+	ref     versionRef
 	path    string
 	subject subject
 	kind    string
@@ -135,6 +136,13 @@ func (c *Client) fetch(ctx context.Context, r proofRequest) (Proof, time.Duratio
 	}
 	key := r.key()
 	resp, err := c.bridge.Post(ctx, key.path, raw)
+	// Portal may have committed the decision before the response was lost.
+	// Replay only the identical signed bytes, within the original deadline.
+	// Never retry a denial, conflict or rate limit, or create a new draft.
+	if a, ok := r.(approvalRequest); ok && a.Approval != nil && ctx.Err() == nil &&
+		(err != nil || (resp.Status == http.StatusOK && !json.Valid(resp.Body))) {
+		resp, err = c.bridge.Post(ctx, key.path, raw)
+	}
 	// Rate limits and outages apply to a bridge endpoint. Do not probe it
 	// again for every other signer while the same view is being assembled.
 	// A 503 from mesh-edge can mean just that one identity is unconfigured.

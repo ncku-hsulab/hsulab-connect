@@ -640,6 +640,14 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 			s.fail(w, e)
 			return
 		}
+		if a.machine.Kind == kindLab {
+			pin, err := s.meshAdmin(ctx, s.st.Queries(), p)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			doc.Signers = []policy.SignerChain{pin}
+		}
 		doc.Version, doc.PrevHash = next.Version, next.PrevHash
 		draft = next
 	}

@@ -70,7 +70,7 @@ func (r *Relay) replaceTerminal(state internalfeed.EdgeState) error {
 	tmp := &Relay{dir: newDirectory(), log: r.log, metrics: r.metrics}
 	for _, m := range state.Machines {
 		pub, err := policy.DecodeBase64URL(m.PublicKey)
-		if err != nil || len(pub) != ed25519.PublicKeySize || policy.KeyIDFor(pub) != m.KeyID || m.ID == "" || m.Owner == "" || tmp.dir.machines[m.ID] != nil {
+		if err != nil || len(pub) != ed25519.PublicKeySize || policy.KeyIDFor(pub) != m.KeyID || m.ID == "" || tmp.dir.machines[m.ID] != nil {
 			return errEdgeState
 		}
 		tmp.dir.setMachineKey(m.ID, m.KeyID, pub, m.Owner)

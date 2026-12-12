@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -50,7 +51,16 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		edges = <-ready
 		cancel()
 	}
-	body, err := marshalMeshView(id, rows, neighbors, edges)
+	body, err := encodeMeshView(id, rows, neighbors, edges, func(row db.MeshOwnerViewRow) ([]byte, error) {
+		if row.Version <= 0 {
+			return nil, errMeshView
+		}
+		proof, e := h.signer.LabProof(r.Context(), row.ID.String(), uint64(row.Version), row.HeadHash)
+		if e != nil {
+			return nil, e
+		}
+		return jcs.Marshal(proof)
+	})
 	if err != nil {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
 		return
@@ -63,6 +73,10 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 // A zero-length protobuf means withdrawal. A partial chain must never be
 // mistaken for a valid snapshot. Signature verification stays on the daemon.
 func marshalMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, neighbors []*controlv1.MeshNeighbor, edges []*controlv1.MeshEdge) ([]byte, error) {
+	return encodeMeshView(origin, rows, neighbors, edges, nil)
+}
+
+func encodeMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, neighbors []*controlv1.MeshNeighbor, edges []*controlv1.MeshEdge, approval func(db.MeshOwnerViewRow) ([]byte, error)) ([]byte, error) {
 	view := &controlv1.MeshView{Neighbors: neighbors, Edges: edges}
 	var machine *controlv1.MeshMachine
 	var last uuid.UUID
@@ -84,6 +98,17 @@ func marshalMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, neighbors []*
 		}
 		if row.Version != int64(len(machine.Policies))+1 || !bytes.Equal(machine.PublicKey, row.PublicKey) || !bytes.Equal(machine.GenesisPolicy, row.Genesis) {
 			return nil, errMeshView
+		}
+		if row.Kind == "LAB" {
+			if approval == nil || row.ID != origin || row.HeadHash == "" {
+				return nil, errMeshView
+			}
+			receipt, err := approval(row)
+			if err != nil || len(receipt) == 0 {
+				return nil, errMeshView
+			}
+			budget -= len(receipt)
+			machine.Approvals = append(machine.Approvals, receipt)
 		}
 		budget -= len(row.Envelope)
 		if budget < 0 {

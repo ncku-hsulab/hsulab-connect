@@ -94,7 +94,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		TrustedProxies:      cfg.TrustedProxyCIDRs,
 		ChainResetNotify:    cfg.ChainResetNotify,
 		AuthorityNotify:     cfg.AuthorityNotify,
-	}, api.Deps{Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics})
+	}, api.Deps{MeshSigner: meshSigner(cfg), Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics})
 
 	public := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -169,10 +169,7 @@ func ignoreClosed(err error) error {
 func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Server, error) {
 	// Share one proof cache for machine signers and dedicated service
 	// identities. Neither is distributed on the local plaintext test feed.
-	var proofs *meshsigner.Client
-	if cfg.BridgeToken != "" && cfg.InternalTLSCert != "" {
-		proofs = meshsigner.New(notifybridge.NewBridge(cfg.PortalBridgeURL, cfg.BridgeToken))
-	}
+	proofs := meshSigner(cfg)
 	srv := &http.Server{
 		Addr:              cfg.InternalListenAddr,
 		Handler:           internalfeed.WithMeshSigner(st, log, proofs),
@@ -275,4 +272,11 @@ func metricsSource(cfg apiConfig, log *slog.Logger) *api.RelayMetrics {
 		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
 	}
 	return api.NewRelayMetrics(cfg.RelayInternalURL, client)
+}
+
+func meshSigner(cfg apiConfig) *meshsigner.Client {
+	if cfg.BridgeToken == "" || cfg.InternalTLSCert == "" {
+		return nil
+	}
+	return meshsigner.New(notifybridge.NewBridge(cfg.PortalBridgeURL, cfg.BridgeToken))
 }

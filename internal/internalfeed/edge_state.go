@@ -141,7 +141,11 @@ func projectEdgeState(kind string, neighbors []*controlv1.MeshNeighbor, keys []d
 				return EdgeState{}, errMeshView
 			}
 			e := proof.Card.Enrollment
-			out.Machines = append(out.Machines, EdgeMachine{ID: n.MachineId, KeyID: e.KeyID, Owner: e.Owner, PublicKey: policy.EncodeBase64URL(n.PublicKey)})
+			owner := e.Owner
+			if e.Kind == "LAB" {
+				owner = ""
+			}
+			out.Machines = append(out.Machines, EdgeMachine{ID: n.MachineId, KeyID: e.KeyID, Owner: owner, PublicKey: policy.EncodeBase64URL(n.PublicKey)})
 			scope.machines[n.MachineId] = true
 		default:
 			return EdgeState{}, errMeshView

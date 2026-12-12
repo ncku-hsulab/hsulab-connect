@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -38,5 +41,33 @@ func TestMeshViewBounds(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatal("accepted ambiguous recipient")
 		}
+	}
+}
+
+func TestMeshLabHistoryRequiresEveryReceipt(t *testing.T) {
+	id := uuid.New()
+	first := db.MeshOwnerViewRow{ID: id, Kind: "LAB", Version: 1, PublicKey: make([]byte, 32), Genesis: []byte("genesis"), Envelope: []byte("first"), HeadHash: "one"}
+	second := first
+	second.Version, second.HeadHash, second.Envelope = 2, "two", []byte("second")
+	rows := []db.MeshOwnerViewRow{first, second}
+	if _, err := marshalMeshView(id, rows, nil, nil); err == nil {
+		t.Fatal("missing proof service")
+	}
+	if _, err := encodeMeshView(id, rows, nil, nil, func(r db.MeshOwnerViewRow) ([]byte, error) {
+		if r.Version == 1 {
+			return nil, nil
+		}
+		return []byte(r.HeadHash), nil
+	}); err == nil {
+		t.Fatal("incomplete history accepted")
+	}
+	raw, err := encodeMeshView(id, rows, nil, nil, func(r db.MeshOwnerViewRow) ([]byte, error) { return []byte(r.HeadHash), nil })
+	var view controlv1.MeshView
+	if err != nil || proto.Unmarshal(raw, &view) != nil || len(view.Machines) != 1 {
+		t.Fatal("invalid LAB view", err)
+	}
+	receipts := view.Machines[0].Approvals
+	if len(receipts) != 2 || string(receipts[0]) != "one" || string(receipts[1]) != "two" {
+		t.Fatal("history reordered")
 	}
 }

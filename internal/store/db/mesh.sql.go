@@ -147,7 +147,7 @@ SELECT c.source_id, c.target_id, c.grant_id, c.version
 FROM candidates c
 JOIN machines s ON s.id=c.source_id
 JOIN machines t ON t.id=c.target_id
-WHERE s.owner_user_id<>t.owner_user_id AND s.kind='PERSONAL' AND t.kind='PERSONAL'
+WHERE s.kind='PERSONAL' AND (t.kind='LAB' OR (t.kind='PERSONAL' AND s.owner_user_id<>t.owner_user_id))
   AND s.disabled_at IS NULL AND t.disabled_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes x WHERE x.machine_id IN (s.id,t.id))
   AND c.version = (SELECT max(p.version) FROM mesh_policies p WHERE p.machine_id=t.id)
@@ -231,14 +231,14 @@ func (q *Queries) MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]
 }
 
 const meshNeighborNodes = `-- name: MeshNeighborNodes :many
-SELECT m.id,m.name,m.public_key,m.owner_user_id,u.role_ids,l.host_number,p.version,p.head_hash,p.envelope
+SELECT m.id,m.name,m.public_key,m.owner_user_id,m.kind,u.role_ids,l.host_number,p.version,p.head_hash,p.envelope
 FROM machines m
-JOIN directory_users u ON u.id=m.owner_user_id AND u.status='ACTIVE'
+LEFT JOIN directory_users u ON u.id=m.owner_user_id AND u.status='ACTIVE'
 JOIN mesh_leases l ON l.machine_id=m.id
 JOIN mesh_policies p ON p.machine_id=m.id AND p.version=(
     SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id=m.id
 )
-WHERE m.id=ANY($1::uuid[]) AND m.kind='PERSONAL' AND m.disabled_at IS NULL
+WHERE m.id=ANY($1::uuid[]) AND (m.kind='LAB' OR (m.kind='PERSONAL' AND u.id IS NOT NULL)) AND m.disabled_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes x WHERE x.machine_id=m.id)
 ORDER BY m.id
 `
@@ -248,6 +248,7 @@ type MeshNeighborNodesRow struct {
 	Name        string
 	PublicKey   []byte
 	OwnerUserID uuid.UUID
+	Kind        string
 	RoleIds     []uuid.UUID
 	HostNumber  int32
 	Version     int64
@@ -269,6 +270,7 @@ func (q *Queries) MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID)
 			&i.Name,
 			&i.PublicKey,
 			&i.OwnerUserID,
+			&i.Kind,
 			&i.RoleIds,
 			&i.HostNumber,
 			&i.Version,
@@ -286,7 +288,7 @@ func (q *Queries) MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID)
 }
 
 const meshOwnerView = `-- name: MeshOwnerView :many
-SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version
+SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash
 FROM machines AS origin
 JOIN machines AS m ON m.id = origin.id OR (
   origin.kind = 'PERSONAL' AND m.kind = 'PERSONAL' AND m.owner_user_id = origin.owner_user_id
@@ -305,6 +307,8 @@ type MeshOwnerViewRow struct {
 	Genesis   []byte
 	Envelope  []byte
 	Version   int64
+	Kind      string
+	HeadHash  string
 }
 
 func (q *Queries) MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error) {
@@ -322,6 +326,8 @@ func (q *Queries) MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerV
 			&i.Genesis,
 			&i.Envelope,
 			&i.Version,
+			&i.Kind,
+			&i.HeadHash,
 		); err != nil {
 			return nil, err
 		}

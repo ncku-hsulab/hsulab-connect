@@ -16,7 +16,7 @@ INSERT INTO mesh_policies (machine_id, version, head_hash, envelope, uploaded_by
 VALUES ($1, $2, $3, $4, $5);
 
 -- name: MeshOwnerView :many
-SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version
+SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash
 FROM machines AS origin
 JOIN machines AS m ON m.id = origin.id OR (
   origin.kind = 'PERSONAL' AND m.kind = 'PERSONAL' AND m.owner_user_id = origin.owner_user_id
@@ -60,7 +60,7 @@ SELECT c.source_id, c.target_id, c.grant_id, c.version
 FROM candidates c
 JOIN machines s ON s.id=c.source_id
 JOIN machines t ON t.id=c.target_id
-WHERE s.owner_user_id<>t.owner_user_id AND s.kind='PERSONAL' AND t.kind='PERSONAL'
+WHERE s.kind='PERSONAL' AND (t.kind='LAB' OR (t.kind='PERSONAL' AND s.owner_user_id<>t.owner_user_id))
   AND s.disabled_at IS NULL AND t.disabled_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes x WHERE x.machine_id IN (s.id,t.id))
   AND c.version = (SELECT max(p.version) FROM mesh_policies p WHERE p.machine_id=t.id)
@@ -70,14 +70,14 @@ WHERE s.owner_user_id<>t.owner_user_id AND s.kind='PERSONAL' AND t.kind='PERSONA
 ORDER BY c.target_id, c.source_id, c.grant_id;
 
 -- name: MeshNeighborNodes :many
-SELECT m.id,m.name,m.public_key,m.owner_user_id,u.role_ids,l.host_number,p.version,p.head_hash,p.envelope
+SELECT m.id,m.name,m.public_key,m.owner_user_id,m.kind,u.role_ids,l.host_number,p.version,p.head_hash,p.envelope
 FROM machines m
-JOIN directory_users u ON u.id=m.owner_user_id AND u.status='ACTIVE'
+LEFT JOIN directory_users u ON u.id=m.owner_user_id AND u.status='ACTIVE'
 JOIN mesh_leases l ON l.machine_id=m.id
 JOIN mesh_policies p ON p.machine_id=m.id AND p.version=(
     SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id=m.id
 )
-WHERE m.id=ANY(@machine_ids::uuid[]) AND m.kind='PERSONAL' AND m.disabled_at IS NULL
+WHERE m.id=ANY(@machine_ids::uuid[]) AND (m.kind='LAB' OR (m.kind='PERSONAL' AND u.id IS NOT NULL)) AND m.disabled_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes x WHERE x.machine_id=m.id)
 ORDER BY m.id;
 

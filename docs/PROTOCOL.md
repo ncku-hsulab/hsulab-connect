@@ -3401,11 +3401,15 @@ names, a missing local entry, broken signatures, rollback or divergent chains.
 No relay assertion can replace a missing human signature. On reconnection, replay
 the scoped view after directory and revocation catch-up.
 
-After signed bindings, the lower node ID writes its signed hsulab.mesh-candidates/1
+After signed bindings, the lower node ID writes its signed hsulab.mesh-candidates/2
 envelope first, then reads the peer's envelope. The other end reads first. Maximum
 4096 bytes per framed envelope. The JCS fields from, to, fromKey, toKey, expiresAt,
 lan bind both current transport keys (base64url), IDs and up to eight RFC1918 IPv4
-endpoints for 60 seconds. Empty lan selects relay. Only send to an authorized pair.
+endpoints for 60 seconds. The optional mapped field holds one external IPv4 endpoint.
+Use the same UDP socket for a one-second STUN lookup at stun.cloudflare.com:3478.
+The lookup discloses the public source address and port only. Exchange candidates
+only between authorized peers. Prefer verified LAN, then verified mapped paths,
+then relay. A failed lookup leaves LAN and relay available.
 Control metadata is visible to relay. No application payload travels outside WireGuard.
 
 Machine policies with payload type hsulab.machine-policy/2 use the existing signed
@@ -3553,3 +3557,20 @@ withdraws the current state and disconnects the carrier. Routing changes
 close only the affected paths. Portal signing keys come from the configured
 origin, independently of relay hints. The target checks the service identity,
 its local authorization and the terminal user's login proof.
+
+### Connect 2 preview — shared machine history
+
+For LAB only, submit the verified commitment, signature and active
+administrator chain to Portal's POST /api/v1/connect-bridge/mesh-approval
+before committing a policy. The identifier is (machineId, version, policyHash).
+A retry must use the original salted payload. A different hash at that version
+is a conflict. Each write requires a current administrator.
+
+The same endpoint without approval returns a ten-minute STREAM proof for
+the recorded identifier, signer and public key. Send one proof per version
+in MeshMachine.approvals, in policy order, only to that LAB machine. A
+recipient of a share receives only its target card and corresponding proof.
+Verify the Portal signature, exact digest, machine, signing key, original
+commitment and local chain. Never use a historical receipt to sign another
+version. A LAB machine has no personal owner privileges and cannot use
+personal grants on behalf of its registering administrator.

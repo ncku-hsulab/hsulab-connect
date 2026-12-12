@@ -40,7 +40,7 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 		return nil
 	}
 	lease, err := ipam.FromHost(row.HostNumber)
-	want := docs.Enrollment{KeyID: policy.KeyIDFor(row.PublicKey), Owner: row.OwnerUserID.String(), Name: row.Name, Kind: "PERSONAL", Address: lease.IPv4}
+	want := docs.Enrollment{KeyID: policy.KeyIDFor(row.PublicKey), Owner: row.OwnerUserID.String(), Name: row.Name, Kind: row.Kind, Address: lease.IPv4}
 	if err != nil || proof.Card.Enrollment != want {
 		return nil
 	}
@@ -63,7 +63,10 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 			n.signer = k.PublicKey
 		}
 	}
-	if n.pin.RootKeyID == "" || len(n.signer) == 0 {
+	if row.Kind == "LAB" {
+		n.pin = policy.SignerChain{}
+		n.signer = nil
+	} else if row.Kind != "PERSONAL" || n.pin.RootKeyID == "" || len(n.signer) == 0 {
 		return nil
 	}
 	for _, g := range doc.Grants {
@@ -79,7 +82,7 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 // Only the receiving daemon knows actual last use. It enforces idle expiry
 // when issuing an invite and when evaluating each incoming packet.
 func (target *neighborNode) allows(source *neighborNode, edge db.MeshNeighborEdgesRow, now time.Time) bool {
-	if target == nil || source == nil || target.row.OwnerUserID == source.row.OwnerUserID || target.row.Version != edge.Version {
+	if target == nil || source == nil || source.row.Kind != "PERSONAL" || (target.row.Kind == "PERSONAL" && target.row.OwnerUserID == source.row.OwnerUserID) || target.row.Version != edge.Version {
 		return false
 	}
 	g, ok := target.grants[edge.GrantID.String()]
@@ -121,7 +124,9 @@ func nodesByID(ctx context.Context, q *db.Queries, machines []uuid.UUID) (map[uu
 		return nil, err
 	}
 	for _, row := range rows {
-		users = append(users, row.OwnerUserID)
+		if row.Kind == "PERSONAL" {
+			users = append(users, row.OwnerUserID)
+		}
 	}
 	keys, err := q.MeshNeighborKeys(ctx, users)
 	if err != nil {
@@ -138,8 +143,15 @@ func nodesByID(ctx context.Context, q *db.Queries, machines []uuid.UUID) (map[uu
 	return nodes, nil
 }
 
+func (n *neighborNode) signerProof(ctx context.Context, client *meshsigner.Client) (meshsigner.Proof, error) {
+	if n.row.Kind == "LAB" && n.row.Version > 0 {
+		return client.LabProof(ctx, n.row.ID.String(), uint64(n.row.Version), n.row.HeadHash)
+	}
+	return client.Proof(ctx, n.pin, n.env)
+}
+
 func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, grant string, dial bool) (*controlv1.MeshNeighbor, error) {
-	p, err := client.Proof(ctx, n.pin, n.env)
+	p, err := n.signerProof(ctx, client)
 	if err != nil {
 		return nil, ctx.Err()
 	}
@@ -171,7 +183,7 @@ func meshNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client
 	// A recipient whose own signer no longer has a Portal binding must not
 	// discover other owners' machines, even if its old SQL index is intact.
 	self := nodes[origin]
-	if _, err := client.Proof(ctx, self.pin, self.env); err != nil {
+	if _, err := self.signerProof(ctx, client); err != nil {
 		return nil, ctx.Err()
 	}
 	var out []*controlv1.MeshNeighbor

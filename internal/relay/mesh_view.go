@@ -188,6 +188,9 @@ func (r *Relay) meshScope(c *carrier, v *controlv1.MeshView) bool {
 		if !ok || identity.removed || identity.revoked || identity.owner != c.userID || identity.id != m.GetMachineId() {
 			return false
 		}
+		if (identity.owner == "" && len(m.Approvals) != len(m.Policies)) || (identity.owner != "" && len(m.Approvals) != 0) {
+			return false
+		}
 		if identity.id == c.machineID {
 			if found || key != c.keyID {
 				return false
@@ -206,11 +209,11 @@ func (r *Relay) meshScope(c *carrier, v *controlv1.MeshView) bool {
 		seen[kind] = true
 	}
 	for _, n := range v.GetNeighbors() {
-		if !found || c.userID == "" || len(n.GetPublicKey()) != ed25519.PublicKeySize || len(n.GetCardProof()) == 0 || len(n.GetSignerProof()) == 0 || n.GetGrantId() == "" {
+		if !found || len(n.GetPublicKey()) != ed25519.PublicKeySize || len(n.GetCardProof()) == 0 || len(n.GetSignerProof()) == 0 || n.GetGrantId() == "" {
 			return false
 		}
 		peer, ok := r.dir.identifyMachine(transport.KeyID(n.GetPublicKey()))
-		if !ok || peer.removed || peer.revoked || peer.owner == "" || peer.owner == c.userID {
+		if !ok || peer.removed || peer.revoked || peer.owner == c.userID || (peer.owner == "" && !n.GetDial()) || (c.userID == "" && n.GetDial()) {
 			return false
 		}
 	}

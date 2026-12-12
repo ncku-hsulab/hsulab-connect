@@ -203,6 +203,21 @@ func (e meshEdges) valid(grants []docs.Grant) bool {
 	return true
 }
 
+// A LAB policy belongs to the lab. Its next signer comes from the live
+// directory, never the historical list embedded in the legacy policy.
+func (s *Server) meshAdmin(ctx context.Context, q *db.Queries, p principal) (policy.SignerChain, error) {
+	pins, err := s.trustedPins(ctx, q)
+	if err != nil {
+		return policy.SignerChain{}, err
+	}
+	for _, pin := range pins {
+		if p.Admin && pin.UserID == p.UserID.String() {
+			return pin, nil
+		}
+	}
+	return policy.SignerChain{}, forbidden("not_a_signer")
+}
+
 func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p principal, id uuid.UUID, env policy.Envelope) {
 	ctx := r.Context()
 	var next docs.Head
@@ -227,10 +242,11 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		}
 		var pins []policy.SignerChain
 		if m.Kind == kindLab {
-			pins, err = s.trustedPins(ctx, q)
-			if err != nil {
-				return err
+			pin, e := s.meshAdmin(ctx, q, p)
+			if e != nil {
+				return e
 			}
+			pins = []policy.SignerChain{pin}
 		} else {
 			for _, pin := range st.Signers {
 				if pin.UserID == m.OwnerUserID.String() {
@@ -317,7 +333,15 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		if err := projectMeshGrants(ctx, q, id, int64(next.Version), proposed); err != nil {
 			return err
 		}
-		return s.audit(ctx, q, p.UserID, &id, "mesh_policy_signed", id.String(), map[string]any{"version": next.Version})
+		if err := s.audit(ctx, q, p.UserID, &id, "mesh_policy_signed", id.String(), map[string]any{"version": next.Version}); err != nil {
+			return err
+		}
+		if m.Kind == kindLab {
+			if err := s.meshSigner.ApproveLab(ctx, pins[0], env, proposal); err != nil {
+				return &problemError{status: http.StatusServiceUnavailable, code: "mesh_approval_unavailable", title: "Portal could not confirm the lab policy"}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		s.fail(w, err)
