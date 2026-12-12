@@ -37,21 +37,21 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	var neighbors []*controlv1.MeshNeighbor
+	var peers meshDiscovery
 	var edges []*controlv1.MeshEdge
 	if h.signer != nil && len(rows) > 0 {
 		// Avoid stacking bridge waits on the relay's two-second view budget.
 		edgeCtx, cancel := context.WithTimeout(r.Context(), time.Second)
 		ready := make(chan []*controlv1.MeshEdge, 1)
 		go func() { ready <- meshEdges(edgeCtx, h.signer, id, rows) }()
-		neighbors, err = meshNeighbors(r.Context(), h.st.Queries(), h.signer, id)
+		peers, err = meshNeighbors(r.Context(), h.st.Queries(), h.signer, id)
 		if err != nil {
-			neighbors = nil
+			peers = meshDiscovery{}
 		}
 		edges = <-ready
 		cancel()
 	}
-	body, err := encodeMeshView(id, rows, neighbors, edges, func(row db.MeshOwnerViewRow) ([]byte, error) {
+	body, err := encodeMeshView(id, rows, peers, edges, func(row db.MeshOwnerViewRow) ([]byte, error) {
 		if row.Version <= 0 {
 			return nil, errMeshView
 		}
@@ -73,11 +73,11 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 // A zero-length protobuf means withdrawal. A partial chain must never be
 // mistaken for a valid snapshot. Signature verification stays on the daemon.
 func marshalMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, neighbors []*controlv1.MeshNeighbor, edges []*controlv1.MeshEdge) ([]byte, error) {
-	return encodeMeshView(origin, rows, neighbors, edges, nil)
+	return encodeMeshView(origin, rows, meshDiscovery{neighbors: neighbors}, edges, nil)
 }
 
-func encodeMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, neighbors []*controlv1.MeshNeighbor, edges []*controlv1.MeshEdge, approval func(db.MeshOwnerViewRow) ([]byte, error)) ([]byte, error) {
-	view := &controlv1.MeshView{Neighbors: neighbors, Edges: edges}
+func encodeMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, peers meshDiscovery, edges []*controlv1.MeshEdge, approval func(db.MeshOwnerViewRow) ([]byte, error)) ([]byte, error) {
+	view := &controlv1.MeshView{Neighbors: peers.neighbors, GroupPairs: peers.pairs, Edges: edges}
 	var machine *controlv1.MeshMachine
 	var last uuid.UUID
 	found := false

@@ -79,6 +79,11 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 	return n
 }
 
+func connectable(g docs.Grant, source *neighborNode, now time.Time) bool {
+	return (g.Ports.All || len(g.Ports.Ranges) > 0) && !now.Before(g.StartsAt.Time) && policy.GrantActive(g.ExpiresAt, now) &&
+		(g.DeviceKey == "" || (source.row.Kind == "PERSONAL" && g.DeviceKey == policy.KeyIDFor(source.row.PublicKey)))
+}
+
 // Only the receiving daemon knows actual last use. It enforces idle expiry
 // when issuing an invite and when evaluating each incoming packet.
 func (target *neighborNode) allows(source *neighborNode, edge db.MeshNeighborEdgesRow, now time.Time) bool {
@@ -86,10 +91,7 @@ func (target *neighborNode) allows(source *neighborNode, edge db.MeshNeighborEdg
 		return false
 	}
 	g, ok := target.grants[edge.GrantID.String()]
-	if !ok || (!g.Ports.All && len(g.Ports.Ranges) == 0) || now.Before(g.StartsAt.Time) || !policy.GrantActive(g.ExpiresAt, now) {
-		return false
-	}
-	if g.DeviceKey != "" && g.DeviceKey != policy.KeyIDFor(source.row.PublicKey) {
+	if !ok || !connectable(g, source, now) {
 		return false
 	}
 	switch g.Grantee.Type {
@@ -103,15 +105,22 @@ func (target *neighborNode) allows(source *neighborNode, edge db.MeshNeighborEdg
 	}
 }
 
-func loadNeighborNodes(ctx context.Context, q *db.Queries, edges []db.MeshNeighborEdgesRow) (map[uuid.UUID]*neighborNode, error) {
-	ids := make(map[uuid.UUID]bool)
-	var machines []uuid.UUID
+func loadNeighborNodes(ctx context.Context, q *db.Queries, origin uuid.UUID, edges []db.MeshNeighborEdgesRow, groups []db.MeshGroupPeersRow) (map[uuid.UUID]*neighborNode, error) {
+	ids := map[uuid.UUID]bool{origin: true}
+	machines := []uuid.UUID{origin}
+	add := func(id uuid.UUID) {
+		if !ids[id] {
+			ids[id] = true
+			machines = append(machines, id)
+		}
+	}
 	for _, e := range edges {
-		for _, id := range []uuid.UUID{e.SourceID, e.TargetID} {
-			if !ids[id] {
-				ids[id] = true
-				machines = append(machines, id)
-			}
+		add(e.SourceID)
+		add(e.TargetID)
+	}
+	for _, g := range groups {
+		for _, id := range g.PeerIds {
+			add(id)
 		}
 	}
 	return nodesByID(ctx, q, machines)
@@ -166,28 +175,38 @@ func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, 
 	}, nil
 }
 
+type meshDiscovery struct {
+	neighbors []*controlv1.MeshNeighbor
+	pairs     []*controlv1.MeshGroupPair
+	selected  map[uuid.UUID]*controlv1.MeshNeighbor
+}
+
 // Both endpoints see the same ordering by target, source and grant. Take the
 // first eligible direction per pair, even when both users shared their hosts.
-func meshNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client, origin uuid.UUID) ([]*controlv1.MeshNeighbor, error) {
+func meshNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client, origin uuid.UUID) (meshDiscovery, error) {
+	var out meshDiscovery
 	if client == nil {
-		return nil, nil
+		return out, nil
 	}
 	edges, err := q.MeshNeighborEdges(ctx, origin)
-	if err != nil || len(edges) == 0 {
-		return nil, err
+	if err != nil {
+		return out, err
 	}
-	nodes, err := loadNeighborNodes(ctx, q, edges)
+	groups, err := q.MeshGroupPeers(ctx, origin)
+	if err != nil || len(edges)+len(groups) == 0 {
+		return out, err
+	}
+	nodes, err := loadNeighborNodes(ctx, q, origin, edges, groups)
 	if err != nil || nodes[origin] == nil {
-		return nil, err
+		return out, err
 	}
 	// A recipient whose own signer no longer has a Portal binding must not
 	// discover other owners' machines, even if its old SQL index is intact.
 	self := nodes[origin]
 	if _, err := self.signerProof(ctx, client); err != nil {
-		return nil, ctx.Err()
+		return out, ctx.Err()
 	}
-	var out []*controlv1.MeshNeighbor
-	selected := make(map[uuid.UUID]*controlv1.MeshNeighbor)
+	out.selected = make(map[uuid.UUID]*controlv1.MeshNeighbor)
 	for _, e := range edges {
 		dial := e.SourceID == origin
 		peer := e.SourceID
@@ -199,7 +218,7 @@ func meshNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client
 		if !nodes[e.TargetID].allows(nodes[e.SourceID], e, time.Now()) {
 			continue
 		}
-		if previous := selected[peer]; previous != nil {
+		if previous := out.selected[peer]; previous != nil {
 			if previous.Dial != dial {
 				previous.Reciprocal = true
 			}
@@ -207,13 +226,16 @@ func meshNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client
 		}
 		card, err := nodes[peer].disclose(ctx, client, e.GrantID.String(), dial)
 		if err != nil {
-			return nil, err
+			return meshDiscovery{}, err
 		}
 		if card == nil {
 			continue
 		}
-		selected[peer] = card
-		out = append(out, card)
+		out.selected[peer] = card
+		out.neighbors = append(out.neighbors, card)
 	}
-	return out, nil
+	for _, group := range groups {
+		out.addGroup(ctx, client, self, nodes, group, time.Now())
+	}
+	return out, ctx.Err()
 }

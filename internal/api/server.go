@@ -172,6 +172,8 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("POST "+APIPrefix+"/machines/{id}/reductions", auth(s.createReduction))
 	route("GET "+APIPrefix+"/machines/by-name", auth(s.machineByName))
 
+	route("GET "+APIPrefix+"/mesh-groups", auth(s.listMeshGroups))
+	route("POST "+APIPrefix+"/mesh-groups", auth(s.saveMeshGroup))
 	route("GET "+APIPrefix+"/machines", auth(s.listMachines))
 	route("GET "+APIPrefix+"/machines/{id}", auth(s.getMachine))
 	route("GET "+APIPrefix+"/machines/{id}/live", auth(s.streamLive))

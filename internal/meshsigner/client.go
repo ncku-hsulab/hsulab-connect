@@ -139,7 +139,14 @@ func (c *Client) fetch(ctx context.Context, r proofRequest) (Proof, time.Duratio
 	// Portal may have committed the decision before the response was lost.
 	// Replay only the identical signed bytes, within the original deadline.
 	// Never retry a denial, conflict or rate limit, or create a new draft.
-	if a, ok := r.(approvalRequest); ok && a.Approval != nil && ctx.Err() == nil &&
+	var write bool
+	switch a := r.(type) {
+	case approvalRequest:
+		write = a.Approval != nil
+	case groupRequest:
+		write = a.Approval != nil
+	}
+	if write && ctx.Err() == nil &&
 		(err != nil || (resp.Status == http.StatusOK && !json.Valid(resp.Body))) {
 		resp, err = c.bridge.Post(ctx, key.path, raw)
 	}

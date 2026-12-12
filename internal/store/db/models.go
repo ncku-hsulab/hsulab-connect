@@ -320,6 +320,21 @@ type MeshGrant struct {
 	GranteeRoleID uuid.NullUUID
 }
 
+type MeshGroup struct {
+	GroupID          uuid.UUID
+	Version          int64
+	HeadHash         string
+	Document         []byte
+	UploadedByUserID uuid.UUID
+	CreatedAt        pgtype.Timestamptz
+}
+
+type MeshGroupMember struct {
+	GroupID   uuid.UUID
+	Version   int64
+	MachineID uuid.UUID
+}
+
 type MeshLease struct {
 	HostNumber int32
 	MachineID  uuid.NullUUID

@@ -1625,6 +1625,21 @@ func (e CreateReductionJSONBodyKind) Valid() bool {
 	}
 }
 
+// Defines values for SaveMeshGroupJSONBodyGroupType.
+const (
+	HsulabMachineGroup1 SaveMeshGroupJSONBodyGroupType = "hsulab.machine-group/1"
+)
+
+// Valid indicates whether the value is a known member of the SaveMeshGroupJSONBodyGroupType enum.
+func (e SaveMeshGroupJSONBodyGroupType) Valid() bool {
+	switch e {
+	case HsulabMachineGroup1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SearchPeopleParamsInclude.
 const (
 	Roles SearchPeopleParamsInclude = "roles"
@@ -2873,6 +2888,15 @@ type MachineSettingsRequest struct {
 	AutoUpdate bool `json:"autoUpdate"`
 }
 
+// MeshGroupSummary defines model for MeshGroupSummary.
+type MeshGroupSummary struct {
+	GroupId  openapi_types.UUID   `json:"groupId"`
+	HeadHash string               `json:"headHash"`
+	Members  []openapi_types.UUID `json:"members"`
+	Name     string               `json:"name"`
+	Version  int64                `json:"version"`
+}
+
 // MetricsSample defines model for MetricsSample.
 type MetricsSample struct {
 	CpuPercent float32 `json:"cpuPercent"`
@@ -3515,6 +3539,28 @@ type PutMountJSONBody struct {
 	Enabled bool `json:"enabled"`
 }
 
+// SaveMeshGroupJSONBody defines body for SaveMeshGroup for application/json ContentType.
+type SaveMeshGroupJSONBody struct {
+	// Envelope Signed envelope (PROTOCOL.md section 3). The payload is the signed document; `chains` prove signing keys belong to pinned chains (section 3.1).
+	Envelope Envelope `json:"envelope"`
+	Group    struct {
+		GroupId  openapi_types.UUID             `json:"groupId"`
+		Members  []openapi_types.UUID           `json:"members"`
+		Name     string                         `json:"name"`
+		PrevHash *string                        `json:"prevHash,omitempty"`
+		Signers  []string                       `json:"signers"`
+		Type     SaveMeshGroupJSONBodyGroupType `json:"type"`
+		Version  int64                          `json:"version"`
+	} `json:"group"`
+	Salts struct {
+		Members map[string]string `json:"members"`
+		Name    string            `json:"name"`
+	} `json:"salts"`
+}
+
+// SaveMeshGroupJSONBodyGroupType defines model for SaveMeshGroupJSONBody.Group.Type.
+type SaveMeshGroupJSONBodyGroupType string
+
 // SearchPeopleParams defines parameters for SearchPeople.
 type SearchPeopleParams struct {
 	// Q 1 to 64 characters. Matches usernames and names of people, and role names when include=roles.
@@ -3608,6 +3654,9 @@ type PatchMachineSettingsJSONRequestBody = MachineSettingsRequest
 
 // PutMountJSONRequestBody defines body for PutMount for application/json ContentType.
 type PutMountJSONRequestBody PutMountJSONBody
+
+// SaveMeshGroupJSONRequestBody defines body for SaveMeshGroup for application/json ContentType.
+type SaveMeshGroupJSONRequestBody SaveMeshGroupJSONBody
 
 // CreateAccessRequestJSONRequestBody defines body for CreateAccessRequest for application/json ContentType.
 type CreateAccessRequestJSONRequestBody = CreateAccessRequest

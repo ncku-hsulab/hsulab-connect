@@ -3574,3 +3574,20 @@ Verify the Portal signature, exact digest, machine, signing key, original
 commitment and local chain. Never use a historical receipt to sign another
 version. A LAB machine has no personal owner privileges and cannot use
 personal grants on behalf of its registering administrator.
+
+### Connect 2 preview — machine groups (approved 2026-12-13)
+
+Current lab administrators manage groups in Connect. GET /api/v1/mesh-groups
+lists the current groups for administrators. POST /api/v1/mesh-groups
+submits a complete signed revision with its predecessor hash. Removing a
+member withdraws its group access. Membership alone opens no ports. Both
+machines must opt in through signed grants for that group.
+
+Only administrators see the roster. The signing client salts each leaf
+independently and signs the group commitment. Portal records the current
+administrator's decision at /api/v1/connect-bridge/mesh-group-approval and
+attests only the latest head for ten minutes. Each machine receives just
+its pair with each eligible peer, the proof paths and the head attestation.
+No historical roster, salts for unrelated members or signing chain travel
+to the relay. A connected client withdraws access on removal. In the
+absence of fresh evidence the group permission expires with its proof.

@@ -25,7 +25,7 @@ import (
 
 // The Portal stub has its own live role, independent of Connect's directory
 // mirror. Only the public commitment and the signing root should reach it.
-func labApprovalPortal(t *testing.T, current *atomic.Pointer[pkUser]) *meshsigner.Client {
+func meshApprovalPortal(t *testing.T, current *atomic.Pointer[pkUser], path string) *meshsigner.Client {
 	t.Helper()
 	_, stream, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -33,19 +33,25 @@ func labApprovalPortal(t *testing.T, current *atomic.Pointer[pkUser]) *meshsigne
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			MachineID  string
-			Version    uint64
-			PolicyHash string
-			Approval   struct {
+			MachineID, GroupID, GroupHash string
+			Version                       uint64
+			PolicyHash                    string
+			Approval                      struct {
 				UserID, RootKeyID, KeyID string
 				Links                    []policy.Envelope
-				Commitment               docs.Commitment
+				Commitment               any
 				Signature                policy.Signature
 			}
 		}
+		var machine docs.Commitment
+		var group docs.GroupCommitment
+		req.Approval.Commitment = &machine
+		if path == meshsigner.GroupApprovalPath {
+			req.Approval.Commitment = &group
+		}
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
-		if r.Method != http.MethodPost || r.URL.Path != meshsigner.ApprovalPath || r.Header.Get("Authorization") != "Bearer test" || dec.Decode(&req) != nil {
+		if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer test" || dec.Decode(&req) != nil {
 			t.Error("unexpected Portal request")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -57,9 +63,15 @@ func labApprovalPortal(t *testing.T, current *atomic.Pointer[pkUser]) *meshsigne
 		}
 		pin := policy.PinnedKey{ID: policy.KeyIDFor(u.passkey.cose), Public: u.passkey.cose, Type: policy.KeyTypeWebAuthn}
 		payload, err := jcs.Marshal(a.Commitment)
+		kind, idField, id, hashField, hash := "hsulab.mesh-approval/1", "machineId", req.MachineID, "policyHash", req.PolicyHash
+		bound := machine.Type == docs.CommitmentType && machine.PolicyHash == req.PolicyHash && req.GroupID == "" && req.GroupHash == ""
+		if path == meshsigner.GroupApprovalPath {
+			kind, idField, id, hashField, hash = "hsulab.mesh-group-approval/1", "groupId", req.GroupID, "groupHash", req.GroupHash
+			bound = group.Type == docs.GroupCommitmentType && group.GroupID == req.GroupID && group.Version == req.Version && policy.HashBase64URL(payload) == req.GroupHash && req.MachineID == "" && req.PolicyHash == ""
+		}
 		v := policy.Verifier{RPID: passkeyTestRPID, Origins: []string{testPortal}}
 		if err != nil || a.KeyID != pin.ID || a.RootKeyID != pin.ID || a.Links == nil || len(a.Links) != 0 ||
-			a.Commitment.Type != docs.CommitmentType || a.Commitment.PolicyHash != req.PolicyHash ||
+			!bound ||
 			v.VerifyPayload(payload, []policy.Signature{a.Signature}, []policy.PinnedKey{pin}) != nil {
 			t.Error("failed to bind Portal approval to the administrator and commitment")
 			w.WriteHeader(http.StatusForbidden)
@@ -67,7 +79,7 @@ func labApprovalPortal(t *testing.T, current *atomic.Pointer[pkUser]) *meshsigne
 		}
 		now := time.Now().UTC().Truncate(time.Second)
 		body, err := jcs.Marshal(map[string]any{
-			"type": "hsulab.mesh-approval/1", "machineId": req.MachineID, "version": req.Version, "policyHash": req.PolicyHash,
+			"type": kind, idField: id, "version": req.Version, hashField: hash,
 			"userId": a.UserID, "rootKeyId": a.RootKeyID, "keyId": a.KeyID, "publicKey": policy.EncodeBase64URL(pin.Public),
 			"issuedAt": now.Format(time.RFC3339), "expiresAt": now.Add(10 * time.Minute).Format(time.RFC3339),
 		})
@@ -82,33 +94,36 @@ func labApprovalPortal(t *testing.T, current *atomic.Pointer[pkUser]) *meshsigne
 	return meshsigner.New(notifybridge.NewBridge(srv.URL, "test"))
 }
 
+func addMeshSigner(t *testing.T, f *fixture, name string, claim bool) (*pkUser, policy.Envelope) {
+	t.Helper()
+	ctx := t.Context()
+	pk := &pkFixture{t: t, st: f.st, users: map[string]*pkUser{}}
+	u := pk.addUser(name, true)
+	f.users[name] = &user{id: u.id, name: name, sid: "sid-" + name, admin: claim}
+	raw := chainRootDoc(t, u, time.Now())
+	env := policy.NewEnvelope(raw, u.passkey.assert(t, raw, 0, "", ""))
+	canonical, err := env.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Queries().InsertDeviceKeyInGeneration(ctx, db.InsertDeviceKeyInGenerationParams{
+		UserID: u.id, Kind: "PASSKEY", PublicKey: u.passkey.cose, CredentialID: u.passkey.credID,
+		Label: "Passkey", LinkEnvelope: canonical, ChainGeneration: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return u, env
+}
+
 func TestMeshLabAdminHandover(t *testing.T) {
 	var portal atomic.Pointer[pkUser]
-	f := newFixtureDeps(t, api.Deps{Store: storetest.Open(t), MeshSigner: labApprovalPortal(t, &portal)}, nil)
+	f := newFixtureDeps(t, api.Deps{Store: storetest.Open(t), MeshSigner: meshApprovalPortal(t, &portal, meshsigner.ApprovalPath)}, nil)
 	ctx := t.Context()
 	machine := f.enrollMachine("admin", "mesh-lab", "LAB")
 	path := "/api/v1/machines/" + machine.String() + "/policy"
 	draftPath := path + "/draft?format=mesh"
-	pk := &pkFixture{t: t, st: f.st, users: map[string]*pkUser{}}
-	add := func(name string, claim bool) *pkUser {
-		t.Helper()
-		u := pk.addUser(name, true)
-		f.users[name] = &user{id: u.id, name: name, sid: "sid-" + name, admin: claim}
-		raw := chainRootDoc(t, u, time.Now())
-		env := policy.NewEnvelope(raw, u.passkey.assert(t, raw, 0, "", ""))
-		canonical, err := env.Canonical()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.st.Queries().InsertDeviceKeyInGeneration(ctx, db.InsertDeviceKeyInGenerationParams{
-			UserID: u.id, Kind: "PASSKEY", PublicKey: u.passkey.cose, CredentialID: u.passkey.credID,
-			Label: "Passkey", LinkEnvelope: canonical, ChainGeneration: 1,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return u
-	}
-	old, next := add("outgoing", true), add("incoming", false)
+	old, _ := addMeshSigner(t, f, "outgoing", true)
+	next, _ := addMeshSigner(t, f, "incoming", false)
 	syncAdmin := func(u *pkUser) {
 		t.Helper()
 		if _, err := f.st.Pool().Exec(ctx, "UPDATE directory_users SET admin = (id = $1)", u.id); err != nil {

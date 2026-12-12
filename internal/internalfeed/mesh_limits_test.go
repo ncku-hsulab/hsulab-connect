@@ -53,7 +53,7 @@ func TestMeshLabHistoryRequiresEveryReceipt(t *testing.T) {
 	if _, err := marshalMeshView(id, rows, nil, nil); err == nil {
 		t.Fatal("missing proof service")
 	}
-	if _, err := encodeMeshView(id, rows, nil, nil, func(r db.MeshOwnerViewRow) ([]byte, error) {
+	if _, err := encodeMeshView(id, rows, meshDiscovery{}, nil, func(r db.MeshOwnerViewRow) ([]byte, error) {
 		if r.Version == 1 {
 			return nil, nil
 		}
@@ -61,7 +61,7 @@ func TestMeshLabHistoryRequiresEveryReceipt(t *testing.T) {
 	}); err == nil {
 		t.Fatal("incomplete history accepted")
 	}
-	raw, err := encodeMeshView(id, rows, nil, nil, func(r db.MeshOwnerViewRow) ([]byte, error) { return []byte(r.HeadHash), nil })
+	raw, err := encodeMeshView(id, rows, meshDiscovery{}, nil, func(r db.MeshOwnerViewRow) ([]byte, error) { return []byte(r.HeadHash), nil })
 	var view controlv1.MeshView
 	if err != nil || proto.Unmarshal(raw, &view) != nil || len(view.Machines) != 1 {
 		t.Fatal("invalid LAB view", err)

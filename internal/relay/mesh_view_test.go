@@ -10,6 +10,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
@@ -144,6 +146,27 @@ func TestMeshViewScope(t *testing.T) {
 	if !r.meshScope(c, v) {
 		t.Fatal("local view rejected")
 	}
+	pair := func(src, dst string) *controlv1.MeshGroupPair {
+		raw, err := jcs.Marshal(docs.PairProof{Source: docs.GroupLeafProof{MachineID: src}, Target: docs.GroupLeafProof{MachineID: dst}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &controlv1.MeshGroupPair{PairProof: raw, Approval: []byte("approval")}
+	}
+	v.GroupPairs = []*controlv1.MeshGroupPair{pair(local, peer)}
+	if r.meshScope(c, v) {
+		t.Fatal("leaked unrelated membership")
+	}
+	v.Neighbors = []*controlv1.MeshNeighbor{{PublicKey: b, CardProof: []byte("card"), SignerProof: []byte("signer"), GrantId: grantOne, Reciprocal: true}}
+	if !r.meshScope(c, v) {
+		t.Fatal("paired machines rejected")
+	}
+	v.GroupPairs[0] = pair(peer, local)
+	if r.meshScope(c, v) {
+		t.Fatal("wrong recipient accepted")
+	}
+	v.GroupPairs = nil
+	v.Neighbors = nil
 	edge := &controlv1.MeshEdge{Kind: "gateway", SignerProof: []byte("attestation")}
 	v.Edges = []*controlv1.MeshEdge{edge}
 	if !r.meshScope(c, v) || r.meshScope(c, &controlv1.MeshView{Edges: v.Edges}) {

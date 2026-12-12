@@ -78,7 +78,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, g := range grants {
-			if g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" {
+			if g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" || g.Grantee.Type == "group" {
 				continue
 			}
 			row := db.ProjectMeshGrantParams{MachineID: s.m.ID, Version: s.version, GrantID: uuid.MustParse(g.ID)}
@@ -94,6 +94,10 @@ func TestMeshNeighborProjection(t *testing.T) {
 		}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == meshsigner.GroupApprovalPath {
+			testGroupReceipt(w, r)
+			return
+		}
 		if r.URL.Path == meshsigner.EdgePath {
 			issueTestEdge(w, r)
 			return
@@ -115,7 +119,8 @@ func TestMeshNeighborProjection(t *testing.T) {
 	client := meshsigner.New(notifybridge.NewBridge(srv.URL, "test"))
 	get := func(s *site) *controlv1.MeshNeighbor {
 		t.Helper()
-		view, err := meshNeighbors(ctx, q, client, s.m.ID)
+		discovery, err := meshNeighbors(ctx, q, client, s.m.ID)
+		view := discovery.neighbors
 		if err != nil || len(view) > 1 {
 			t.Fatalf("unexpected neighbor view: %v", err)
 		}
@@ -207,6 +212,37 @@ func TestMeshNeighborProjection(t *testing.T) {
 		if len(view("web-terminal")) != 0 {
 			t.Fatal("retained removed terminal")
 		}
+	})
+	t.Run("private group", func(t *testing.T) {
+		row := testMeshGroup(t, a.m.ID, b.m.ID)
+		if err := q.InsertMeshGroup(ctx, db.InsertMeshGroupParams{GroupID: row.GroupID, Version: row.Version, Document: row.Document, HeadHash: row.HeadHash, UploadedByUserID: a.m.OwnerUserID}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := q.InsertMeshGroupMembers(ctx, db.InsertMeshGroupMembersParams{GroupID: row.GroupID, Version: row.Version, MachineIds: []uuid.UUID{a.m.ID, b.m.ID}}); err != nil || n != 2 {
+			t.Fatalf("inserted %d members: %v", n, err)
+		}
+		h := WithMeshSigner(st, nil, client)
+		check := func(want int) {
+			t.Helper()
+			for _, id := range []uuid.UUID{a.m.ID, b.m.ID} {
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/internal/mesh-view?machine="+id.String(), nil))
+				var v controlv1.MeshView
+				if w.Code != http.StatusOK || proto.Unmarshal(w.Body.Bytes(), &v) != nil || len(v.Machines) != 1 || len(v.Groups) != 0 || len(v.GroupPairs) != want || len(v.Neighbors) != want {
+					t.Fatalf("unexpected group view, status %d, pairs %d, neighbors %d", w.Code, len(v.GroupPairs), len(v.Neighbors))
+				}
+			}
+		}
+		g := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "group", ID: row.GroupID.String()}, docs.Ports{All: true}, time.Now())
+		put(a, g)
+		check(0)
+		g.ID = uuid.NewString()
+		put(b, g)
+		check(1)
+		if err := q.ClearMeshGroupMembers(ctx, row.GroupID); err != nil {
+			t.Fatal(err)
+		}
+		check(0)
 	})
 	exec("UPDATE directory_users SET role_ids=ARRAY[$1::uuid] WHERE id=$2", role, b.m.OwnerUserID)
 	exec("UPDATE machines SET owner_user_id=$1 WHERE id=$2", uuid.New(), b.m.ID)

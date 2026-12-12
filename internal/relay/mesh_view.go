@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/transport"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
@@ -173,12 +177,25 @@ func (r *Relay) fetchMeshView(ctx context.Context, c *carrier) (*controlv1.MeshV
 // disclosure. Only a personal owner's own machines are in this first scope.
 func (r *Relay) meshScope(c *carrier, v *controlv1.MeshView) bool {
 	if c.client == clientEdge {
-		return r.validEdgeView(c, v)
+		return len(v.GetGroupPairs()) == 0 && r.validEdgeView(c, v)
 	}
 	if len(v.GetGroups()) != 0 {
 		return false
 	}
 	found := false
+	disclosed := map[string]bool{}
+	paired := map[string]bool{}
+	for _, pair := range v.GetGroupPairs() {
+		var proof docs.PairProof
+		if len(pair.GetApproval()) == 0 || json.Unmarshal(pair.GetPairProof(), &proof) != nil || proof.Source.MachineID != c.machineID || proof.Target.MachineID == "" || proof.Target.MachineID == c.machineID {
+			return false
+		}
+		raw, err := jcs.Marshal(proof)
+		if err != nil || !bytes.Equal(raw, pair.GetPairProof()) {
+			return false
+		}
+		paired[proof.Target.MachineID] = true
+	}
 	for _, m := range v.GetMachines() {
 		if len(m.GetPublicKey()) != ed25519.PublicKeySize || len(m.GetGenesisPolicy()) == 0 || len(m.GetPolicies()) == 0 {
 			return false
@@ -191,6 +208,7 @@ func (r *Relay) meshScope(c *carrier, v *controlv1.MeshView) bool {
 		if (identity.owner == "" && len(m.Approvals) != len(m.Policies)) || (identity.owner != "" && len(m.Approvals) != 0) {
 			return false
 		}
+		disclosed[identity.id] = true
 		if identity.id == c.machineID {
 			if found || key != c.keyID {
 				return false
@@ -213,7 +231,19 @@ func (r *Relay) meshScope(c *carrier, v *controlv1.MeshView) bool {
 			return false
 		}
 		peer, ok := r.dir.identifyMachine(transport.KeyID(n.GetPublicKey()))
-		if !ok || peer.removed || peer.revoked || peer.owner == c.userID || (peer.owner == "" && !n.GetDial()) || (c.userID == "" && n.GetDial()) {
+		if !ok || peer.removed || peer.revoked || disclosed[peer.id] {
+			return false
+		}
+		disclosed[peer.id] = true
+		if paired[peer.id] && n.GetReciprocal() {
+			continue
+		}
+		if peer.owner == c.userID || (peer.owner == "" && !n.GetDial()) || (c.userID == "" && n.GetDial()) {
+			return false
+		}
+	}
+	for id := range paired {
+		if !disclosed[id] {
 			return false
 		}
 	}
