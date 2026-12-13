@@ -2,11 +2,13 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/clientstream"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -136,4 +139,52 @@ func TestEdgeStateRouteReplacement(t *testing.T) {
 	}
 	replace()
 	withdrawn(second)
+}
+
+// A new key may arrive after a browser hello and an in-flight snapshot.
+// No real sleeps or retries by the browser should be necessary.
+func TestTerminalEdgeKeyArrival(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &Relay{dir: newDirectory()}
+		r.hub = newHub(r)
+		empty := internalfeed.EdgeState{}
+		if err := r.replaceTerminal(empty); err != nil {
+			t.Fatal(err)
+		}
+		key := newTerminalKey(94)
+		nonce := make([]byte, clientstream.BrowserNonceSize)
+		h := sshHeader(uuidOf(93))
+		msg, err := clientstream.BrowserAuthMessage(nonce, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan bool, 2)
+		for _, priv := range []ed25519.PrivateKey{key.priv, testKey(98)} {
+			hello := &controlv1.BrowserHello{TerminalKeyId: key.keyID, Signature: ed25519.Sign(priv, msg), Header: h}
+			go func() {
+				_, ok := r.dir.verifyBrowserArrival(t.Context(), hello, nonce)
+				result <- ok
+			}()
+		}
+		synctest.Wait()
+		if err := r.replaceTerminal(empty); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(result) != 0 {
+			t.Fatal("refused before the key arrived")
+		}
+		r.dir.setTerminalKey(terminalKeyRec{keyID: key.keyID, pub: key.priv.Public().(ed25519.PublicKey), expiresAt: time.Now().Add(time.Hour)}, time.Now())
+		r.dir.mu.Lock()
+		close(r.dir.terminalUpdated)
+		r.dir.terminalUpdated = make(chan struct{})
+		r.dir.mu.Unlock()
+		synctest.Wait()
+		if len(result) != 1 || !<-result {
+			t.Fatal("expected only the valid hello to proceed")
+		}
+		if <-result {
+			t.Fatal("bad signature accepted")
+		}
+	})
 }

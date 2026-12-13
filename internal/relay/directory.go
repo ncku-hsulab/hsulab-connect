@@ -38,7 +38,9 @@ type directory struct {
 	pendingRemovals map[string]map[string]pendingRemoval
 	// terminalKeys holds the live browser terminal keys by key ID (PROTOCOL.md 12.8).
 	terminalKeys map[string]terminalKeyRec
-	lastSeq      uint64
+	// Only the independent terminal edge receives periodic snapshots.
+	terminalUpdated chan struct{}
+	lastSeq         uint64
 }
 
 // pendingRemoval is an account removal waiting for the machine's AccountRemovalResult.
