@@ -24,7 +24,7 @@ type Config struct {
 	// TLSAddr is the TCP listen address. It serves hsulab-connect/1 (yamux) and the WebSocket
 	// path /v1/ws, split by ALPN on the same port.
 	TLSAddr string
-	// TraefikAddr is the plain-HTTP listener for HTTP_ROUTE requests from Traefik (ClusterIP).
+	// TraefikAddr opts into the legacy HTTP_ROUTE listener. Connect 2 uses hsulab-edge.
 	TraefikAddr string
 	// InternalAddr serves the metrics query and live endpoints to connect-api (mTLS).
 	InternalAddr string
@@ -108,7 +108,6 @@ func DefaultConfig() Config {
 	return Config{
 		QUICAddr:             ":443",
 		TLSAddr:              ":443",
-		TraefikAddr:          ":8080",
 		InternalAddr:         ":8443",
 		MetricsAddr:          ":9100",
 		MaxStreamsPerMachine: transport.MaxConcurrentStreamsPerMachine,
@@ -244,11 +243,16 @@ func parseTrustedCIDRs(raw string) ([]netip.Prefix, error) {
 // Validate checks the configuration. Errors name the setting and never include secrets.
 func (c Config) Validate() error {
 	for name, addr := range map[string]string{
-		"QUIC_ADDR": c.QUICAddr, "TLS_ADDR": c.TLSAddr, "TRAEFIK_ADDR": c.TraefikAddr,
+		"QUIC_ADDR": c.QUICAddr, "TLS_ADDR": c.TLSAddr,
 		"INTERNAL_ADDR": c.InternalAddr, "METRICS_ADDR": c.MetricsAddr,
 	} {
 		if _, _, err := net.SplitHostPort(addr); err != nil {
 			return fmt.Errorf("%s%s: must be host:port: %w", EnvPrefix, name, err)
+		}
+	}
+	if c.TraefikAddr != "" {
+		if _, _, err := net.SplitHostPort(c.TraefikAddr); err != nil {
+			return fmt.Errorf("%sTRAEFIK_ADDR: must be host:port: %w", EnvPrefix, err)
 		}
 	}
 	if err := c.validateBrowser(); err != nil {
@@ -292,7 +296,11 @@ func (c Config) Validate() error {
 		return errors.New(EnvPrefix + "FEED_URL is required")
 	}
 	if c.InsecureInternal {
-		for _, addr := range []string{c.InternalAddr, c.MetricsAddr, c.TraefikAddr} {
+		addrs := []string{c.InternalAddr, c.MetricsAddr}
+		if c.TraefikAddr != "" {
+			addrs = append(addrs, c.TraefikAddr)
+		}
+		for _, addr := range addrs {
 			if !loopbackAddr(addr) {
 				return fmt.Errorf("%sINSECURE_INTERNAL needs loopback listeners, got %q", EnvPrefix, addr)
 			}

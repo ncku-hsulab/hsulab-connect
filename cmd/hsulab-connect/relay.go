@@ -26,14 +26,17 @@ func runRelay(ctx context.Context, getenv func(string) string, stderr io.Writer)
 	if err != nil {
 		return err
 	}
-	browser := "disabled"
+	traefik, browser := "disabled", "disabled"
+	if a := srv.TraefikAddr(); a != nil {
+		traefik = a.String()
+	}
 	if a := srv.BrowserAddr(); a != nil {
 		browser = a.String()
 	}
 	log.Info("relay listening",
 		"quic", srv.QUICAddr().String(),
 		"tls", srv.TLSAddr().String(),
-		"traefik", srv.TraefikAddr().String(),
+		"traefik", traefik,
 		"internal", srv.InternalAddr().String(),
 		"metrics", srv.MetricsAddr().String(),
 		"browser", browser,

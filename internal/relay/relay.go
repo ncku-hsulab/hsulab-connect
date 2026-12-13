@@ -179,9 +179,11 @@ func (r *Relay) bindListeners() error {
 	mux := http.NewServeMux()
 	mux.Handle(transport.WebSocketPath, r.wsLn)
 	r.wsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: routeHeadTimeout}
-	r.routeLn, err = listen(r.cfg.TraefikAddr)
-	if err != nil {
-		return fmt.Errorf("relay: listen traefik: %w", err)
+	if r.cfg.TraefikAddr != "" {
+		r.routeLn, err = listen(r.cfg.TraefikAddr)
+		if err != nil {
+			return fmt.Errorf("relay: listen traefik: %w", err)
+		}
 	}
 	r.intLn, err = r.listenInternal()
 	if err != nil {
@@ -279,9 +281,16 @@ func listenPacket(addr string) (net.PacketConn, error) {
 // Addresses of the bound sockets, for tests and logs.
 func (r *Relay) QUICAddr() net.Addr     { return r.pc.LocalAddr() }
 func (r *Relay) TLSAddr() net.Addr      { return r.rawLn.Addr() }
-func (r *Relay) TraefikAddr() net.Addr  { return r.routeLn.Addr() }
 func (r *Relay) InternalAddr() net.Addr { return r.intLn.Addr() }
 func (r *Relay) MetricsAddr() net.Addr  { return r.metLn.Addr() }
+
+// TraefikAddr is nil when the legacy gateway listener is disabled.
+func (r *Relay) TraefikAddr() net.Addr {
+	if r.routeLn == nil {
+		return nil
+	}
+	return r.routeLn.Addr()
+}
 
 // BrowserAddr is the address of the browser endpoint listener, or nil when it is disabled.
 func (r *Relay) BrowserAddr() net.Addr {
@@ -302,13 +311,16 @@ func (r *Relay) Serve(ctx context.Context) error {
 		r.shutdown()
 		return nil
 	}
-	r.wg.Add(12)
+	r.wg.Add(11)
 	go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.quicLn.Accept) }()
 	go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.tcpLn.Accept) }()
 	go func() { defer r.wg.Done(); r.acceptLoop(ctx, r.wsLn.Accept) }()
 	go func() { defer r.wg.Done(); r.frontLoop() }()
 	go func() { defer r.wg.Done(); r.serveHTTPSafely(r.wsSrv, tls.NewListener(r.wsInner, r.wsTLS())) }()
-	go func() { defer r.wg.Done(); r.serveRoutes(ctx, r.routeLn) }()
+	if r.routeLn != nil {
+		r.wg.Add(1)
+		go func() { defer r.wg.Done(); r.serveRoutes(ctx, r.routeLn) }()
+	}
 	go func() { defer r.wg.Done(); r.serveHTTPSafely(r.intSrv, r.intLn) }()
 	go func() { defer r.wg.Done(); r.serveHTTPSafely(r.metSrv, r.metLn) }()
 	go func() { defer r.wg.Done(); r.runFeed(ctx) }()

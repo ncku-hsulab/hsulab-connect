@@ -47,6 +47,13 @@ func setupMachine(t *testing.T, r *testRelay, id testClientIdentity, machineID, 
 	return &daemon{sess: sess, ctrl: ctrl, in: in, machineID: machineID}
 }
 
+func TestRelayWithoutLegacyIngress(t *testing.T) {
+	r := startRelay(t, func(cfg *Config) { cfg.TraefikAddr = DefaultConfig().TraefikAddr })
+	if r.TraefikAddr() != nil || r.BrowserAddr() != nil {
+		t.Fatal("relay opened a legacy ingress listener by default")
+	}
+}
+
 // setupCLI enrolls a device key and connects a CLI over QUIC.
 func setupCLI(t *testing.T, r *testRelay, id testClientIdentity, owner string) (transport.Session, *inbox) {
 	t.Helper()
