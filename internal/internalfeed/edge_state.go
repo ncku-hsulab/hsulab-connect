@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
@@ -98,14 +97,23 @@ func (h *handler) readEdgeState(ctx context.Context, kind string) (EdgeState, er
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
-	neighbors, err := edgeNeighbors(ctx, q, h.signer, kind)
+	var targets []edgeStateTarget
+	err = visitEdgeGrants(ctx, q, kind, func(n *neighborNode, _ string, routes []*controlv1.MeshRoute) error {
+		// As in disclose, omit an unproven signer and propagate cancellation.
+		// The state endpoint never sends a card or a serialized signer proof.
+		if _, err := n.signerProof(ctx, h.signer); err != nil {
+			return ctx.Err()
+		}
+		targets = append(targets, edgeStateTarget{row: &n.row, routes: routes})
+		return nil
+	})
 	if err != nil {
 		return EdgeState{}, err
 	}
 	now := time.Now()
 	var keys []db.TerminalKey
 	var changes []db.AccessChange
-	if kind == "web-terminal" && len(neighbors) > 0 {
+	if kind == "web-terminal" && len(targets) > 0 {
 		keys, err = q.ListLiveTerminalKeys(ctx, pgtype.Timestamptz{Time: now, Valid: true})
 		if err != nil {
 			return EdgeState{}, err
@@ -118,35 +126,37 @@ func (h *handler) readEdgeState(ctx context.Context, kind string) (EdgeState, er
 	if err := tx.Commit(ctx); err != nil {
 		return EdgeState{}, err
 	}
-	return projectEdgeState(kind, neighbors, keys, changes, now)
+	return projectEdgeState(kind, targets, keys, changes, now)
 }
 
-func projectEdgeState(kind string, neighbors []*controlv1.MeshNeighbor, keys []db.TerminalKey, changes []db.AccessChange, now time.Time) (EdgeState, error) {
+type edgeStateTarget struct {
+	row    *db.MeshNeighborNodesRow
+	routes []*controlv1.MeshRoute
+}
+
+func projectEdgeState(kind string, targets []edgeStateTarget, keys []db.TerminalKey, changes []db.AccessChange, now time.Time) (EdgeState, error) {
 	out := EdgeState{Machines: []EdgeMachine{}, Routes: []EdgeRoute{}, TerminalKeys: []json.RawMessage{}, Changes: []json.RawMessage{}}
 	scope := terminalScope{machines: make(map[string]bool), users: make(map[string]bool), keys: make(map[string]bool), pairs: make(map[[2]string]bool)}
-	// edgeNeighbors already sorts by target and route, validates the card
-	// against the directory, and checks the latest grant for this kind.
-	for _, n := range neighbors {
-		if !n.GetDial() || n.MachineId == "" {
+	// neighborFromHead has matched the signed card, including the owner's
+	// identity and key ID, to this transaction's directory row.
+	for _, target := range targets {
+		n := target.row
+		if n == nil || n.ID == uuid.Nil || len(n.PublicKey) != ed25519.PublicKeySize {
 			return EdgeState{}, errMeshView
 		}
+		id := n.ID.String()
 		switch kind {
 		case "gateway":
-			for _, r := range n.Routes {
-				out.Routes = append(out.Routes, EdgeRoute{ID: r.RouteId, MachineID: n.MachineId, Service: r.Service, Port: r.Port})
+			for _, r := range target.routes {
+				out.Routes = append(out.Routes, EdgeRoute{ID: r.RouteId, MachineID: id, Service: r.Service, Port: r.Port})
 			}
 		case "web-terminal":
-			var proof docs.CardProof
-			if json.Unmarshal(n.CardProof, &proof) != nil || proof.Card.Machine != n.MachineId || proof.Card.Enrollment.KeyID != policy.KeyIDFor(n.PublicKey) {
-				return EdgeState{}, errMeshView
-			}
-			e := proof.Card.Enrollment
-			owner := e.Owner
-			if e.Kind == "LAB" {
+			owner := n.OwnerUserID.String()
+			if n.Kind == "LAB" {
 				owner = ""
 			}
-			out.Machines = append(out.Machines, EdgeMachine{ID: n.MachineId, KeyID: e.KeyID, Owner: owner, PublicKey: policy.EncodeBase64URL(n.PublicKey)})
-			scope.machines[n.MachineId] = true
+			out.Machines = append(out.Machines, EdgeMachine{ID: id, KeyID: policy.KeyIDFor(n.PublicKey), Owner: owner, PublicKey: policy.EncodeBase64URL(n.PublicKey)})
+			scope.machines[id] = true
 		default:
 			return EdgeState{}, errMeshView
 		}

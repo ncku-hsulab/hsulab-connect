@@ -6,13 +6,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // GatewayRoute is an approved attachment and its independently verified
@@ -33,14 +34,70 @@ type GatewayResolver func(context.Context, string) (GatewayRoute, bool)
 // before opening TCP. Several routes can share a machine and port.
 type GatewayDial func(ctx context.Context, route, machine, service string, port uint16) (net.Conn, error)
 
+const (
+	gatewayMachineLimit = 1024
+	gatewayTotalLimit   = 2048
+)
+
+// Requests and sockets have separate limits. Idle sockets and detached
+// Transport dials still consume capacity even after a request has returned.
+type gatewayBudget struct {
+	mu        sync.Mutex
+	byMachine map[string]int
+	total     int
+}
+
+func (b *gatewayBudget) acquire(machine string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.total >= gatewayTotalLimit || b.byMachine[machine] >= gatewayMachineLimit {
+		return false
+	}
+	if b.byMachine == nil {
+		b.byMachine = make(map[string]int)
+	}
+	b.total++
+	b.byMachine[machine]++
+	return true
+}
+
+func (b *gatewayBudget) release(machine string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.total--
+	b.byMachine[machine]--
+	if b.byMachine[machine] == 0 {
+		delete(b.byMachine, machine)
+	}
+}
+
+type gatewayConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *gatewayConn) Close() error {
+	defer c.release()
+	return c.Conn.Close()
+}
+
+type gatewayVersion struct {
+	id string
+	GatewayRoute
+}
+
+type gatewayPool struct {
+	ctx   context.Context
+	proxy *httputil.ReverseProxy
+}
+
 // NewGatewayEdge serves trusted ingress requests after forwardAuth. The
 // handler owns no carrier or network dialer. It cannot fall back to the
 // relay's HTTP_ROUTE path. The caller supplies a private HTTP/1 listener.
 func NewGatewayEdge(resolve GatewayResolver, dial GatewayDial) http.Handler {
-	// Use the relay's public and machine budgets without opening listeners.
-	budgets := newHub(&Relay{cfg: DefaultConfig()})
+	var requests, sockets gatewayBudget
+	var pools sync.Map // gatewayVersion -> *gatewayPool
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Connection", "close")
 		id, err := takeRouteHeader(req.Header)
 		_, trailer := req.Trailer[http.CanonicalHeaderKey(routeHeader)]
 		upgrade := isUpgrade(req)
@@ -62,13 +119,38 @@ func NewGatewayEdge(resolve GatewayResolver, dial GatewayDial) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		p := &pipe{machineID: rt.MachineID, routeID: id, kind: controlv1.StreamHeader_KIND_HTTP_ROUTE}
-		if err := budgets.reservePipe(p); err != nil {
+		if !requests.acquire(rt.MachineID) {
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
-		defer budgets.releasePipe(p)
-		rt.serve(w, req, dial, id, port, upgrade)
+		defer requests.release(rt.MachineID)
+		v := gatewayVersion{id, rt}
+		pool := v.pool(&pools, &sockets, resolve, dial)
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		stop := context.AfterFunc(pool.ctx, cancel)
+		defer stop()
+		if ctx.Err() != nil || rt.approvedPort() != port {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if upgrade {
+			conn, err := v.open(ctx, pool.ctx, &sockets, resolve, dial)
+			if err != nil {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			defer conn.Close()
+			stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			defer stopConn()
+			gatewayUpgrade(ctx, w, req, conn)
+			return
+		}
+		if req.Body != nil && req.Body != http.NoBody {
+			stopBody := context.AfterFunc(ctx, func() { _ = req.Body.Close() })
+			defer stopBody()
+		}
+		pool.proxy.ServeHTTP(w, req.WithContext(ctx))
 	})
 }
 
@@ -87,44 +169,91 @@ func (rt GatewayRoute) approvedPort() uint16 {
 	}
 }
 
-func (rt GatewayRoute) serve(w http.ResponseWriter, req *http.Request, dial GatewayDial, route string, port uint16, upgrade bool) {
-	ctx, cancel := context.WithCancel(req.Context())
+// A transport may dial after the initiating request has gone away. Check
+// both the attachment and its generation before and after the overlay dial.
+func (v gatewayVersion) open(parent, lifetime context.Context, sockets *gatewayBudget, resolve GatewayResolver, dial GatewayDial) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(parent, helloTimeout)
 	defer cancel()
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-rt.Done:
-			cancel()
-		}
-	}()
-	dialCtx, stopDial := context.WithTimeout(ctx, helloTimeout)
-	conn, err := dial(dialCtx, route, rt.MachineID, rt.Service.Name, port)
-	expired := dialCtx.Err() != nil
-	stopDial()
-	if conn != nil {
-		defer conn.Close()
-	}
-	if err != nil || conn == nil || expired || ctx.Err() != nil || rt.approvedPort() != port {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(lifetime, cancel)
 	defer stop()
-	if upgrade {
-		gatewayUpgrade(ctx, w, req, conn)
-		return
+	valid := func() bool {
+		rt, ok := resolve(ctx, v.id)
+		return ok && rt == v.GatewayRoute && rt.approvedPort() != 0 && ctx.Err() == nil && lifetime.Err() == nil
 	}
-	// A canceled upload must unblock even if Traefik has not finished
-	// sending its body. A normal response can stream without a deadline.
-	if req.Body != nil && req.Body != http.NoBody {
-		stopBody := context.AfterFunc(ctx, func() { _ = req.Body.Close() })
-		defer stopBody()
+	port := v.approvedPort()
+	if port == 0 || !valid() || !sockets.acquire(v.MachineID) {
+		return nil, net.ErrClosed
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(targetHeadTimeout))
-	forwardRoutePlain(w, req, conn, func(body io.Reader) {
-		_ = conn.SetReadDeadline(time.Time{})
-		_, _ = io.Copy(w, body)
-	})
+	conn, err := dial(ctx, v.id, v.MachineID, v.Service.Name, port)
+	if err != nil || conn == nil || !valid() {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		sockets.release(v.MachineID)
+		return nil, net.ErrClosed
+	}
+	return &gatewayConn{Conn: conn, release: sync.OnceFunc(func() { sockets.release(v.MachineID) })}, nil
+}
+
+func (v gatewayVersion) pool(pools *sync.Map, sockets *gatewayBudget, resolve GatewayResolver, dial GatewayDial) *gatewayPool {
+	if p, ok := pools.Load(v); ok {
+		return p.(*gatewayPool)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	transport := &http.Transport{
+		DialContext: func(parent context.Context, _, _ string) (net.Conn, error) {
+			return v.open(parent, ctx, sockets, resolve, dial)
+		},
+		DisableCompression:     true,
+		MaxIdleConns:           32,
+		MaxIdleConnsPerHost:    32,
+		IdleConnTimeout:        30 * time.Second,
+		ResponseHeaderTimeout:  targetHeadTimeout,
+		MaxResponseHeaderBytes: routeHeadLimit,
+	}
+	pool := &gatewayPool{ctx: ctx, proxy: &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite:   rewriteGatewayRequest,
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				return net.ErrClosed
+			}
+			cookies := resp.Header.Values("Set-Cookie")
+			resp.Header.Del("Set-Cookie")
+			for _, c := range cookies {
+				resp.Header.Add("Set-Cookie", hostOnlyCookie(c))
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		},
+	}}
+	if p, loaded := pools.LoadOrStore(v, pool); loaded {
+		cancel()
+		return p.(*gatewayPool)
+	}
+	go func() {
+		<-v.Done
+		cancel()
+		transport.CloseIdleConnections()
+		pools.Delete(v)
+	}()
+	return pool
+}
+
+// The transport never resolves this placeholder. Each route version owns a
+// private pool, while the visitor's Host and authentication stay per request.
+func rewriteGatewayRequest(r *httputil.ProxyRequest) {
+	r.Out.URL.Scheme, r.Out.URL.Host = "http", "gateway.invalid"
+	r.Out.URL.User = nil
+	r.Out.URL.RawQuery = r.In.URL.RawQuery
+	r.Out.Host = r.In.Host
+	for _, key := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		if values := r.In.Header.Values(key); len(values) > 0 && !containsToken(r.In.Header.Get("Connection"), key) {
+			r.Out.Header[key] = values
+		}
+	}
 }
 
 // Hijacked connections outlive net/http's request handling and must be

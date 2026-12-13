@@ -19,45 +19,49 @@ var errEdgeState = errors.New("invalid ingress scope")
 // unrelated additions and ordinary refreshes.
 type edgeRoutes struct {
 	mu     sync.RWMutex
-	routes map[string]GatewayRoute
-	stops  map[string]chan struct{}
+	routes map[string]edgeAttachment
+}
+
+// The channel is also the HTTP pool generation. Keep its writable end
+// alongside its immutable target so the two cannot drift on a refresh.
+type edgeAttachment struct {
+	GatewayRoute
+	stop chan struct{}
 }
 
 func (e *edgeRoutes) resolve(_ context.Context, id string) (GatewayRoute, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	rt, ok := e.routes[id]
-	return rt, ok
+	return rt.GatewayRoute, ok
 }
 
 func (e *edgeRoutes) replace(routes []internalfeed.EdgeRoute) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	stops := make(map[string]chan struct{}, len(routes))
-	next := make(map[string]GatewayRoute, len(routes))
+	next := make(map[string]edgeAttachment, len(routes))
 	for _, m := range routes {
 		if m.ID == "" || next[m.ID].Done != nil {
 			return errEdgeState
 		}
 		rt := GatewayRoute{MachineID: m.MachineID, Service: policy.Service{Name: m.Service, Port: int(m.Port), Protocol: "HTTP", PublicRoute: true}, Port: m.Port}
 		if old, ok := e.routes[m.ID]; ok && old.MachineID == rt.MachineID && old.Service == rt.Service && old.Port == rt.Port {
-			rt = old
-			stops[m.ID] = e.stops[m.ID]
-		} else {
-			stops[m.ID] = make(chan struct{})
-			rt.Done = stops[m.ID]
+			next[m.ID] = old
+			continue
 		}
+		stop := make(chan struct{})
+		rt.Done = stop
 		if rt.approvedPort() == 0 {
 			return errEdgeState
 		}
-		next[m.ID] = rt
+		next[m.ID] = edgeAttachment{GatewayRoute: rt, stop: stop}
 	}
 	for id, old := range e.routes {
 		if next[id].Done != old.Done {
-			close(e.stops[id])
+			close(old.stop)
 		}
 	}
-	e.routes, e.stops = next, stops
+	e.routes = next
 	return nil
 }
 

@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
@@ -63,8 +62,8 @@ func TestEdgeStateProjection(t *testing.T) {
 	m, u, other := uuid.New(), uuid.New(), uuid.New()
 	pub := sha256.Sum256([]byte("machine"))
 	keyID := policy.KeyIDFor(pub[:])
-	proof, _ := json.Marshal(docs.CardProof{Card: docs.Card{Machine: m.String(), Enrollment: docs.Enrollment{Owner: u.String(), KeyID: keyID}}})
-	neighbors := []*controlv1.MeshNeighbor{{MachineId: m.String(), Dial: true, PublicKey: pub[:], CardProof: proof, SignerProof: []byte("private"), Routes: []*controlv1.MeshRoute{{RouteId: "http-route", Service: "app", Port: 8080}}}}
+	row := db.MeshNeighborNodesRow{ID: m, Kind: "PERSONAL", OwnerUserID: u, PublicKey: pub[:], Envelope: []byte("private")}
+	targets := []edgeStateTarget{{row: &row, routes: []*controlv1.MeshRoute{{RouteId: "http-route", Service: "app", Port: 8080}}}}
 	live := db.TerminalKey{MachineID: m, UserID: u, KeyID: "terminal", ExpiresAt: ts(now.Add(time.Hour)), OpenUntil: ts(now), Document: []byte("private"), Sid: "private"}
 	stale, revoked, unrelated := live, live, live
 	stale.KeyID, stale.ExpiresAt = "stale", ts(now)
@@ -90,11 +89,11 @@ func TestEdgeStateProjection(t *testing.T) {
 		changes[i].FeedSeq = int64(i + 1)
 		changes[i].ServerTime = ts(now)
 	}
-	gw, err := projectEdgeState("gateway", neighbors, keys, changes, now)
+	gw, err := projectEdgeState("gateway", targets, keys, changes, now)
 	if err != nil || len(gw.Routes) != 1 || gw.Routes[0] != (EdgeRoute{ID: "http-route", MachineID: m.String(), Service: "app", Port: 8080}) || len(gw.Machines)+len(gw.TerminalKeys)+len(gw.Changes) != 0 {
 		t.Fatal("gateway scope")
 	}
-	term, err := projectEdgeState("web-terminal", neighbors, keys, changes, now)
+	term, err := projectEdgeState("web-terminal", targets, keys, changes, now)
 	if err != nil || len(term.Routes) != 0 || len(term.Machines) != 1 || term.Machines[0] != (EdgeMachine{ID: m.String(), Owner: u.String(), PublicKey: policy.EncodeBase64URL(pub[:]), KeyID: keyID}) || len(term.TerminalKeys) != 1 || len(term.Changes) != 6 {
 		t.Fatal("terminal scope")
 	}
@@ -106,6 +105,15 @@ func TestEdgeStateProjection(t *testing.T) {
 	}
 	if !bytes.Contains(term.TerminalKeys[0], []byte(`"kind":"terminal_key"`)) || !bytes.Contains(term.Changes[0], []byte(`"kind":"access_change"`)) {
 		t.Fatal("missing snapshot envelope")
+	}
+	row.Kind = "LAB"
+	lab, err := projectEdgeState("web-terminal", targets, nil, nil, now)
+	if err != nil || len(lab.Machines) != 1 || lab.Machines[0].Owner != "" {
+		t.Fatal("LAB machine exposed its enrolling administrator")
+	}
+	row.PublicKey = nil
+	if _, err := projectEdgeState("web-terminal", targets, nil, nil, now); err == nil {
+		t.Fatal("missing machine key accepted")
 	}
 	empty, err := projectEdgeState("web-terminal", nil, keys, changes, now)
 	raw, _ = json.Marshal(empty)

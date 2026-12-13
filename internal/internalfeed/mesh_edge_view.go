@@ -104,9 +104,31 @@ func edgeTargets(ctx context.Context, q *db.Queries, kind string) ([]edgeTarget,
 }
 
 func edgeNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client, kind string) ([]*controlv1.MeshNeighbor, error) {
+	var out []*controlv1.MeshNeighbor
+	err := visitEdgeGrants(ctx, q, kind, func(n *neighborNode, grant string, routes []*controlv1.MeshRoute) error {
+		card, err := n.disclose(ctx, client, grant, true)
+		if err != nil {
+			return err
+		}
+		if card != nil {
+			card.MachineId = n.row.ID.String()
+			card.Routes = routes
+			out = append(out, card)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Both projections check the live directory, head, grant and route scope.
+// The visitor must also require a current signer proof before disclosure.
+func visitEdgeGrants(ctx context.Context, q *db.Queries, kind string, visit func(*neighborNode, string, []*controlv1.MeshRoute) error) error {
 	targets, err := edgeTargets(ctx, q, kind)
 	if err != nil || len(targets) == 0 {
-		return nil, err
+		return err
 	}
 	ids := make([]uuid.UUID, len(targets))
 	for i, t := range targets {
@@ -114,26 +136,19 @@ func edgeNeighbors(ctx context.Context, q *db.Queries, client *meshsigner.Client
 	}
 	nodes, err := nodesByID(ctx, q, ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []*controlv1.MeshNeighbor
 	for _, t := range targets {
 		n := nodes[t.id]
 		grant, routes := t.authorized(n, kind, time.Now())
 		if grant == "" {
 			continue
 		}
-		card, err := n.disclose(ctx, client, grant, true)
-		if err != nil {
-			return nil, err
-		}
-		if card != nil {
-			card.MachineId = t.id.String()
-			card.Routes = routes
-			out = append(out, card)
+		if err := visit(n, grant, routes); err != nil {
+			return err
 		}
 	}
-	return out, nil
+	return ctx.Err()
 }
 
 // Upload permits a single scoped grant per kind. Idle expiry is enforced by

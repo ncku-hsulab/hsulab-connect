@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 )
 
 func edgeRoute(done <-chan struct{}) GatewayRoute {
@@ -35,7 +37,7 @@ func TestGatewayEdgeAdmission(t *testing.T) {
 	handler := NewGatewayEdge(func(_ context.Context, id string) (GatewayRoute, bool) { return rt, id == "app-route" }, func(_ context.Context, route, m, service string, p uint16) (net.Conn, error) {
 		calls++
 		if route != "app-route" || m != good.MachineID || service != good.Service.Name || p != 8080 {
-			t.Fatal("dial did not match the approved route, machine, service and port")
+			t.Error("dial did not match the approved route, machine, service and port")
 		}
 		return nil, net.ErrClosed
 	})
@@ -125,8 +127,8 @@ func TestGatewayEdgeForward(t *testing.T) {
 			}
 			switch mode {
 			case "plain":
-				if !got.Close {
-					t.Fatal("reusable request")
+				if got.Close {
+					t.Fatal("upstream keep-alive disabled")
 				}
 				_, err = io.WriteString(b, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nSet-Cookie: sid=x; Domain=.example; Secure\r\n\r\nok")
 			case "websocket":
@@ -159,6 +161,9 @@ func TestGatewayEdgeForward(t *testing.T) {
 			if mode == "plain" && (w.Code != http.StatusOK || w.Body.String() != "ok" || w.Header().Get("Set-Cookie") != "sid=x; Secure") {
 				t.Fatal("bad plain response")
 			}
+			if mode == "plain" {
+				close(revoked)
+			}
 			if _, err := target.ReadByte(); err != io.EOF {
 				t.Fatalf("target still open: %v", err)
 			}
@@ -185,7 +190,7 @@ func TestGatewayEdgeDialWithdrawal(t *testing.T) {
 			select {
 			case <-ctx.Done():
 			case <-time.After(time.Second):
-				t.Fatal("withdrawal left dial pending")
+				t.Error("withdrawal left dial pending")
 			}
 			// Even a late success must be discarded without sending the request.
 			return a, nil
@@ -195,5 +200,99 @@ func TestGatewayEdgeDialWithdrawal(t *testing.T) {
 	_ = b.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := bufio.NewReader(b).ReadByte(); err != io.EOF || w.Code != http.StatusServiceUnavailable {
 		t.Fatal("late dial survived route replacement")
+	}
+}
+
+func TestGatewayReuseAndWithdrawal(t *testing.T) {
+	var routes edgeRoutes
+	app := internalfeed.EdgeRoute{ID: "app-route", MachineID: uuid.NewString(), Service: "app", Port: 8080}
+	alias := app
+	alias.ID = "second-route"
+	replace := func(next ...internalfeed.EdgeRoute) {
+		t.Helper()
+		if err := routes.replace(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(app, alias)
+	defer replace()
+	var dials atomic.Int32
+	var closed atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(routeHeader) != "" || r.Host != "app.example:9999" || r.RequestURI != "/path?q=1" || r.Header.Get("X-Forwarded-Proto") != "https" {
+			t.Error("route header leaked or public host and path lost")
+		}
+		w.Header().Add("Set-Cookie", "sid=ok; Domain=.example; Secure")
+		w.Header().Add("Set-Cookie", "theme=dark; Path=/")
+		_, _ = io.WriteString(w, strings.Join([]string{r.Header.Get("Authorization"), r.Header.Get("Cookie"), r.Header.Get("X-User")}, ":"))
+	}))
+	upstream.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			closed.Add(1)
+		}
+	}
+	upstream.Start()
+	defer upstream.Close()
+	h := NewGatewayEdge(routes.resolve, func(ctx context.Context, _, _, _ string, _ uint16) (net.Conn, error) {
+		dials.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
+	})
+	visit := func(route, user string, want int32) {
+		t.Helper()
+		req := edgeRequest(t)
+		req.Header.Set(routeHeader, route)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		body := "::"
+		if user != "" {
+			req.Header.Set("Authorization", "Bearer "+user)
+			req.Header.Set("Cookie", "session="+user)
+			req.Header.Set("X-User", user)
+			body = "Bearer " + user + ":session=" + user + ":" + user
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Body.String() != body || dials.Load() != want {
+			t.Fatalf("status %d, identity %q, dials %d, want %q over %d dials", w.Code, w.Body.String(), dials.Load(), body, want)
+		}
+		if cookies := w.Header().Values("Set-Cookie"); len(cookies) != 2 || cookies[0] != "sid=ok; Secure" || cookies[1] != "theme=dark; Path=/" {
+			t.Fatalf("cookies %v", cookies)
+		}
+	}
+	visit(app.ID, "alice", 1)
+	replace(alias, app)
+	visit(app.ID, "bob", 1)
+	visit(app.ID, "", 1)
+	visit(alias.ID, "alice", 2)
+	replace(alias)
+	waitFor(t, time.Second, "revoked idle connection", func() bool { return closed.Load() == 1 })
+	visit(alias.ID, "", 2)
+	replace(app, alias)
+	visit(app.ID, "alice", 3)
+	app.Port++
+	replace(app, alias)
+	waitFor(t, time.Second, "replaced idle connection", func() bool { return closed.Load() == 2 })
+	visit(app.ID, "bob", 4)
+	replace()
+	waitFor(t, time.Second, "all withdrawn connections", func() bool { return closed.Load() == 4 })
+}
+
+func TestGatewayBudgets(t *testing.T) {
+	var b gatewayBudget
+	for _, machine := range []string{"a", "b"} {
+		for range 1024 {
+			if !b.acquire(machine) {
+				t.Fatal("gateway capacity too low")
+			}
+		}
+		if b.acquire(machine) {
+			t.Fatal("exceeded machine limit")
+		}
+	}
+	if b.acquire("c") {
+		t.Fatal("exceeded shared gateway limit")
+	}
+	b.release("a")
+	if !b.acquire("c") {
+		t.Fatal("released capacity unavailable")
 	}
 }
