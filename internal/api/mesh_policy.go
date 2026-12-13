@@ -83,7 +83,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	if head.Version != 0 {
 		// A later draft may shrink a previously signed ingress. Never
 		// restore one the signer removed or add new ports automatically.
-		doc.Grants = edge.narrow(doc.Grants)
+		doc.Grants = edge.nextDraft(doc.Grants, revoked)
 		return doc, nil
 	}
 	doc.Grants = []docs.Grant{}
@@ -162,6 +162,15 @@ func (e meshEdges) draft(now time.Time) []docs.Grant {
 		grants = append(grants, g)
 	}
 	return grants
+}
+
+// Migrated shares keep their original grant IDs. A revoked ID cannot be
+// signed again, even when the signer only edits an unrelated rule.
+func (e meshEdges) nextDraft(grants []docs.Grant, revoked map[string]struct{}) []docs.Grant {
+	return slices.DeleteFunc(e.narrow(grants), func(g docs.Grant) bool {
+		_, removed := revoked[g.ID]
+		return removed
+	})
 }
 
 func (e meshEdges) narrow(grants []docs.Grant) []docs.Grant {
