@@ -1157,6 +1157,111 @@ func (e MachineDetailTransport) Valid() bool {
 	}
 }
 
+// Defines values for MeshNetworkGrantsPorts0.
+const (
+	MeshNetworkGrantsPorts0All MeshNetworkGrantsPorts0 = "all"
+)
+
+// Valid indicates whether the value is a known member of the MeshNetworkGrantsPorts0 enum.
+func (e MeshNetworkGrantsPorts0) Valid() bool {
+	switch e {
+	case MeshNetworkGrantsPorts0All:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MeshNetworkGrantsPorts1Proto.
+const (
+	MeshNetworkGrantsPorts1ProtoTCP MeshNetworkGrantsPorts1Proto = "TCP"
+	MeshNetworkGrantsPorts1ProtoUDP MeshNetworkGrantsPorts1Proto = "UDP"
+)
+
+// Valid indicates whether the value is a known member of the MeshNetworkGrantsPorts1Proto enum.
+func (e MeshNetworkGrantsPorts1Proto) Valid() bool {
+	switch e {
+	case MeshNetworkGrantsPorts1ProtoTCP:
+		return true
+	case MeshNetworkGrantsPorts1ProtoUDP:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MeshNetworkNodesKind.
+const (
+	MeshNetworkNodesKindLAB      MeshNetworkNodesKind = "LAB"
+	MeshNetworkNodesKindPERSONAL MeshNetworkNodesKind = "PERSONAL"
+)
+
+// Valid indicates whether the value is a known member of the MeshNetworkNodesKind enum.
+func (e MeshNetworkNodesKind) Valid() bool {
+	switch e {
+	case MeshNetworkNodesKindLAB:
+		return true
+	case MeshNetworkNodesKindPERSONAL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MeshNetworkSelectorsType.
+const (
+	MeshNetworkSelectorsTypeGateway       MeshNetworkSelectorsType = "gateway"
+	MeshNetworkSelectorsTypeGroup         MeshNetworkSelectorsType = "group"
+	MeshNetworkSelectorsTypeOwnerMachines MeshNetworkSelectorsType = "owner-machines"
+	MeshNetworkSelectorsTypeRole          MeshNetworkSelectorsType = "role"
+	MeshNetworkSelectorsTypeUser          MeshNetworkSelectorsType = "user"
+	MeshNetworkSelectorsTypeWebTerminal   MeshNetworkSelectorsType = "web-terminal"
+)
+
+// Valid indicates whether the value is a known member of the MeshNetworkSelectorsType enum.
+func (e MeshNetworkSelectorsType) Valid() bool {
+	switch e {
+	case MeshNetworkSelectorsTypeGateway:
+		return true
+	case MeshNetworkSelectorsTypeGroup:
+		return true
+	case MeshNetworkSelectorsTypeOwnerMachines:
+		return true
+	case MeshNetworkSelectorsTypeRole:
+		return true
+	case MeshNetworkSelectorsTypeUser:
+		return true
+	case MeshNetworkSelectorsTypeWebTerminal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MeshNetworkTrafficItemsPath.
+const (
+	Direct  MeshNetworkTrafficItemsPath = "direct"
+	Lan     MeshNetworkTrafficItemsPath = "lan"
+	Relay   MeshNetworkTrafficItemsPath = "relay"
+	Unknown MeshNetworkTrafficItemsPath = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the MeshNetworkTrafficItemsPath enum.
+func (e MeshNetworkTrafficItemsPath) Valid() bool {
+	switch e {
+	case Direct:
+		return true
+	case Lan:
+		return true
+	case Relay:
+		return true
+	case Unknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PasskeyLinkDraftRequestKind.
 const (
 	PasskeyLinkDraftRequestKindPASSKEY PasskeyLinkDraftRequestKind = "PASSKEY"
@@ -1489,16 +1594,16 @@ func (e Healthz200JSONResponseBodyOk) Valid() bool {
 
 // Defines values for ListMachinesParamsScope.
 const (
-	All  ListMachinesParamsScope = "all"
-	Mine ListMachinesParamsScope = "mine"
+	ListMachinesParamsScopeAll  ListMachinesParamsScope = "all"
+	ListMachinesParamsScopeMine ListMachinesParamsScope = "mine"
 )
 
 // Valid indicates whether the value is a known member of the ListMachinesParamsScope enum.
 func (e ListMachinesParamsScope) Valid() bool {
 	switch e {
-	case All:
+	case ListMachinesParamsScopeAll:
 		return true
-	case Mine:
+	case ListMachinesParamsScopeMine:
 		return true
 	default:
 		return false
@@ -2897,6 +3002,90 @@ type MeshGroupSummary struct {
 	Version  int64                `json:"version"`
 }
 
+// MeshNetwork defines model for MeshNetwork.
+type MeshNetwork struct {
+	Grants []struct {
+		// Ports all allows TCP, UDP and echo. An empty array means status only.
+		Ports    MeshNetwork_Grants_Ports `json:"ports"`
+		Selector string                   `json:"selector"`
+
+		// Ssh An SSH account scope exists. Account names and actual login authorization remain separate.
+		Ssh bool               `json:"ssh"`
+		To  openapi_types.UUID `json:"to"`
+	} `json:"grants"`
+	Nodes []struct {
+		// Address Signed Mesh IPv4, or null until enrolled.
+		Address *string `json:"address"`
+
+		// CanOpen The existing full detail view is accessible.
+		CanOpen bool                 `json:"canOpen"`
+		Id      openapi_types.UUID   `json:"id"`
+		Kind    MeshNetworkNodesKind `json:"kind"`
+		Name    string               `json:"name"`
+		Online  bool                 `json:"online"`
+
+		// Owner Portal username. Empty for a LAB machine.
+		Owner string `json:"owner"`
+	} `json:"nodes"`
+	Selectors []struct {
+		// Id Opaque identifier within this response.
+		Id    string `json:"id"`
+		Label string `json:"label"`
+
+		// Members Eligible source IDs, possibly gateway or web-terminal. Skip self and for user or role grants skip same-owner personal pairs.
+		Members []string                 `json:"members"`
+		Type    MeshNetworkSelectorsType `json:"type"`
+	} `json:"selectors"`
+}
+
+// MeshNetworkGrantsPorts0 defines model for MeshNetwork.Grants.Ports.0.
+type MeshNetworkGrantsPorts0 string
+
+// MeshNetworkGrantsPorts1 defines model for MeshNetwork.Grants.Ports.1.
+type MeshNetworkGrantsPorts1 = []struct {
+	From  int                          `json:"from"`
+	Proto MeshNetworkGrantsPorts1Proto `json:"proto"`
+	To    int                          `json:"to"`
+}
+
+// MeshNetworkGrantsPorts1Proto defines model for MeshNetwork.Grants.Ports.1.Proto.
+type MeshNetworkGrantsPorts1Proto string
+
+// MeshNetwork_Grants_Ports all allows TCP, UDP and echo. An empty array means status only.
+type MeshNetwork_Grants_Ports struct {
+	union json.RawMessage
+}
+
+// MeshNetworkNodesKind defines model for MeshNetwork.Nodes.Kind.
+type MeshNetworkNodesKind string
+
+// MeshNetworkSelectorsType defines model for MeshNetwork.Selectors.Type.
+type MeshNetworkSelectorsType string
+
+// MeshNetworkTraffic defines model for MeshNetworkTraffic.
+type MeshNetworkTraffic struct {
+	Items []struct {
+		At   time.Time                   `json:"at"`
+		From openapi_types.UUID          `json:"from"`
+		Path MeshNetworkTrafficItemsPath `json:"path"`
+
+		// RxBps Bytes per second received.
+		RxBps   float32 `json:"rxBps"`
+		RxBytes uint64  `json:"rxBytes"`
+
+		// To Machine ID, gateway or web-terminal.
+		To string `json:"to"`
+
+		// TxBps Bytes per second sent.
+		TxBps   float32 `json:"txBps"`
+		TxBytes uint64  `json:"txBytes"`
+	} `json:"items"`
+	Truncated *bool `json:"truncated,omitempty"`
+}
+
+// MeshNetworkTrafficItemsPath defines model for MeshNetworkTraffic.Items.Path.
+type MeshNetworkTrafficItemsPath string
+
 // MetricsSample defines model for MetricsSample.
 type MetricsSample struct {
 	CpuPercent float32 `json:"cpuPercent"`
@@ -3766,6 +3955,68 @@ func (t Envelope_Signatures_Item) MarshalJSON() ([]byte, error) {
 }
 
 func (t *Envelope_Signatures_Item) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsMeshNetworkGrantsPorts0 returns the union data inside the MeshNetwork_Grants_Ports as a MeshNetworkGrantsPorts0
+func (t MeshNetwork_Grants_Ports) AsMeshNetworkGrantsPorts0() (MeshNetworkGrantsPorts0, error) {
+	var body MeshNetworkGrantsPorts0
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromMeshNetworkGrantsPorts0 overwrites any union data inside the MeshNetwork_Grants_Ports as the provided MeshNetworkGrantsPorts0
+func (t *MeshNetwork_Grants_Ports) FromMeshNetworkGrantsPorts0(v MeshNetworkGrantsPorts0) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeMeshNetworkGrantsPorts0 performs a merge with any union data inside the MeshNetwork_Grants_Ports, using the provided MeshNetworkGrantsPorts0
+func (t *MeshNetwork_Grants_Ports) MergeMeshNetworkGrantsPorts0(v MeshNetworkGrantsPorts0) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsMeshNetworkGrantsPorts1 returns the union data inside the MeshNetwork_Grants_Ports as a MeshNetworkGrantsPorts1
+func (t MeshNetwork_Grants_Ports) AsMeshNetworkGrantsPorts1() (MeshNetworkGrantsPorts1, error) {
+	var body MeshNetworkGrantsPorts1
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromMeshNetworkGrantsPorts1 overwrites any union data inside the MeshNetwork_Grants_Ports as the provided MeshNetworkGrantsPorts1
+func (t *MeshNetwork_Grants_Ports) FromMeshNetworkGrantsPorts1(v MeshNetworkGrantsPorts1) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeMeshNetworkGrantsPorts1 performs a merge with any union data inside the MeshNetwork_Grants_Ports, using the provided MeshNetworkGrantsPorts1
+func (t *MeshNetwork_Grants_Ports) MergeMeshNetworkGrantsPorts1(v MeshNetworkGrantsPorts1) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t MeshNetwork_Grants_Ports) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *MeshNetwork_Grants_Ports) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

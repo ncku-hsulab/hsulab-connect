@@ -16,8 +16,9 @@ import (
 // RelayMetrics reads a machine's usage samples from the relay's internal API (PROTOCOL.md 7). The
 // relay keeps samples in memory only, so a relay restart empties them.
 type RelayMetrics struct {
-	base   string
-	client *http.Client
+	network networkFanout
+	base    string
+	client  *http.Client
 }
 
 // NewRelayMetrics returns a client for the relay's internal origin. client should carry the mTLS

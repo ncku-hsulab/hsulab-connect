@@ -258,6 +258,42 @@ paths:
         "422": {$ref: "#/components/responses/Unprocessable"}
         default: {$ref: "#/components/responses/Error"}
 
+  /mesh-network:
+    get:
+      tags: [machines]
+      operationId: getMeshNetwork
+      summary: Show the configured network to every authenticated member without granting access.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Non-removed machines, inbound grants and shared source selectors.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MeshNetwork"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        default: {$ref: "#/components/responses/Error"}
+
+  /mesh-network/live:
+    get:
+      tags: [reports]
+      operationId: streamMeshNetwork
+      summary: Watch the latest per-peer network observations without recording history.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Traffic events. Each data field is a JSON MeshNetworkTraffic object.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        default: {$ref: "#/components/responses/Error"}
+
   /mesh-groups:
     get:
       tags: [machines]
@@ -2360,6 +2396,78 @@ components:
                 properties:
                   pointer: {type: string}
                   code: {type: string}
+
+    MeshNetwork:
+      type: object
+      required: [nodes, selectors, grants]
+      properties:
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [id, name, owner, kind, online, address, canOpen]
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+              owner: {type: string, description: "Portal username. Empty for a LAB machine."}
+              kind: {type: string, enum: [PERSONAL, LAB]}
+              online: {type: boolean}
+              address: {type: [string, "null"], description: "Signed Mesh IPv4, or null until enrolled."}
+              canOpen: {type: boolean, description: "The existing full detail view is accessible."}
+        selectors:
+          type: array
+          items:
+            type: object
+            required: [id, type, label, members]
+            properties:
+              id: {type: string, description: "Opaque identifier within this response."}
+              type: {type: string, enum: [owner-machines, user, role, group, gateway, web-terminal]}
+              label: {type: string}
+              members:
+                type: array
+                description: "Eligible source IDs, possibly gateway or web-terminal. Skip self and for user or role grants skip same-owner personal pairs."
+                items: {type: string}
+        grants:
+          type: array
+          items:
+            type: object
+            required: [to, selector, ports, ssh]
+            properties:
+              to: {type: string, format: uuid}
+              selector: {type: string}
+              ssh: {type: boolean, description: "An SSH account scope exists. Account names and actual login authorization remain separate."}
+              ports:
+                description: "all allows TCP, UDP and echo. An empty array means status only."
+                oneOf:
+                  - {type: string, enum: [all]}
+                  - type: array
+                    items:
+                      type: object
+                      required: [proto, from, to]
+                      properties:
+                        proto: {type: string, enum: [TCP, UDP]}
+                        from: {type: integer, minimum: 1, maximum: 65535}
+                        to: {type: integer, minimum: 1, maximum: 65535}
+
+    MeshNetworkTraffic:
+      type: object
+      required: [items]
+      properties:
+        truncated: {type: boolean}
+        items:
+          type: array
+          items:
+            type: object
+            required: [from, to, path, txBps, rxBps, txBytes, rxBytes, at]
+            properties:
+              from: {type: string, format: uuid}
+              to: {type: string, description: "Machine ID, gateway or web-terminal."}
+              path: {type: string, enum: [lan, direct, relay, unknown]}
+              txBps: {type: number, minimum: 0, description: "Bytes per second sent."}
+              rxBps: {type: number, minimum: 0, description: "Bytes per second received."}
+              txBytes: {type: integer, minimum: 0, format: uint64}
+              rxBytes: {type: integer, minimum: 0, format: uint64}
+              at: {type: string, format: date-time}
 
     MeshGroupSummary:
       type: object

@@ -39,7 +39,9 @@ func (r *Relay) handleReport(c *carrier, env *controlv1.Envelope) {
 		if sampleOverflow(body.Metrics) {
 			r.metrics.limitDrops.Inc(limitSampleFields)
 		}
-		r.meta.ingest(id, sampleFromProto(body.Metrics), time.Now())
+		now := time.Now()
+		r.meta.ingest(id, sampleFromProto(body.Metrics), now)
+		r.hub.ingestTraffic(c, body.Metrics.GetMeshTraffic(), now)
 		return
 	case *controlv1.Envelope_RouteState:
 		entries := make([]map[string]any, 0, len(body.RouteState.GetRoutes()))

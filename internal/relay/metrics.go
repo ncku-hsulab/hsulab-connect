@@ -3,8 +3,6 @@ package relay
 import (
 	"sync"
 	"time"
-
-	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // Metrics retention and sampling (design section 1, telemetry): one sample per machine every 60 s,
@@ -204,9 +202,4 @@ func metricsModeInterval(watching bool) uint32 {
 		return metricsLiveMS
 	}
 	return metricsIdleMS
-}
-
-// metricsModeEnvelopeFor builds the MetricsMode message for a machine's watcher state.
-func metricsModeEnvelopeFor(watching bool) *controlv1.Envelope {
-	return metricsModeEnvelope(metricsModeInterval(watching))
 }

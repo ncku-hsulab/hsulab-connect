@@ -212,9 +212,7 @@ func (r *Relay) catchUp(c *carrier) {
 	for _, cmd := range cmds {
 		_ = c.send(commandEnvelope(cmd))
 	}
-	if r.meta.watching(id) {
-		_ = c.send(metricsModeEnvelope(metricsLiveMS))
-	}
+	r.sendMetricsMode(c, true)
 	// The replay is whole (PROTOCOL.md 12.25). The AccessView above may follow on its own; it is not part of it.
 	if err := c.send(&controlv1.Envelope{Body: &controlv1.Envelope_ReplayComplete{ReplayComplete: &controlv1.ReplayComplete{
 		FeedSeq: feedSeq,
@@ -223,9 +221,22 @@ func (r *Relay) catchUp(c *carrier) {
 	}
 }
 
-// metricsModeEnvelope builds a MetricsMode message.
-func metricsModeEnvelope(intervalMS uint32) *controlv1.Envelope {
-	return &controlv1.Envelope{Body: &controlv1.Envelope_MetricsMode{MetricsMode: &controlv1.MetricsMode{IntervalMs: intervalMS}}}
+// The watchdog serializes transitions for a carrier. Reading both subscriptions
+// here prevents a late watch cancellation from overriding a newer viewer.
+func (r *Relay) sendMetricsMode(c *carrier, initial bool) {
+	r.hub.mu.Lock()
+	ms := r.hub.machines[c.machineID]
+	active := ms != nil && ms.active == c
+	mesh := r.hub.traffic != nil
+	r.hub.mu.Unlock()
+	if !active {
+		return
+	}
+	live := mesh || r.meta.watching(c.machineID)
+	if initial && !live {
+		return
+	}
+	_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_MetricsMode{MetricsMode: &controlv1.MetricsMode{IntervalMs: metricsModeInterval(live), MeshWatch: mesh}}})
 }
 
 // goodbye sends Goodbye with a reason and closes the carrier.
@@ -293,6 +304,8 @@ func (r *Relay) watchCarrier(ctx context.Context, c *carrier) {
 			return
 		case <-c.sess.Done():
 			return
+		case <-c.modeWake:
+			r.sendMetricsMode(c, false)
 		case <-ping.C:
 			nonce++
 			c.pinged(nonce, time.Now())
