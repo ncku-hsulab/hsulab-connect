@@ -76,6 +76,27 @@ func TestMeshEdgeMigration(t *testing.T) {
 	}
 }
 
+func TestMeshNextDraftOmitsOnlyRevokedIDs(t *testing.T) {
+	user := docs.Grantee{Type: "user", ID: "member"}
+	previous := []docs.Grant{
+		{ID: "migrated", Grantee: user},
+		{ID: "independent", Grantee: user},
+		{ID: "other", Grantee: docs.Grantee{Type: "role", ID: "team"}},
+	}
+	scope := meshEdges{}
+	next := scope.nextDraft(previous, map[string]struct{}{"migrated": {}})
+	if len(next) != 2 || next[0].ID != "independent" || next[1].ID != "other" {
+		t.Fatal("revoked grant survived or another grant was removed")
+	}
+	if previous[0].ID != "migrated" || previous[2].ID != "other" {
+		t.Fatal("draft mutated the signed policy")
+	}
+	empty := scope.nextDraft(previous[:1], map[string]struct{}{"migrated": {}})
+	if empty == nil || len(empty) != 0 {
+		t.Fatal("the final revocation must leave an explicit empty grant list")
+	}
+}
+
 func TestMeshEdgeNoImplicitSSH(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	expired := policy.NewTimestamp(now)
