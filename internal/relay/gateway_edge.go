@@ -34,53 +34,6 @@ type GatewayResolver func(context.Context, string) (GatewayRoute, bool)
 // before opening TCP. Several routes can share a machine and port.
 type GatewayDial func(ctx context.Context, route, machine, service string, port uint16) (net.Conn, error)
 
-const (
-	gatewayMachineLimit = 1024
-	gatewayTotalLimit   = 2048
-)
-
-// Requests and sockets have separate limits. Idle sockets and detached
-// Transport dials still consume capacity even after a request has returned.
-type gatewayBudget struct {
-	mu        sync.Mutex
-	byMachine map[string]int
-	total     int
-}
-
-func (b *gatewayBudget) acquire(machine string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.total >= gatewayTotalLimit || b.byMachine[machine] >= gatewayMachineLimit {
-		return false
-	}
-	if b.byMachine == nil {
-		b.byMachine = make(map[string]int)
-	}
-	b.total++
-	b.byMachine[machine]++
-	return true
-}
-
-func (b *gatewayBudget) release(machine string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.total--
-	b.byMachine[machine]--
-	if b.byMachine[machine] == 0 {
-		delete(b.byMachine, machine)
-	}
-}
-
-type gatewayConn struct {
-	net.Conn
-	release func()
-}
-
-func (c *gatewayConn) Close() error {
-	defer c.release()
-	return c.Conn.Close()
-}
-
 type gatewayVersion struct {
 	id string
 	GatewayRoute
@@ -95,7 +48,6 @@ type gatewayPool struct {
 // handler owns no carrier or network dialer. It cannot fall back to the
 // relay's HTTP_ROUTE path. The caller supplies a private HTTP/1 listener.
 func NewGatewayEdge(resolve GatewayResolver, dial GatewayDial) http.Handler {
-	var requests, sockets gatewayBudget
 	var pools sync.Map // gatewayVersion -> *gatewayPool
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		id, err := takeRouteHeader(req.Header)
@@ -119,13 +71,8 @@ func NewGatewayEdge(resolve GatewayResolver, dial GatewayDial) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if !requests.acquire(rt.MachineID) {
-			http.Error(w, "busy", http.StatusServiceUnavailable)
-			return
-		}
-		defer requests.release(rt.MachineID)
 		v := gatewayVersion{id, rt}
-		pool := v.pool(&pools, &sockets, resolve, dial)
+		pool := v.pool(&pools, resolve, dial)
 		ctx, cancel := context.WithCancel(req.Context())
 		defer cancel()
 		stop := context.AfterFunc(pool.ctx, cancel)
@@ -135,7 +82,7 @@ func NewGatewayEdge(resolve GatewayResolver, dial GatewayDial) http.Handler {
 			return
 		}
 		if upgrade {
-			conn, err := v.open(ctx, pool.ctx, &sockets, resolve, dial)
+			conn, err := v.open(ctx, pool.ctx, resolve, dial)
 			if err != nil {
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
@@ -171,7 +118,7 @@ func (rt GatewayRoute) approvedPort() uint16 {
 
 // A transport may dial after the initiating request has gone away. Check
 // both the attachment and its generation before and after the overlay dial.
-func (v gatewayVersion) open(parent, lifetime context.Context, sockets *gatewayBudget, resolve GatewayResolver, dial GatewayDial) (net.Conn, error) {
+func (v gatewayVersion) open(parent, lifetime context.Context, resolve GatewayResolver, dial GatewayDial) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(parent, helloTimeout)
 	defer cancel()
 	stop := context.AfterFunc(lifetime, cancel)
@@ -181,7 +128,7 @@ func (v gatewayVersion) open(parent, lifetime context.Context, sockets *gatewayB
 		return ok && rt == v.GatewayRoute && rt.approvedPort() != 0 && ctx.Err() == nil && lifetime.Err() == nil
 	}
 	port := v.approvedPort()
-	if port == 0 || !valid() || !sockets.acquire(v.MachineID) {
+	if port == 0 || !valid() {
 		return nil, net.ErrClosed
 	}
 	conn, err := dial(ctx, v.id, v.MachineID, v.Service.Name, port)
@@ -189,20 +136,19 @@ func (v gatewayVersion) open(parent, lifetime context.Context, sockets *gatewayB
 		if conn != nil {
 			_ = conn.Close()
 		}
-		sockets.release(v.MachineID)
 		return nil, net.ErrClosed
 	}
-	return &gatewayConn{Conn: conn, release: sync.OnceFunc(func() { sockets.release(v.MachineID) })}, nil
+	return conn, nil
 }
 
-func (v gatewayVersion) pool(pools *sync.Map, sockets *gatewayBudget, resolve GatewayResolver, dial GatewayDial) *gatewayPool {
+func (v gatewayVersion) pool(pools *sync.Map, resolve GatewayResolver, dial GatewayDial) *gatewayPool {
 	if p, ok := pools.Load(v); ok {
 		return p.(*gatewayPool)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &http.Transport{
 		DialContext: func(parent context.Context, _, _ string) (net.Conn, error) {
-			return v.open(parent, ctx, sockets, resolve, dial)
+			return v.open(parent, ctx, resolve, dial)
 		},
 		DisableCompression:     true,
 		MaxIdleConns:           32,
