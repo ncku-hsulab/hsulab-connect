@@ -19,9 +19,14 @@ func (h *hub) sendToMachine(machineID string, env *controlv1.Envelope) error {
 	return c.send(env)
 }
 
-// setMetricsMode tells the active carrier which sampling interval to use.
-func (h *hub) setMetricsMode(machineID string, watching bool) {
-	_ = h.sendToMachine(machineID, metricsModeEnvelopeFor(watching))
+// wakeMetrics never waits for a control frame write or queues obsolete modes.
+func (c *carrier) wakeMetrics() {
+	if c != nil {
+		select {
+		case c.modeWake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // enqueueCommand adds a pending command unless one with the same ID is already queued.

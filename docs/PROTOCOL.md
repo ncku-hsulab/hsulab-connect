@@ -3610,3 +3610,33 @@ Run that image twice with distinct identities and the role-specific
 environment above. The image contains no CLI, daemon, migration files or
 deployment keys. The default image remains the API and relay. Keep public
 routes on the current service until ingress and SSH acceptance is complete.
+
+### Live network observations (approved 2026-12-14)
+
+While the map is watched, the existing authenticated control connection carries MetricsMode.mesh_watch=true with interval_ms=2000. Metrics.mesh_traffic reports peer_id (node UUID, gateway or web-terminal), path (lan, direct, relay, unknown), tx_bytes, rx_bytes, tx_bps and rx_bps (bytes per second). The reporter comes from the authenticated carrier. Counters describe a link lifetime. They cannot authorize any action. Unsupported clients omit observations. Do not store this field in history. The internal mTLS endpoint GET /internal/mesh-network/live supplies SSE traffic snapshots of online pairs to the authenticated API. The timestamp is assigned by the relay. Do not forward credentials, payloads, endpoints or login names. All signed-in members may inspect network links and their live usage, without changing access to SSH, signing or management operations.
+
+### Member network map (approved 2026-12-14)
+
+GET /api/v1/mesh-network returns the non-removed machine directory and configured
+inbound scopes to every authenticated active member. This read-only projection is
+separate from machine detail, membership administration, and daemon discovery.
+It confers no access, and it never includes SSH login names, key material, LAN
+endpoints, signed documents, or group salts. The earlier group roster restriction
+continues for the management API and daemon proofs. Members may now inspect
+the eligible group machines in this map.
+
+Each node includes its name, kind, owner username (empty for LAB), presence,
+signed Mesh IPv4 address (null without a current matching enrollment), and whether
+this viewer can open the existing full detail. Each grant points from a shared
+selector to one target. A selector's members are source machine IDs, or the
+logical ingress ID gateway or web-terminal. Omit self-links and, for user and role
+selectors, same-owner personal pairs (covered by owner-machines). Group selectors
+require signed opt-in at both ends. Ports are "all" or inclusive protocol ranges,
+with an empty list denoting status only. SSH remains independently authorized.
+The view shows configuration, not a prediction of connection success. Endpoints
+enforce idle expiry, identity checks and current proofs.
+
+GET /api/v1/mesh-network/live sends traffic SSEs for the signed-in member while
+watching. Each event's items contain only the authenticated reporter, peer,
+path, byte rates, cumulative counters and observation time. No additional
+history is retained.

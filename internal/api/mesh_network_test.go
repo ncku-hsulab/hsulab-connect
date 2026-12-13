@@ -1,0 +1,124 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
+)
+
+func TestNetworkPersonalSelectors(t *testing.T) {
+	now := time.Now()
+	owner, role, a, b, lab, empty := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	rows := []db.ListMachineSummariesRow{
+		{ID: a, Kind: "PERSONAL", OwnerUserID: owner, OwnerUsername: "owner", Online: true},
+		{ID: b, Kind: "PERSONAL", OwnerUserID: owner, OwnerUsername: "owner"},
+		{ID: lab, Kind: "LAB", OwnerUserID: owner, OwnerUsername: "must-not-be-owner"},
+		{ID: empty, Kind: "PERSONAL", OwnerUserID: uuid.New()},
+	}
+	roles := []db.DirectoryRole{{ID: role, Name: "researchers"}}
+	grants := []docs.Grant{
+		{ID: "via-user", Grantee: docs.Grantee{Type: "user", ID: owner.String(), ChainRootKeyID: "root-key"}, Ports: docs.Ports{All: true}, DeviceKey: "device-key-a", SSHAccounts: []string{"private-account"}},
+		{ID: "via-role", Grantee: docs.Grantee{Type: "role", ID: role.String()}, Ports: docs.Ports{Ranges: []docs.Range{}}},
+		{ID: "stale", Grantee: docs.Grantee{Type: "user", ID: owner.String(), ChainRootKeyID: "stale-root"}, Ports: docs.Ports{All: true}},
+		{ID: "terminal", Grantee: docs.Grantee{Type: "web-terminal"}, Ports: docs.Ports{Ranges: []docs.Range{terminalPort}}, SSHAccounts: []string{"private-account"}},
+	}
+	heads := map[uuid.UUID]internalfeed.NetworkHead{
+		a:   {DeviceKey: "device-key-a", Root: "root-key", Address: "10.77.1.10", Roles: []uuid.UUID{role}},
+		b:   {DeviceKey: "device-key-b", Root: "root-key", Address: "10.77.1.11"},
+		lab: {DeviceKey: "device-key-lab", Roles: []uuid.UUID{role}, Address: "10.77.1.12", Grants: grants},
+	}
+	out := projectNetwork(principal{UserID: owner}, now, rows, nil, heads, roles, nil)
+	if len(out.Nodes) != 4 || len(out.Grants) != 3 || len(out.Selectors) != 3 {
+		t.Fatal("unexpected graph")
+	}
+	if !out.Nodes[0].CanOpen || out.Nodes[2].CanOpen || out.Nodes[2].Owner != "" || out.Nodes[3].Address != nil {
+		t.Fatal("changed access or invented owner/lease")
+	}
+	for _, s := range out.Selectors {
+		id := a.String()
+		if s.Type == "web-terminal" {
+			id = s.Type
+		}
+		if !slices.Equal(s.Members, []string{id}) {
+			t.Fatal("shared host, stale identity or wrong device included")
+		}
+	}
+	bts, err := json.Marshal(out)
+	if err != nil || !bytes.Contains(bts, []byte(`"ports":[]`)) || !bytes.Contains(bts, []byte(`"ports":"all"`)) {
+		t.Fatal("port scopes lost", err)
+	}
+	for _, secret := range []string{"device-key", "private-account", "root-key", "stale-root", "must-not-be-owner", owner.String(), role.String()} {
+		if bytes.Contains(bts, []byte(secret)) {
+			t.Fatal("internal identifiers escaped projection")
+		}
+	}
+}
+
+func TestNetworkGroupOptIn(t *testing.T) {
+	now := time.Now()
+	group := docs.Group{GroupID: uuid.NewString(), Name: "compute", Signers: []string{"admin"}, Type: docs.GroupType, Version: 1}
+	var rows []db.ListMachineSummariesRow
+	heads := map[uuid.UUID]internalfeed.NetworkHead{}
+	var legacy []db.MachineGrant
+	for i := range 1004 {
+		id := uuid.New()
+		rows = append(rows, db.ListMachineSummariesRow{ID: id, Kind: "LAB"})
+		if i != 1003 {
+			group.Members = append(group.Members, id.String())
+		}
+		grantID := uuid.New()
+		g := docs.Grant{ID: grantID.String(), Grantee: docs.Grantee{Type: "group", ID: group.GroupID}, Ports: docs.Ports{All: true}}
+		if i == 1000 {
+			legacy = append(legacy, db.MachineGrant{ID: grantID, MachineID: id, RevokedAt: pgTimestamp(now)})
+		}
+		if i == 1001 {
+			legacy = append(legacy, db.MachineGrant{ID: grantID, MachineID: id, ExpiresAt: pgTimestamp(now.Add(-time.Hour))})
+		}
+		if i == 1002 {
+			continue
+		}
+		heads[id] = internalfeed.NetworkHead{DeviceKey: strconv.Itoa(i), Grants: []docs.Grant{g}}
+	}
+	salts, err := docs.NewGroupSalts(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := docs.GroupCommitmentFor(group, salts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := jcs.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(meshsigner.GroupDocument{Group: group, Salts: salts, Envelope: policy.Envelope{Payload: policy.EncodeBase64URL(raw)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := []db.MeshGroup{{GroupID: uuid.MustParse(group.GroupID), Version: 1, Document: doc, HeadHash: policy.HashBase64URL(raw)}}
+	out := projectNetwork(principal{}, now, rows, legacy, heads, nil, groups)
+	if len(out.Grants) != 1000 || len(out.Selectors) != 1 || len(out.Selectors[0].Members) != 1000 {
+		t.Fatalf("got %d grants, %d selectors", len(out.Grants), len(out.Selectors))
+	}
+	for i, g := range out.Grants {
+		if g.To != rows[i].ID.String() || g.Selector != out.Selectors[0].ID || out.Selectors[0].Members[i] != g.To {
+			t.Fatal("revoked, expired, unconfigured or nonmember node in graph")
+		}
+	}
+	groups[0].HeadHash = "incorrect"
+	if len(projectNetwork(principal{}, now, rows, legacy, heads, nil, groups).Grants) > 0 {
+		t.Fatal("unbound group accepted")
+	}
+}

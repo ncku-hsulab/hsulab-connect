@@ -35,6 +35,7 @@ func (r *Relay) internalMux() http.Handler {
 	mux.HandleFunc("GET /internal/machines/{id}/metrics", r.handleMetricsRange)
 	mux.HandleFunc("GET /internal/machines/{id}/metrics/live", r.handleMetricsLive)
 	mux.HandleFunc("GET /internal/metrics/active-users", r.handleActiveUsers)
+	mux.HandleFunc("GET /internal/mesh-network/live", r.handleMeshLive)
 	return mux
 }
 

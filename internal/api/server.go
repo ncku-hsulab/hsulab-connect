@@ -172,6 +172,8 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("POST "+APIPrefix+"/machines/{id}/reductions", auth(s.createReduction))
 	route("GET "+APIPrefix+"/machines/by-name", auth(s.machineByName))
 
+	route("GET "+APIPrefix+"/mesh-network", auth(s.getMeshNetwork))
+	route("GET "+APIPrefix+"/mesh-network/live", auth(s.streamMeshNetwork))
 	route("GET "+APIPrefix+"/mesh-groups", auth(s.listMeshGroups))
 	route("POST "+APIPrefix+"/mesh-groups", auth(s.saveMeshGroup))
 	route("GET "+APIPrefix+"/machines", auth(s.listMachines))
@@ -272,11 +274,12 @@ func (s *Server) cors(next http.Handler) http.Handler {
 
 // principal is the authenticated caller after per-request checks.
 type principal struct {
-	UserID   uuid.UUID
-	Username string
-	Admin    bool
-	RoleIDs  []uuid.UUID
-	SID      string
+	TokenExpires time.Time
+	UserID       uuid.UUID
+	Username     string
+	Admin        bool
+	RoleIDs      []uuid.UUID
+	SID          string
 	// AuthTime is the token's auth_time (zero when absent). Chain reset requires a recent one.
 	AuthTime time.Time
 	// AMR is the token's amr: the factor behind AuthTime (nil when absent).
@@ -351,7 +354,7 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 		return principal{}, err
 	}
 	return principal{
-		UserID: sub, Username: du.Username, Admin: admins[sub] && claims.StrongSession(), RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, AMR: claims.AMR,
+		TokenExpires: claims.Expires, UserID: sub, Username: du.Username, Admin: admins[sub] && claims.StrongSession(), RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, AMR: claims.AMR,
 		HasPasskey: du.HasPasskey, PasskeyKeyIDs: du.PasskeyKeyIds,
 	}, nil
 }

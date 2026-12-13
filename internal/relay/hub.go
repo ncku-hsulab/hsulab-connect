@@ -86,6 +86,7 @@ type carrier struct {
 	machineID string
 	userID    string
 
+	modeWake  chan struct{} // notify the carrier watchdog to recompute its sampling mode
 	meshView  atomic.Pointer[meshSubscription]
 	edgeScope atomic.Pointer[edgeScope]
 	ctrl      transport.Stream
@@ -119,7 +120,7 @@ type carrier struct {
 
 // newCarrier wraps an accepted session.
 func newCarrier(sess transport.Session) *carrier {
-	c := &carrier{sess: sess, kind: sess.Kind(), keyID: sess.PeerKeyID(), remote: sess.RemoteAddr()}
+	c := &carrier{modeWake: make(chan struct{}, 1), sess: sess, kind: sess.Kind(), keyID: sess.PeerKeyID(), remote: sess.RemoteAddr()}
 	c.lastRecv.Store(time.Now().UnixNano())
 	return c
 }
@@ -260,6 +261,7 @@ type hub struct {
 	r *Relay
 
 	mu               sync.Mutex
+	traffic          *meshBroadcast // only while an internal map stream is watching
 	machines         map[string]*machineSession
 	carriers         map[*carrier]struct{}
 	pipes            map[*pipe]struct{}
@@ -394,6 +396,9 @@ func (h *hub) setPresenceLocked(ms *machineSession, online bool, kind transport.
 func (h *hub) detach(c *carrier) {
 	h.mu.Lock()
 	delete(h.carriers, c)
+	if h.traffic != nil {
+		delete(h.traffic.latest, c)
+	}
 	if c.client == clientDaemon {
 		if ms, ok := h.machines[c.machineID]; ok {
 			delete(ms.carriers, c)
@@ -406,6 +411,7 @@ func (h *hub) detach(c *carrier) {
 				}
 				if ms.active != nil {
 					h.setPresenceLocked(ms, true, ms.active.kind, ms.active.hello.GetAddrs())
+					ms.active.wakeMetrics()
 				} else {
 					h.setPresenceLocked(ms, false, ms.transport, nil)
 					h.r.audit("session.close", ms.id, string(c.kind))

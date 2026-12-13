@@ -137,7 +137,7 @@ func newServiceCore(cfg Config, log *slog.Logger, feedHTTP *http.Client) *Relay 
 		closing:        make(chan struct{}),
 	}
 	r.hub = newHub(r)
-	r.meta = newMetricsStore(func(id string, watching bool) { r.hub.setMetricsMode(id, watching) })
+	r.meta = newMetricsStore(func(id string, _ bool) { r.hub.activeCarrier(id).wakeMetrics() })
 	r.uplink = newUplink(r, cfg.FeedURL, feedHTTP)
 	r.registerGauges()
 	return r
