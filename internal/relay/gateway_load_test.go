@@ -17,10 +17,10 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 )
 
-// Hold 1,000 authenticated requests to a single route open simultaneously.
+// Hold Over 2,048 authenticated requests to a single route open simultaneously.
 // This checks the HTTP admission path and isolation, not physical link speed.
 func TestGatewayConcurrentIdentities(t *testing.T) {
-	const total = 1000
+	const total = 2100
 	var routes edgeRoutes
 	if err := routes.replace([]internalfeed.EdgeRoute{{ID: "app-route", MachineID: uuid.NewString(), Service: "app", Port: 8080}}); err != nil {
 		t.Fatal(err)

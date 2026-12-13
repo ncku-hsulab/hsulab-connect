@@ -275,24 +275,3 @@ func TestGatewayReuseAndWithdrawal(t *testing.T) {
 	replace()
 	waitFor(t, time.Second, "all withdrawn connections", func() bool { return closed.Load() == 4 })
 }
-
-func TestGatewayBudgets(t *testing.T) {
-	var b gatewayBudget
-	for _, machine := range []string{"a", "b"} {
-		for range 1024 {
-			if !b.acquire(machine) {
-				t.Fatal("gateway capacity too low")
-			}
-		}
-		if b.acquire(machine) {
-			t.Fatal("exceeded machine limit")
-		}
-	}
-	if b.acquire("c") {
-		t.Fatal("exceeded shared gateway limit")
-	}
-	b.release("a")
-	if !b.acquire("c") {
-		t.Fatal("released capacity unavailable")
-	}
-}
