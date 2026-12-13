@@ -6,9 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -136,9 +134,24 @@ func (s *edgeService) serveCarrier(parent context.Context) error {
 }
 
 func (s *edgeService) servePrivate(ctx context.Context, client connectedge.Client) error {
-	defer s.withdraw()
-	if err := s.refresh(ctx); err != nil {
-		return err
+	syncCtx, stop := context.WithCancel(ctx)
+	ready := make(chan struct{})
+	finished := make(chan struct{})
+	var syncErr error
+	go func() {
+		defer close(finished)
+		syncErr = s.syncEdge(syncCtx, ready)
+		// Invalidate the projection even when portal key renewal is in flight.
+		stop()
+		s.withdraw()
+	}()
+	defer func() { stop(); <-finished }()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-finished:
+		return syncErr
+	case <-ready:
 	}
 	handler := NewGatewayEdge(s.routes.resolve, client.DialGateway)
 	if s.kind == "web-terminal" {
@@ -150,12 +163,10 @@ func (s *edgeService) servePrivate(ctx context.Context, client connectedge.Clien
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: routeHeadTimeout, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: routeHeadTimeout, BaseContext: func(net.Listener) context.Context { return syncCtx }}
 	defer func() { _ = server.Close() }()
 	exited := make(chan error, 1)
 	go func() { exited <- server.Serve(ln) }()
-	syncState := time.NewTicker(3 * time.Second)
-	defer syncState.Stop()
 	keys := time.NewTicker(time.Minute)
 	defer keys.Stop()
 	for {
@@ -165,13 +176,11 @@ func (s *edgeService) servePrivate(ctx context.Context, client connectedge.Clien
 		case err := <-exited:
 			return err
 		case <-keys.C:
-			if err := s.refreshKeys(ctx); err != nil {
+			if err := s.refreshKeys(syncCtx); err != nil {
 				return err
 			}
-		case <-syncState.C:
-			if err := s.refresh(ctx); err != nil {
-				return err
-			}
+		case <-finished:
+			return syncErr
 		}
 	}
 }
@@ -179,33 +188,4 @@ func (s *edgeService) servePrivate(ctx context.Context, client connectedge.Clien
 func (s *edgeService) withdraw() {
 	_ = s.routes.replace(nil)
 	_ = s.replaceTerminal(internalfeed.EdgeState{})
-}
-
-func (s *edgeService) refresh(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.ProofTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.FeedURL+"/internal/edge-state?kind="+url.QueryEscape(s.kind), nil)
-	if err != nil {
-		return err
-	}
-	resp, err := s.feedHTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return errEdgeState
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes+1))
-	var state internalfeed.EdgeState
-	if err != nil || len(raw) > maxFrameBytes || json.Unmarshal(raw, &state) != nil || state.Routes == nil || state.Machines == nil || state.TerminalKeys == nil || state.Changes == nil {
-		return errEdgeState
-	}
-	if s.kind == "gateway" {
-		if len(state.Machines)+len(state.TerminalKeys)+len(state.Changes) != 0 {
-			return errEdgeState
-		}
-		return s.routes.replace(state.Routes)
-	}
-	return s.replaceTerminal(state)
 }
