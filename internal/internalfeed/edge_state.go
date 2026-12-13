@@ -23,6 +23,8 @@ import (
 // EdgeState is a complete replacement scoped to one ingress identity. Empty
 // arrays withdraw previous entries. There are no policy or chain documents.
 type EdgeState struct {
+	// Local reconciliation deadline only. The terminal never sees a grant document.
+	nextExpiry   time.Time
 	Machines     []EdgeMachine     `json:"machines"`
 	Routes       []EdgeRoute       `json:"routes"`
 	TerminalKeys []json.RawMessage `json:"terminalKeys"`
@@ -55,6 +57,10 @@ func (h *handler) edgeState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.authenticateEdge(w, r, kind) {
+		return
+	}
+	if kind == "web-terminal" && r.Header.Get("Accept") == EdgeStreamType {
+		h.streamTerminal(w, r)
 		return
 	}
 	state, err := h.readEdgeState(r.Context(), kind)
@@ -98,11 +104,17 @@ func (h *handler) readEdgeState(ctx context.Context, kind string) (EdgeState, er
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
 	var targets []edgeStateTarget
-	err = visitEdgeGrants(ctx, q, kind, func(n *neighborNode, _ string, routes []*controlv1.MeshRoute) error {
+	var nextExpiry time.Time
+	err = visitEdgeGrants(ctx, q, kind, func(n *neighborNode, grant string, routes []*controlv1.MeshRoute) error {
 		// As in disclose, omit an unproven signer and propagate cancellation.
 		// The state endpoint never sends a card or a serialized signer proof.
 		if _, err := n.signerProof(ctx, h.signer); err != nil {
 			return ctx.Err()
+		}
+		// Expiry can occur without a database write. A deadline passed
+		// during signer verification schedules another read immediately.
+		if end := n.grants[grant].ExpiresAt; end != nil && (nextExpiry.IsZero() || end.Before(nextExpiry)) {
+			nextExpiry = end.Time
 		}
 		targets = append(targets, edgeStateTarget{row: &n.row, routes: routes})
 		return nil
@@ -126,7 +138,9 @@ func (h *handler) readEdgeState(ctx context.Context, kind string) (EdgeState, er
 	if err := tx.Commit(ctx); err != nil {
 		return EdgeState{}, err
 	}
-	return projectEdgeState(kind, targets, keys, changes, now)
+	out, err := projectEdgeState(kind, targets, keys, changes, now)
+	out.nextExpiry = nextExpiry
+	return out, err
 }
 
 type edgeStateTarget struct {

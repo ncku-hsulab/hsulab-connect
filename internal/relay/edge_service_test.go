@@ -50,7 +50,7 @@ func TestEdgeServiceScope(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FeedURL = server.URL
 	s := &edgeService{Relay: newServiceCore(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), server.Client()), kind: "gateway"}
-	if err := s.refresh(t.Context()); err != nil {
+	if err := s.receiveEdge(t.Context(), func() {}); err != nil {
 		t.Fatal(err)
 	}
 	rt, ok := s.routes.resolve(t.Context(), uuidOf(91))
@@ -58,7 +58,7 @@ func TestEdgeServiceScope(t *testing.T) {
 		t.Fatal("missing route")
 	}
 	mismatch.Store(true)
-	if s.refresh(t.Context()) == nil {
+	if s.receiveEdge(t.Context(), func() {}) == nil {
 		t.Fatal("accepted mixed role data")
 	}
 	s.withdraw()

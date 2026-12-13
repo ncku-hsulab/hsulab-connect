@@ -3552,11 +3552,24 @@ gateway receives only authorized route tuples. The terminal receives only
 eligible machine keys, scoped login keys and applicable changes. Neither
 can read the relay feed or directory. Only the terminal can POST browser
 session.open and browser.refused events to /internal/audit. It never sends
-relay presence. Both roles refresh every three seconds. A failed refresh
+relay presence. The gateway refreshes every three seconds. A failed refresh
 withdraws the current state and disconnects the carrier. Routing changes
 close only the affected paths. Portal signing keys come from the configured
 origin, independently of relay hints. The target checks the service identity,
 its local authorization and the terminal user's login proof.
+
+**Terminal state push (approved 2026-12-13).** The web-terminal service
+requests the same mTLS endpoint with `Accept: application/x-ndjson`. The API sends
+one complete authorized state per line, starting with a fresh replacement.
+It subscribes to the existing database feed notifications before reading,
+coalesces bursts, and sends changes only when the scoped state differs.
+No feed offset, global change hint or other role’s data crosses this stream.
+A blank line is a keepalive every three seconds. The API checks the service
+identity at updates and keepalives, reconciles periodically and recovers
+missed changes after a listener outage. The edge bounds each frame to 16 MiB.
+A missing initial snapshot, a stalled stream, a malformed frame or a disconnect
+withdraws access and forces a fresh snapshot on reconnection. Older peers
+can still exchange a single JSON replacement every three seconds.
 
 ### Connect 2 preview — shared machine history
 
