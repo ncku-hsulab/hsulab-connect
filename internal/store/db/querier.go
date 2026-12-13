@@ -15,6 +15,8 @@ type Querier interface {
 	// The inputs version of every AccessView (PROTOCOL.md 12.17): the seq of the newest access_view hint item. Retention
 	// keeps that item, so the version never goes back.
 	AccessViewInputsVersion(ctx context.Context) (int64, error)
+	// Caller holds LockMachine and has checked for an existing assignment in the same transaction.
+	AllocateMeshHost(ctx context.Context, machineID uuid.UUID) (int32, error)
 	BridgeOutboxBacklog(ctx context.Context) ([]BridgeOutboxBacklogRow, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no access change announces it, and the key stays trusted through its new row.
@@ -22,6 +24,7 @@ type Querier interface {
 	// An event change (admin_removed) is cleared in the transaction that records it: the live feed item reaches the relay,
 	// and the snapshot does not replay it.
 	ClearChange(ctx context.Context, id uuid.UUID) ([]AccessChange, error)
+	ClearMeshGroupMembers(ctx context.Context, groupID uuid.UUID) error
 	// CommandResult clears the pending command only when it names that command.
 	ClearPendingCommand(ctx context.Context, arg ClearPendingCommandParams) (int64, error)
 	// A policy version clears every policy reduction of its machine that Connect accepted before it: the reductions whose
@@ -121,6 +124,9 @@ type Querier interface {
 	GetMachineByName(ctx context.Context, name string) (Machine, error)
 	GetMachineEnrollment(ctx context.Context, id uuid.UUID) (MachineEnrollment, error)
 	GetMachineEnrollmentByCodeHash(ctx context.Context, codeHash string) (MachineEnrollment, error)
+	GetMeshGroup(ctx context.Context, groupID uuid.UUID) (MeshGroup, error)
+	GetMeshHead(ctx context.Context, machineID uuid.UUID) (GetMeshHeadRow, error)
+	GetMeshHost(ctx context.Context, machineID uuid.NullUUID) (int32, error)
 	GetOpenAuthorityChangeForMachine(ctx context.Context, machineID uuid.UUID) (MachineAuthorityChange, error)
 	GetPendingDecision(ctx context.Context, arg GetPendingDecisionParams) (PendingDecision, error)
 	GetPendingDecisionByCode(ctx context.Context, arg GetPendingDecisionByCodeParams) (PendingDecision, error)
@@ -157,6 +163,9 @@ type Querier interface {
 	InsertMachineEnrollmentMethodA(ctx context.Context, arg InsertMachineEnrollmentMethodAParams) (MachineEnrollment, error)
 	InsertMachineService(ctx context.Context, arg InsertMachineServiceParams) error
 	InsertMachineTombstone(ctx context.Context, arg InsertMachineTombstoneParams) error
+	InsertMeshGroup(ctx context.Context, arg InsertMeshGroupParams) error
+	InsertMeshGroupMembers(ctx context.Context, arg InsertMeshGroupMembersParams) (int64, error)
+	InsertMeshPolicy(ctx context.Context, arg InsertMeshPolicyParams) error
 	// Pending decisions (PROTOCOL.md 12.16): one table and one state machine for access requests, signing requests,
 	// device-link requests and account confirmations. internal/pending is the only writer.
 	InsertPendingDecision(ctx context.Context, arg InsertPendingDecisionParams) (PendingDecision, error)
@@ -249,6 +258,7 @@ type Querier interface {
 	// the caller's own machines, lab machines (listed to every member, name only) and machines with an active VIEW grant.
 	ListMachineSummaries(ctx context.Context, arg ListMachineSummariesParams) ([]ListMachineSummariesRow, error)
 	ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error)
+	ListMeshGroups(ctx context.Context) ([]MeshGroup, error)
 	// One person's open rows of a kind, newest first.
 	ListOpenPendingDecisions(ctx context.Context, arg ListOpenPendingDecisionsParams) ([]PendingDecision, error)
 	ListPendingCommandMachines(ctx context.Context) ([]Machine, error)
@@ -280,16 +290,35 @@ type Querier interface {
 	LockDeviceChain(ctx context.Context, userID string) error
 	// Serializes a reduction with a policy acceptance on the same machine, so feed order is acceptance order (12.20).
 	LockMachine(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	// Serialize the first version too, when no row exists to lock.
+	LockMeshGroup(ctx context.Context, groupID uuid.UUID) error
 	// Serializes the open-row count of one person and kind.
 	LockPendingDecisionsOf(ctx context.Context, arg LockPendingDecisionsOfParams) error
 	MarkBridgeOutboxDone(ctx context.Context, id string) (int64, error)
 	MarkBridgeOutboxRetry(ctx context.Context, arg MarkBridgeOutboxRetryParams) (int64, error)
 	MaxFeedSeq(ctx context.Context) (int64, error)
+	// A route is an attachment only while its exact service is still published.
+	// Match the head again when projecting the signed grant to avoid mixing versions.
+	MeshGatewayRoutes(ctx context.Context) ([]MeshGatewayRoutesRow, error)
+	// Fetch a private document once per group, not once per possible pair.
+	// The API checks both machine grants before disclosing any pair proof.
+	MeshGroupPeers(ctx context.Context, machineID uuid.UUID) ([]MeshGroupPeersRow, error)
+	// Lookup starts at either the caller's grants or the caller's directory
+	// principal. Never expand policies to search for a user or a role.
+	MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]MeshNeighborEdgesRow, error)
+	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error)
+	MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID) ([]MeshNeighborNodesRow, error)
+	MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error)
+	MeshScopeChanged(ctx context.Context, machineID uuid.UUID) (bool, error)
+	// Account authorization remains a separate requirement on every SSH stream.
+	MeshTerminalHeads(ctx context.Context) ([]MeshTerminalHeadsRow, error)
 	NewestChainGeneration(ctx context.Context, userID uuid.UUID) (int32, error)
 	// When the next queued row of a channel becomes due (a retry, a delayed notification); NULL when none waits.
 	NextBridgeOutboxDue(ctx context.Context, channel string) (pgtype.Timestamptz, error)
 	// A denial its decider may take back until @undo_until. Set in the transaction of the denial.
 	OpenUndoWindow(ctx context.Context, arg OpenUndoWindowParams) (PendingDecision, error)
+	// Never re-use a retired ID or change the principal under an existing ID.
+	ProjectMeshGrant(ctx context.Context, arg ProjectMeshGrantParams) (int64, error)
 	// A re-bind replaces the delegation of a live key (PROTOCOL.md 12.3.2).
 	RebindSessionKey(ctx context.Context, arg RebindSessionKeyParams) (SessionKey, error)
 	// Accounts missing from the latest full ledger report are gone from the machine.

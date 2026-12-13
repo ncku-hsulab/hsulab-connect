@@ -109,6 +109,7 @@ func (s *Server) authorityView(ctx context.Context, q *db.Queries, row db.Machin
 		return nil, internalErr(err)
 	}
 	proposer := row.ProposerUserID
+	proposerName, proposerUsername := directoryNames(ctx, q, proposer)
 	out := map[string]any{
 		"id":            row.ID.String(),
 		"machineId":     row.MachineID.String(),
@@ -116,7 +117,7 @@ func (s *Server) authorityView(ctx context.Context, q *db.Queries, row db.Machin
 		"previousOwner": row.PreviousOwner,
 		"target":        authorityTargetOf(row),
 		"proposedBy": map[string]any{
-			"userId": proposer.String(), "name": s.userName(ctx, q, proposer), "username": s.userUsername(ctx, q, proposer),
+			"userId": proposer.String(), "name": proposerName, "username": proposerUsername,
 		},
 		"version":        row.PrevVersion + 1,
 		"prevHash":       row.PrevHash,

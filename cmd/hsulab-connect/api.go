@@ -20,6 +20,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/leases"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
 	"github.com/ncku-hsulab/hsulab-connect/internal/retention"
@@ -93,7 +94,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		TrustedProxies:      cfg.TrustedProxyCIDRs,
 		ChainResetNotify:    cfg.ChainResetNotify,
 		AuthorityNotify:     cfg.AuthorityNotify,
-	}, api.Deps{Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics})
+	}, api.Deps{MeshSigner: meshSigner(cfg), Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics})
 
 	public := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -166,9 +167,12 @@ func ignoreClosed(err error) error {
 // internalServer serves the feed and presence and audit receivers. With TLS configured the listener
 // requires a client certificate from the internal CA (mTLS between connect-api and connect-relay).
 func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Server, error) {
+	// Share one proof cache for machine signers and dedicated service
+	// identities. Neither is distributed on the local plaintext test feed.
+	proofs := meshSigner(cfg)
 	srv := &http.Server{
 		Addr:              cfg.InternalListenAddr,
-		Handler:           internalfeed.Handler(st, log),
+		Handler:           internalfeed.WithMeshSigner(st, log, proofs),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
@@ -186,6 +190,19 @@ func internalServer(cfg apiConfig, st *store.Store, log *slog.Logger) (*http.Ser
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, errors.New("internal client CA has no certificates")
+	}
+	if cfg.EdgeClientCA != "" {
+		raw, e := os.ReadFile(cfg.EdgeClientCA)
+		if e != nil {
+			return nil, fmt.Errorf("edge CA: %w", e)
+		}
+		edge := x509.NewCertPool()
+		if !edge.AppendCertsFromPEM(raw) || proofs == nil {
+			return nil, errors.New("edge service requires a dedicated CA and Portal bridge")
+		}
+		relayRoots := pool.Clone()
+		pool.AppendCertsFromPEM(raw)
+		srv.Handler = separateEdgeClients(relayRoots, edge, srv.Handler, internalfeed.EdgeHandler(st, log, proofs))
 	}
 	srv.TLSConfig = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -255,4 +272,11 @@ func metricsSource(cfg apiConfig, log *slog.Logger) *api.RelayMetrics {
 		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
 	}
 	return api.NewRelayMetrics(cfg.RelayInternalURL, client)
+}
+
+func meshSigner(cfg apiConfig) *meshsigner.Client {
+	if cfg.BridgeToken == "" || cfg.InternalTLSCert == "" {
+		return nil
+	}
+	return meshsigner.New(notifybridge.NewBridge(cfg.PortalBridgeURL, cfg.BridgeToken))
 }

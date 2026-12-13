@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
+
 	"github.com/ncku-hsulab/hsulab-connect/internal/apimetrics"
 
 	"github.com/google/uuid"
@@ -94,7 +96,8 @@ type SSHSigner interface {
 
 // Server holds the dependencies of every handler.
 type Server struct {
-	st *store.Store
+	meshSigner *meshsigner.Client
+	st         *store.Store
 	// admins caches the trusted administrator set per inputs version (audit: one query per request).
 	admins   adminset.Cache
 	verifier *auth.Verifier
@@ -108,11 +111,12 @@ type Server struct {
 
 // Deps are the collaborators passed to New.
 type Deps struct {
-	Store    *store.Store
-	Verifier *auth.Verifier
-	Logger   *slog.Logger
-	Metrics  MetricsSource
-	SSH      SSHSigner
+	MeshSigner *meshsigner.Client
+	Store      *store.Store
+	Verifier   *auth.Verifier
+	Logger     *slog.Logger
+	Metrics    MetricsSource
+	SSH        SSHSigner
 }
 
 // New builds the server.
@@ -126,7 +130,7 @@ func New(cfg Config, d Deps) *Server {
 		log = slog.Default()
 	}
 	s := &Server{
-		st: d.Store, verifier: d.Verifier, cfg: cfg, log: log, metrics: d.Metrics, ssh: d.SSH,
+		meshSigner: d.MeshSigner, st: d.Store, verifier: d.Verifier, cfg: cfg, log: log, metrics: d.Metrics, ssh: d.SSH,
 		limits: newLimiter(now), now: now,
 	}
 	return s
@@ -168,6 +172,8 @@ func (s *Server) registerRoutes(route func(pattern string, h http.HandlerFunc)) 
 	route("POST "+APIPrefix+"/machines/{id}/reductions", auth(s.createReduction))
 	route("GET "+APIPrefix+"/machines/by-name", auth(s.machineByName))
 
+	route("GET "+APIPrefix+"/mesh-groups", auth(s.listMeshGroups))
+	route("POST "+APIPrefix+"/mesh-groups", auth(s.saveMeshGroup))
 	route("GET "+APIPrefix+"/machines", auth(s.listMachines))
 	route("GET "+APIPrefix+"/machines/{id}", auth(s.getMachine))
 	route("GET "+APIPrefix+"/machines/{id}/live", auth(s.streamLive))

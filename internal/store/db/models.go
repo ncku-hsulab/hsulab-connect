@@ -312,6 +312,47 @@ type MachineTombstone struct {
 	CreatedAt   pgtype.Timestamptz
 }
 
+type MeshGrant struct {
+	MachineID     uuid.UUID
+	Version       int64
+	GrantID       uuid.UUID
+	GranteeUserID uuid.NullUUID
+	GranteeRoleID uuid.NullUUID
+}
+
+type MeshGroup struct {
+	GroupID          uuid.UUID
+	Version          int64
+	HeadHash         string
+	Document         []byte
+	UploadedByUserID uuid.UUID
+	CreatedAt        pgtype.Timestamptz
+}
+
+type MeshGroupMember struct {
+	GroupID   uuid.UUID
+	Version   int64
+	MachineID uuid.UUID
+}
+
+type MeshLease struct {
+	HostNumber int32
+	MachineID  uuid.NullUUID
+}
+
+type MeshPolicy struct {
+	MachineID        uuid.UUID
+	Version          int64
+	HeadHash         string
+	Envelope         []byte
+	UploadedByUserID uuid.UUID
+	CreatedAt        pgtype.Timestamptz
+}
+
+type MeshScopeChange struct {
+	MachineID uuid.UUID
+}
+
 type PendingDecision struct {
 	ID          uuid.UUID
 	Kind        string

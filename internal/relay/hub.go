@@ -69,6 +69,7 @@ type clientKind int
 const (
 	clientDaemon clientKind = iota + 1
 	clientCLI
+	clientEdge
 )
 
 // carrier is one transport session from a client, with its control stream.
@@ -85,8 +86,10 @@ type carrier struct {
 	machineID string
 	userID    string
 
-	ctrl    transport.Stream
-	writeMu sync.Mutex
+	meshView  atomic.Pointer[meshSubscription]
+	edgeScope atomic.Pointer[edgeScope]
+	ctrl      transport.Stream
+	writeMu   sync.Mutex
 	// welcomed is set once Welcome is the first frame on the control stream. Frames that other
 	// goroutines send before that (a feed item for the machine, say) wait in held and go out right
 	// after Welcome, so the daemon never reads anything before it. Guarded by writeMu.
@@ -294,6 +297,13 @@ func (h *hub) attach(c *carrier, hello *controlv1.Hello) attachResult {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if c.client == clientEdge {
+		if c.edgeScope.Load() == nil || h.r.dir.requesterReason(c.keyID, "") != "" {
+			return attachResult{goodbye: goodbyeUnknownKey}
+		}
+		h.carriers[c] = struct{}{}
+		return attachResult{}
+	}
 	if c.client == clientCLI {
 		userID, reason, ok := h.r.dir.identifyDevice(c.keyID)
 		if !ok {

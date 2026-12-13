@@ -243,8 +243,9 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 		return nil, internalErr(err)
 	}
 	svc := make([]map[string]any, 0, len(services))
+	users := activeUserCount(a, s.now())
 	for _, sv := range services {
-		svc = append(svc, s.serviceOut(a, sv, routes, mounts))
+		svc = append(svc, serviceOut(a.machine.ID, users, sv, routes, mounts))
 	}
 	grants := make([]map[string]any, 0, len(a.grants))
 	for _, g := range a.grants {

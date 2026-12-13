@@ -26,8 +26,7 @@ func (s *Server) grantOut(ctx context.Context, q *db.Queries, g db.MachineGrant)
 			out["granteeName"] = role.Name
 		}
 	} else if g.GranteeUserID.Valid {
-		out["granteeName"] = s.userName(ctx, q, g.GranteeUserID.UUID)
-		out["granteeUsername"] = s.userUsername(ctx, q, g.GranteeUserID.UUID)
+		out["granteeName"], out["granteeUsername"] = directoryNames(ctx, q, g.GranteeUserID.UUID)
 	}
 	out["deviceLabel"] = nil
 	if g.DeviceKeyID.Valid {
@@ -41,7 +40,7 @@ func (s *Server) grantOut(ctx context.Context, q *db.Queries, g db.MachineGrant)
 // serviceOut is the wire shape of a Service with the routes attached to it, the number of people who
 // hold an active grant on the machine (per machine in v1: grants are not per service), and the caller's
 // mount preference (null when the caller has never set one).
-func (s *Server) serviceOut(a access, sv db.MachineService, routes []db.DirectoryMachineRoute, mounts []db.UserServiceMount) map[string]any {
+func serviceOut(machineID uuid.UUID, users int, sv db.MachineService, routes []db.DirectoryMachineRoute, mounts []db.UserServiceMount) map[string]any {
 	attached := []map[string]any{}
 	for _, rt := range routes {
 		if rt.Service == sv.Name {
@@ -50,13 +49,13 @@ func (s *Server) serviceOut(a access, sv db.MachineService, routes []db.Director
 	}
 	var mounted any
 	for _, m := range mounts {
-		if m.MachineID == a.machine.ID && m.Service == sv.Name {
+		if m.MachineID == machineID && m.Service == sv.Name {
 			mounted = m.Enabled
 		}
 	}
 	return map[string]any{
 		"name": sv.Name, "protocol": sv.Protocol, "port": sv.Port, "publicRoute": sv.PublicRoute,
-		"routes": attached, "users": activeUserCount(a, s.now()), "mounted": mounted,
+		"routes": attached, "users": users, "mounted": mounted,
 	}
 }
 
@@ -90,7 +89,8 @@ func (s *Server) machineListExtras(ctx context.Context, q *db.Queries, p princip
 		}
 		open = n
 	}
-	s.listExtras(p, a, out, s.userName(ctx, q, m.OwnerUserID), s.userUsername(ctx, q, m.OwnerUserID), signers, open)
+	name, username := directoryNames(ctx, q, m.OwnerUserID)
+	s.listExtras(p, a, out, name, username, signers, open)
 	return nil
 }
 

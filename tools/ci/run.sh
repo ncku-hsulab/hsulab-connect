@@ -38,3 +38,9 @@ docker exec "$name" pg_isready -U connect -d connect_test -h 127.0.0.1 >/dev/nul
 export CONNECT_TEST_DATABASE_URL="postgres://connect:${password}@127.0.0.1:${port}/connect_test?sslmode=disable"
 echo "ci: PostgreSQL 17 on 127.0.0.1:${port}"
 mise run check
+
+# The standalone service shares the CLI's userspace WireGuard implementation.
+go test -race -tags connect2 -run '^TestEdgeService' ./internal/relay ./cmd/hsulab-edge
+
+# Link the same standalone Linux binary used by the optional edge target.
+CGO_ENABLED=0 GOOS=linux go build -tags connect2 -trimpath -ldflags="-s -w" -o /dev/null ./cmd/hsulab-edge

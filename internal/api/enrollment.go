@@ -21,6 +21,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/wordlist"
 	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
+	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -605,6 +606,9 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 			if isUniqueViolation(err) {
 				return conflict("machine_name_taken", "a machine with this name or key exists")
 			}
+			return internalErr(err)
+		}
+		if _, err := ipam.Ensure(ctx, q, m.ID); err != nil {
 			return internalErr(err)
 		}
 		// The MACHINE link inside the bundle is stored as the chain entry of the approver's chain (the bundle is its link).

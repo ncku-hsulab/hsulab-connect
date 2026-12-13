@@ -93,6 +93,11 @@ func newFixtureMetrics(t *testing.T, signer api.SSHSigner, mutate func(*api.Conf
 // newFixtureOn is the fixture on a given store (a migration test seeds an older schema version first).
 func newFixtureOn(t *testing.T, st *store.Store, signer api.SSHSigner, mutate func(*api.Config), metrics api.MetricsSource) *fixture {
 	t.Helper()
+	return newFixtureDeps(t, api.Deps{Store: st, SSH: signer, Metrics: metrics}, mutate)
+}
+
+func newFixtureDeps(t *testing.T, deps api.Deps, mutate func(*api.Config)) *fixture {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +117,9 @@ func newFixtureOn(t *testing.T, st *store.Store, signer api.SSHSigner, mutate fu
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	srv := api.New(cfg, api.Deps{Store: st, Verifier: verifier, SSH: signer, Metrics: metrics})
-	f := &fixture{t: t, st: st, srv: srv, jwtKey: key, users: map[string]*user{}, now: time.Now()}
+	deps.Verifier = verifier
+	srv := api.New(cfg, deps)
+	f := &fixture{t: t, st: deps.Store, srv: srv, jwtKey: key, users: map[string]*user{}, now: time.Now()}
 	f.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(f.ts.Close)
 	f.seedDirectory()

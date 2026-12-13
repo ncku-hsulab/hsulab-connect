@@ -38,23 +38,18 @@ func personName(u db.DirectoryUser) string {
 	return u.Username
 }
 
-// userName returns the display name of a user id, or "" when the user is not in the mirror.
-func (s *Server) userName(ctx context.Context, q *db.Queries, id uuid.UUID) string {
+// directoryNames reads both labels from the same directory revision.
+func directoryNames(ctx context.Context, q *db.Queries, id uuid.UUID) (string, string) {
 	du, err := q.GetDirectoryUser(ctx, id)
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return personName(du)
+	return personName(du), du.Username
 }
 
-// userUsername is a person's Portal username from the mirrored directory, or "" when unknown. The SSH page
-// offers it as the default local account (the same-name account).
-func (s *Server) userUsername(ctx context.Context, q *db.Queries, id uuid.UUID) string {
-	du, err := q.GetDirectoryUser(ctx, id)
-	if err != nil {
-		return ""
-	}
-	return du.Username
+func (s *Server) userName(ctx context.Context, q *db.Queries, id uuid.UUID) string {
+	name, _ := directoryNames(ctx, q, id)
+	return name
 }
 
 // relayHealthy reports whether the relay sent a presence batch recently.
@@ -126,7 +121,7 @@ func (s *Server) machineExtras(ctx context.Context, a access, out map[string]any
 		for _, sg := range doc.Signers {
 			name, username := "", ""
 			if uid, err := uuid.Parse(sg.UserID); err == nil {
-				name, username = s.userName(ctx, q, uid), s.userUsername(ctx, q, uid)
+				name, username = directoryNames(ctx, q, uid)
 			}
 			signers = append(signers, map[string]any{"userId": sg.UserID, "name": name, "username": username, "chainRootKeyId": sg.RootKeyID})
 		}
