@@ -69,6 +69,9 @@ The full design, threat model and accepted risks: [Security whitepaper](docs/SEC
   `userId:grantId:<device key>`). MACHINE keys never get a certificate. The CA key is sealed with AES-256-GCM.
 - The relay's browser endpoint carries the web terminal: SSH over Noise, run in the browser as WebAssembly. A
   terminal key works for one machine, opens streams only within 10 minutes of issue and lasts at most 8 hours.
+  The separate terminal edge keeps a pending hello during key propagation and rechecks its signature on
+  shared snapshot updates. No browser request triggers a directory fetch. Unknown keys and bad signatures
+  share the same bounded wait and refusal.
 
 ### Relay
 

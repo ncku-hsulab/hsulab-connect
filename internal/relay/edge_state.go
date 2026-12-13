@@ -100,6 +100,10 @@ func (r *Relay) replaceTerminal(state internalfeed.EdgeState) error {
 	d, n := r.dir, tmp.dir
 	d.mu.Lock()
 	old := d.machines
+	if d.terminalUpdated != nil {
+		close(d.terminalUpdated)
+	}
+	d.terminalUpdated = make(chan struct{})
 	d.machines, d.machineByKey, d.terminalKeys = n.machines, n.machineByKey, n.terminalKeys
 	d.changes, d.disabledUsers, d.revokedGrants, d.revokedKeys = n.changes, n.disabledUsers, n.revokedGrants, n.revokedKeys
 	d.mu.Unlock()

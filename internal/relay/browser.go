@@ -298,34 +298,27 @@ func (r *Relay) refuseBrowserFor(bs *browserStream, code string, who browserWho)
 }
 
 // runBrowserStream runs the challenge and hello, applies the checks of 12.8 and splices the stream. release frees the
-// connection's pending slot once the hello is read or refused.
+// connection's pending slot once the hello is verified or refused.
 func (r *Relay) runBrowserStream(ctx context.Context, bs *browserStream, release func(), open browserOpen) {
 	hello, nonce, ok := r.readBrowserHello(bs)
-	release()
 	if !ok {
+		release()
 		return
 	}
 	bs.ws.SetReadLimit(browserStreamReadLimit)
 	h := hello.GetHeader()
 	if h.GetKind() != controlv1.StreamHeader_KIND_SSH || h.GetTargetMachineId() == "" {
+		release()
+		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
+		return
+	}
+	key, verified := r.dir.verifyBrowserArrival(ctx, hello, nonce)
+	release()
+	if !verified {
 		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
 		return
 	}
 	now := time.Now()
-	key, known := r.dir.terminalKey(hello.GetTerminalKeyId(), now)
-	// An unknown key (never fed, revoked, or dropped as expired) is checked against a fixed stand-in key, so it costs the
-	// same as a known one, and it gets the answer of a bad signature. Whether a key ID is known is never revealed
-	// (PROTOCOL.md 12.8). The source address is not blocked: many people share one campus or NAT address, and a block
-	// would let one of them lock the others out. The per-address admission limit still bounds attempts.
-	pub := unknownBrowserKey
-	if known {
-		pub = key.pub
-	}
-	sigErr := clientstream.VerifyBrowserHello(hello, nonce, pub)
-	if !known || sigErr != nil {
-		r.refuseBrowser(bs, refuseBrowserHelloInvalid)
-		return
-	}
 	who := browserWho{userID: key.userID, keyID: key.keyID, machineID: h.GetTargetMachineId()}
 	if code := browserKeyRefusal(key, h, now); code != "" {
 		r.refuseBrowserFor(bs, code, who)
@@ -461,4 +454,34 @@ func browserClientIP(req *http.Request, trusted []netip.Prefix) netip.Addr {
 func seedOf(label string) []byte {
 	sum := sha256.Sum256([]byte(label))
 	return sum[:]
+}
+
+// verifyBrowserArrival handles a hello arriving before its just-created key
+// reaches the edge. All waiters share the ordinary snapshot stream. No hello
+// can generate an API request. The pending admission slot stays held, and
+// unknown keys and invalid signatures take the same path (PROTOCOL 12.8).
+func (d *directory) verifyBrowserArrival(ctx context.Context, hello *controlv1.BrowserHello, nonce []byte) (terminalKeyRec, bool) {
+	ctx, cancel := context.WithTimeout(ctx, browserHelloTimeout)
+	defer cancel()
+	for {
+		d.mu.RLock()
+		changed := d.terminalUpdated
+		d.mu.RUnlock()
+		key, known := d.terminalKey(hello.GetTerminalKeyId(), time.Now())
+		pub := unknownBrowserKey
+		if known {
+			pub = key.pub
+		}
+		if err := clientstream.VerifyBrowserHello(hello, nonce, pub); err == nil && known && ctx.Err() == nil {
+			return key, true
+		}
+		if changed == nil {
+			return terminalKeyRec{}, false
+		}
+		select {
+		case <-ctx.Done():
+			return terminalKeyRec{}, false
+		case <-changed:
+		}
+	}
 }
