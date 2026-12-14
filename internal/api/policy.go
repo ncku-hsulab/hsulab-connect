@@ -634,8 +634,9 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		return
 	}
 	var draft any = doc
+	enrollmentChanged := false
 	if r.URL.Query().Get("format") == "mesh" {
-		next, e := s.meshDraft(ctx, s.st.Queries(), a, doc)
+		next, moved, e := s.meshDraft(ctx, s.st.Queries(), a, doc)
 		if e != nil {
 			s.fail(w, e)
 			return
@@ -649,7 +650,7 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 			doc.Signers = []policy.SignerChain{pin}
 		}
 		doc.Version, doc.PrevHash = next.Version, next.PrevHash
-		draft = next
+		draft, enrollmentChanged = next, moved
 	}
 	raw, err := jcs.Marshal(draft)
 	if err != nil {
@@ -663,6 +664,10 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		"payload":   policy.EncodeBase64URL(raw),
 		"challenge": policy.HashBase64URL(raw),
 		"signers":   doc.Signers,
+	}
+	if enrollmentChanged {
+		// The signer is asked to confirm the machine's current name and address.
+		out["enrollmentChanged"] = true
 	}
 	// The caller's chain proof travels with the envelope when the caller signs for a pinned chain (PROTOCOL.md 12.1a).
 	proof, ok, err := s.signerChainProof(ctx, p, doc.Signers)

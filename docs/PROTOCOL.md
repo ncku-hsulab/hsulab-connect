@@ -3333,8 +3333,8 @@ whether root is allowed. Ownership stays with the owner, and nothing opens witho
 ## Connect 2 development contract (approved 2026-12-13, not deployed)
 
 Admission reserves a single permanent host number in the enrollment transaction.
-Pre-existing active machines receive numbers during migration. Deleting a machine
-retires its number. Neither a lease nor a relay connection grants network access.
+The number is drawn at random and never ends in .0 or .255, so an address says nothing
+about enrollment order. Deleting a machine retires its number. Neither a lease nor a relay connection grants network access.
 
 KIND_MESH (5) uses a dedicated bidirectional stream on an authenticated machine
 carrier. The request names the target machine and, when applicable, the grant.
@@ -3360,7 +3360,7 @@ encryption is available. Browser terminal and gateway access remain.
   chains. Never derive trust from the incoming signer list. Each successor binds the preceding signed payload hash.
   Any current administrator can manage a lab group. Group access requires both membership and a target grant.
 - Each node signs its own address binding and expiring WireGuard public key. Path responses bind both peers,
-  the endpoint and a single-use challenge. Ordinary IPv4 nodes start at 10.77.1.0. DNS is 10.77.0.53.
+  the endpoint and a single-use challenge. Ordinary IPv4 nodes use random addresses in 10.77.1.1 to 10.77.255.254 whose last octet is neither 0 nor 255. DNS is 10.77.0.53.
 - Enrollment offers a preselected, optional permanent grant to personal machines of the same owner.
   All ports includes TCP, UDP and ICMP echo only. SSH accounts require explicit authorization and certificate
   checks. Other users, roles, groups and future phones default to 30 days idle, starting when the grant takes

@@ -64,15 +64,18 @@ func meshEnrollment(ctx context.Context, q *db.Queries, m db.Machine) (docs.Enro
 	return docs.Enrollment{KeyID: policy.KeyIDFor(m.PublicKey), Owner: m.OwnerUserID.String(), Name: m.Name, Kind: m.Kind, Address: lease.IPv4}, nil
 }
 
-func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old policy.MachinePolicy) (docs.Policy, error) {
+// meshDraft also reports whether the signed head names an enrollment that is no longer current, for
+// example after the machine's address moved. Such a draft needs a signature even with unchanged grants.
+func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old policy.MachinePolicy) (docs.Policy, bool, error) {
 	head, doc, err := meshHead(ctx, q, a.machine.ID)
 	if err != nil {
-		return doc, err
+		return doc, false, err
 	}
 	b, err := meshEnrollment(ctx, q, a.machine)
 	if err != nil {
-		return doc, err
+		return doc, false, err
 	}
+	moved := head.Version != 0 && (doc.Enrollment == nil || *doc.Enrollment != b)
 	doc.Enrollment = &b
 	// The signer supplies fresh randomness after reviewing this draft.
 	doc.Salt = ""
@@ -84,7 +87,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 		// A later draft may shrink a previously signed ingress. Never
 		// restore one the signer removed or add new ports automatically.
 		doc.Grants = edge.nextDraft(doc.Grants, revoked)
-		return doc, nil
+		return doc, moved, nil
 	}
 	doc.Grants = []docs.Grant{}
 	if b.Kind == "PERSONAL" {
@@ -97,11 +100,11 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 		}
 		next, e := docs.DraftGrant(g, old.Services, g.SSHAccounts, now)
 		if e != nil {
-			return docs.Policy{}, conflict("mesh_review_required", "review SSH accounts and services before migrating")
+			return docs.Policy{}, false, conflict("mesh_review_required", "review SSH accounts and services before migrating")
 		}
 		doc.Grants = append(doc.Grants, next)
 	}
-	return doc, nil
+	return doc, moved, nil
 }
 
 // meshEdges is the upper bound for migration, computed from the reduced
