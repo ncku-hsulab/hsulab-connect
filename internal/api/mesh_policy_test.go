@@ -252,3 +252,86 @@ func TestMeshDirectPasskeyRequired(t *testing.T) {
 	}
 	expectProblem(t, sf.upload("sid-owner", direct), http.StatusConflict, "mesh_head_changed")
 }
+
+// A lease that moves after the policy was signed leaves the head naming the old address. The next
+// draft says so, carries the new address with the same grants, and one signature brings it into effect.
+func TestMeshDraftReportsAMovedLease(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	q := f.st.Queries()
+	id := f.enrollMachine("owner", "mesh-moved", "PERSONAL")
+	path := "/api/v1/machines/" + id.String() + "/policy"
+	draft := func() (docs.Policy, bool) {
+		t.Helper()
+		r := f.call(http.MethodGet, path+"/draft?format=mesh", "owner", nil)
+		f.expect(r, http.StatusOK, "mesh policy draft")
+		var d struct {
+			Payload           string `json:"payload"`
+			EnrollmentChanged bool   `json:"enrollmentChanged"`
+		}
+		mustJSON(t, r.body, &d)
+		raw, err := policy.DecodeBase64URL(d.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc docs.Policy
+		mustJSON(t, raw, &doc)
+		prepareMeshDraft(t, &doc)
+		return doc, d.EnrollmentChanged
+	}
+	sign := func(doc docs.Policy) {
+		t.Helper()
+		commitment, raw := meshSigningInput(t, doc)
+		env := f.signEd(f.users["owner"], commitment)
+		env.Payload = policy.EncodeBase64URL(raw)
+		f.expect(f.call(http.MethodPost, path, "owner", env), http.StatusCreated, "sign mesh policy")
+	}
+	first, changed := draft()
+	if changed {
+		t.Fatal("a first draft reported a moved lease")
+	}
+	sign(first)
+	if _, changed = draft(); changed {
+		t.Fatal("an unchanged lease reported as moved")
+	}
+	old, err := q.GetMeshHost(ctx, uuid.NullUUID{UUID: id, Valid: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := old + 1
+	if moved&255 == 255 {
+		moved = old - 1
+	}
+	if _, err = f.st.Pool().Exec(ctx, "UPDATE mesh_leases SET host_number = $1 WHERE machine_id = $2", moved, id); err != nil {
+		t.Fatal(err)
+	}
+	next, changed := draft()
+	lease, err := ipam.FromHost(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || next.Version != 2 || next.Enrollment == nil || next.Enrollment.Address != lease.IPv4 || len(next.Grants) != len(first.Grants) {
+		t.Fatalf("draft after the move: changed=%v version=%d", changed, next.Version)
+	}
+	sign(next)
+	if _, changed = draft(); changed {
+		t.Fatal("the signed address still reported as moved")
+	}
+	head, err := q.GetMeshHead(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := policy.DecodeEnvelope(head.Envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := policy.DecodeBase64URL(env.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed docs.Policy
+	mustJSON(t, raw, &signed)
+	if head.Version != 2 || signed.Enrollment == nil || signed.Enrollment.Address != lease.IPv4 {
+		t.Fatalf("the head does not carry the new address: version %d", head.Version)
+	}
+}
