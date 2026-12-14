@@ -12,14 +12,21 @@ import (
 )
 
 const allocateMeshHost = `-- name: AllocateMeshHost :one
-INSERT INTO mesh_leases (machine_id)
-SELECT id FROM machines WHERE id = $1 AND disabled_at IS NULL
+INSERT INTO mesh_leases (host_number, machine_id)
+SELECT $1, id FROM machines WHERE id = $2 AND disabled_at IS NULL
+ON CONFLICT (host_number) DO NOTHING
 RETURNING host_number
 `
 
+type AllocateMeshHostParams struct {
+	HostNumber int32
+	MachineID  uuid.UUID
+}
+
 // Caller holds LockMachine and has checked for an existing assignment in the same transaction.
-func (q *Queries) AllocateMeshHost(ctx context.Context, machineID uuid.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, allocateMeshHost, machineID)
+// No row means the candidate is taken, by a live or a retired lease.
+func (q *Queries) AllocateMeshHost(ctx context.Context, arg AllocateMeshHostParams) (int32, error) {
+	row := q.db.QueryRow(ctx, allocateMeshHost, arg.HostNumber, arg.MachineID)
 	var host_number int32
 	err := row.Scan(&host_number)
 	return host_number, err

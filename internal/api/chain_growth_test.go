@@ -291,16 +291,28 @@ func TestMigrationFlattensChainEntries(t *testing.T) {
 	// Today's enrollment handler allocates a lease in the same transaction.
 	// Supply only its real table while seeding v45, then restore the exact
 	// old schema so the actual upgrade must backfill every legacy machine.
-	migration, err := os.ReadFile(filepath.Join(storetest.MigrationsDir(), "00049_mesh_leases.sql"))
-	if err != nil {
-		t.Fatal(err)
+	section := func(name string, up bool) string {
+		t.Helper()
+		migration, err := os.ReadFile(filepath.Join(storetest.MigrationsDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, after, ok := strings.Cut(string(migration), "-- +goose Down")
+		if !ok {
+			t.Fatal("missing rollback in " + name)
+		}
+		if up {
+			return before
+		}
+		return after
 	}
-	up, down, ok := strings.Cut(string(migration), "-- +goose Down")
-	if !ok {
-		t.Fatal("missing lease rollback")
-	}
-	if _, err = st.Pool().Exec(t.Context(), up); err != nil {
-		t.Fatal(err)
+	// 00052 lets the allocator choose the host number, as the handler now does.
+	down := section("00049_mesh_leases.sql", false)
+	var err error
+	for _, name := range []string{"00049_mesh_leases.sql", "00052_mesh_random_leases.sql"} {
+		if _, err = st.Pool().Exec(t.Context(), section(name, true)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f := newFixtureOn(t, st, nil, nil, nil)
 	ctx := t.Context()

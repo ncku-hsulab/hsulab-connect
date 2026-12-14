@@ -16,7 +16,8 @@ type Querier interface {
 	// keeps that item, so the version never goes back.
 	AccessViewInputsVersion(ctx context.Context) (int64, error)
 	// Caller holds LockMachine and has checked for an existing assignment in the same transaction.
-	AllocateMeshHost(ctx context.Context, machineID uuid.UUID) (int32, error)
+	// No row means the candidate is taken, by a live or a retired lease.
+	AllocateMeshHost(ctx context.Context, arg AllocateMeshHostParams) (int32, error)
 	BridgeOutboxBacklog(ctx context.Context) ([]BridgeOutboxBacklogRow, error)
 	// Closes a key's row in the generation a reset replaces when the same key roots the new generation. It is not a
 	// revocation: no access change announces it, and the key stays trusted through its new row.

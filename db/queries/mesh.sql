@@ -3,8 +3,10 @@ SELECT host_number FROM mesh_leases WHERE machine_id = @machine_id;
 
 -- name: AllocateMeshHost :one
 -- Caller holds LockMachine and has checked for an existing assignment in the same transaction.
-INSERT INTO mesh_leases (machine_id)
-SELECT id FROM machines WHERE id = @machine_id AND disabled_at IS NULL
+-- No row means the candidate is taken, by a live or a retired lease.
+INSERT INTO mesh_leases (host_number, machine_id)
+SELECT @host_number, id FROM machines WHERE id = @machine_id AND disabled_at IS NULL
+ON CONFLICT (host_number) DO NOTHING
 RETURNING host_number;
 
 -- name: GetMeshHead :one
