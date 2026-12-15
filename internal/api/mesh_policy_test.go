@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"maps"
 	"net/http"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/api/gen"
 	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
 func prepareMeshDraft(t *testing.T, doc *docs.Policy) {
@@ -70,17 +72,9 @@ func TestMeshPolicyDraftAndOwnerView(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n, err := q.GetMeshHost(ctx, uuid.NullUUID{UUID: id, Valid: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		lease, err := ipam.FromHost(n)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := docs.Enrollment{KeyID: policy.KeyIDFor(m.PublicKey), Name: m.Name, Owner: f.users[user].id.String(), Kind: "PERSONAL", Address: lease.IPv4}
+		want := docs.Enrollment{KeyID: policy.KeyIDFor(m.PublicKey), Name: m.Name, Owner: f.users[user].id.String(), Kind: "PERSONAL"}
 		if doc.Enrollment == nil || *doc.Enrollment != want {
-			t.Fatal("draft did not bind the enrolled machine, identity and permanent lease")
+			t.Fatal("draft did not bind the enrolled machine and identity")
 		}
 		prepareMeshDraft(t, &doc)
 		return doc
@@ -144,10 +138,10 @@ func TestMeshPolicyDraftAndOwnerView(t *testing.T) {
 		expectProblem(t, f.call(http.MethodPost, path(a), "owner", env), http.StatusUnprocessableEntity, "mesh_policy_invalid")
 	}
 
-	// Even a valid owner signature cannot replace a lease with another machine's.
+	// The owner never signs an address, not even the machine's own.
 	second := draft(b, "owner")
 	wrong, binding := first, *first.Enrollment
-	binding.Address = second.Enrollment.Address
+	binding.LeasedAddress = netip.MustParseAddr("10.77.9.9")
 	wrong.Enrollment = &binding
 	expectProblem(t, post(a, "owner", wrong), http.StatusUnprocessableEntity, "mesh_enrollment_mismatch")
 	f.expect(post(a, "owner", first), http.StatusCreated, "mesh policy genesis")
@@ -253,20 +247,21 @@ func TestMeshDirectPasskeyRequired(t *testing.T) {
 	expectProblem(t, sf.upload("sid-owner", direct), http.StatusConflict, "mesh_head_changed")
 }
 
-// A lease that moves after the policy was signed leaves the head naming the old address. The next
-// draft says so, carries the new address with the same grants, and one signature brings it into effect.
-func TestMeshDraftReportsAMovedLease(t *testing.T) {
+// A lease that moves after the policy was signed needs nobody's signature: the same head goes out
+// with the new address, including a head from a release that still signed the old one.
+func TestMovedLeaseKeepsTheSignedPolicy(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	q := f.st.Queries()
 	id := f.enrollMachine("owner", "mesh-moved", "PERSONAL")
 	path := "/api/v1/machines/" + id.String() + "/policy"
-	draft := func() (docs.Policy, bool) {
+	draft := func() (docs.Policy, string, bool) {
 		t.Helper()
 		r := f.call(http.MethodGet, path+"/draft?format=mesh", "owner", nil)
 		f.expect(r, http.StatusOK, "mesh policy draft")
 		var d struct {
 			Payload           string `json:"payload"`
+			Address           string `json:"address"`
 			EnrollmentChanged bool   `json:"enrollmentChanged"`
 		}
 		mustJSON(t, r.body, &d)
@@ -277,61 +272,35 @@ func TestMeshDraftReportsAMovedLease(t *testing.T) {
 		var doc docs.Policy
 		mustJSON(t, raw, &doc)
 		prepareMeshDraft(t, &doc)
-		return doc, d.EnrollmentChanged
+		return doc, d.Address, d.EnrollmentChanged
 	}
-	sign := func(doc docs.Policy) {
-		t.Helper()
-		commitment, raw := meshSigningInput(t, doc)
-		env := f.signEd(f.users["owner"], commitment)
-		env.Payload = policy.EncodeBase64URL(raw)
-		f.expect(f.call(http.MethodPost, path, "owner", env), http.StatusCreated, "sign mesh policy")
-	}
-	first, changed := draft()
-	if changed {
-		t.Fatal("a first draft reported a moved lease")
-	}
-	sign(first)
-	if _, changed = draft(); changed {
-		t.Fatal("an unchanged lease reported as moved")
-	}
-	old, err := q.GetMeshHost(ctx, uuid.NullUUID{UUID: id, Valid: true})
+	first, before, _ := draft()
+	old := netip.MustParseAddr(before)
+	enrollment := *first.Enrollment
+	enrollment.LeasedAddress = old
+	first.Enrollment = &enrollment
+	commitment, raw := meshSigningInput(t, first)
+	env := f.signEd(f.users["owner"], commitment)
+	env.Payload = policy.EncodeBase64URL(raw)
+	body, err := env.Canonical()
 	if err != nil {
 		t.Fatal(err)
 	}
-	moved := old + 1
-	if moved&255 == 255 {
-		moved = old - 1
-	}
-	if _, err = f.st.Pool().Exec(ctx, "UPDATE mesh_leases SET host_number = $1 WHERE machine_id = $2", moved, id); err != nil {
+	if err := q.InsertMeshPolicy(ctx, db.InsertMeshPolicyParams{MachineID: id, Version: 1, HeadHash: policy.HashBase64URL(raw), Envelope: body, UploadedByUserID: f.users["owner"].id}); err != nil {
 		t.Fatal(err)
 	}
-	next, changed := draft()
-	lease, err := ipam.FromHost(moved)
-	if err != nil {
+	if _, err = f.st.Pool().Exec(ctx, "UPDATE mesh_leases SET host_number = host_number % 250 + 51201 WHERE machine_id = $1", id); err != nil {
 		t.Fatal(err)
 	}
-	if !changed || next.Version != 2 || next.Enrollment == nil || next.Enrollment.Address != lease.IPv4 || len(next.Grants) != len(first.Grants) {
-		t.Fatalf("draft after the move: changed=%v version=%d", changed, next.Version)
+	next, after, changed := draft()
+	if changed || after == before || next.Version != 2 || next.Enrollment == nil || next.Enrollment.LeasedAddress.IsValid() || len(next.Grants) != len(first.Grants) {
+		t.Fatalf("draft after the move: changed=%v address=%s version=%d", changed, after, next.Version)
 	}
-	sign(next)
-	if _, changed = draft(); changed {
-		t.Fatal("the signed address still reported as moved")
+	rows, err := q.MeshOwnerView(ctx, id)
+	if err != nil || len(rows) != 1 {
+		t.Fatal("the signed policy left the view", err)
 	}
-	head, err := q.GetMeshHead(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, err := policy.DecodeEnvelope(head.Envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := policy.DecodeBase64URL(env.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var signed docs.Policy
-	mustJSON(t, raw, &signed)
-	if head.Version != 2 || signed.Enrollment == nil || signed.Enrollment.Address != lease.IPv4 {
-		t.Fatalf("the head does not carry the new address: version %d", head.Version)
+	if lease, err := ipam.FromHost(rows[0].HostNumber); err != nil || lease.IPv4.String() != after {
+		t.Fatal("the view does not carry the new address", err)
 	}
 }

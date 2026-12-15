@@ -295,13 +295,14 @@ func (q *Queries) MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID)
 }
 
 const meshOwnerView = `-- name: MeshOwnerView :many
-SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash
+SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash, l.host_number
 FROM machines AS origin
 JOIN machines AS m ON m.id = origin.id OR (
   origin.kind = 'PERSONAL' AND m.kind = 'PERSONAL' AND m.owner_user_id = origin.owner_user_id
 )
 JOIN machine_policy_versions AS g ON g.machine_id = m.id AND g.version = 1
 JOIN mesh_policies AS p ON p.machine_id = m.id
+JOIN mesh_leases AS l ON l.machine_id = m.id
 WHERE origin.id = $1 AND origin.disabled_at IS NULL AND m.disabled_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes WHERE machine_id IN (origin.id,m.id))
 AND EXISTS (SELECT 1 FROM mesh_policies AS own WHERE own.machine_id=origin.id)
@@ -309,13 +310,14 @@ ORDER BY m.id,p.version
 `
 
 type MeshOwnerViewRow struct {
-	ID        uuid.UUID
-	PublicKey []byte
-	Genesis   []byte
-	Envelope  []byte
-	Version   int64
-	Kind      string
-	HeadHash  string
+	ID         uuid.UUID
+	PublicKey  []byte
+	Genesis    []byte
+	Envelope   []byte
+	Version    int64
+	Kind       string
+	HeadHash   string
+	HostNumber int32
 }
 
 func (q *Queries) MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error) {
@@ -335,6 +337,7 @@ func (q *Queries) MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerV
 			&i.Version,
 			&i.Kind,
 			&i.HeadHash,
+			&i.HostNumber,
 		); err != nil {
 			return nil, err
 		}

@@ -3336,6 +3336,12 @@ Admission reserves a single permanent host number in the enrollment transaction.
 The number is drawn at random and never ends in .0 or .255, so an address says nothing
 about enrollment order. Deleting a machine retires its number. Neither a lease nor a relay connection grants network access.
 
+The control plane assigns the address and the machine vouches for it. `MeshMachine.address` and
+`MeshNeighbor.address` carry the current lease, and the machine signs it in its own mesh key. Owners never sign an
+address, so a moved lease takes effect without a new approval (decided 2026-12-16). Policies and cards signed before
+that still name one; their hash is kept and the value is ignored. The control plane can therefore move an address, but
+it cannot make one machine answer for another's name, because a name resolves to a machine whose key is checked.
+
 KIND_MESH (5) uses a dedicated bidirectional stream on an authenticated machine
 carrier. The request names the target machine and, when applicable, the grant.
 The relay supplies the authenticated machine key ID, ignores asserted requester
@@ -3383,7 +3389,7 @@ grants and services after reductions are eligible for an unsigned migration draf
 
 ### Connect 2 automatic discovery (approved 2026-12-13, pre-release)
 
-The authenticated control session distributes signed machine and lease bindings, policy
+The authenticated control session distributes signed machine bindings, current leases, policy
 and group chains. Endpoints verify these against locally trusted signers, never keys
 supplied solely by the relay. Direct candidates are disclosed only to authorized peers.
 Signed JCS UDP challenges use hsulab.mesh-probe-request/1 and responses use
@@ -3424,7 +3430,7 @@ owner re-signing. Enforce the existing frame bound.
 Cross-owner discovery (approved 2026-12-13) must not copy a policy, an
 enrollment bundle containing a policy, group lists or SSH accounts to another
 owner. The owner signs a public machine card (hsulab.mesh-card/1) binding only
-the machine ID, machine public key ID, name, owner, kind and lease. A receiving
+the machine ID, machine public key ID, name, owner and kind. A receiving
 machine can issue a scoped hsulab.mesh-invite/1 for one source machine, one
 destination and one grant, expiring no later than the signing transport binding.
 This is a discovery hint only. Each endpoint checks the peer card against local
@@ -3626,7 +3632,7 @@ continues for the management API and daemon proofs. Members may now inspect
 the eligible group machines in this map.
 
 Each node includes its name, kind, owner username (empty for LAB), presence,
-signed Mesh IPv4 address (null without a current matching enrollment), and whether
+current Mesh IPv4 address (null without a matching signed enrollment), and whether
 this viewer can open the existing full detail. Each grant points from a shared
 selector to one target. A selector's members are source machine IDs, or the
 logical ingress ID gateway or web-terminal. Omit self-links and, for user and role

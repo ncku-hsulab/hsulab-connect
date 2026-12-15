@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,7 +94,7 @@ func testEdgeCarrier(t *testing.T, kind string) {
 		return b
 	}
 	id, route := uuidOf(91), uuidOf(92)
-	doc := docs.Policy{Type: docs.PolicyType, Machine: id, Version: 1, Salt: policy.EncodeBase64URL(make([]byte, 32)), Grants: []docs.Grant{}, Enrollment: &docs.Enrollment{Owner: ownerA, Name: "server", Kind: kind, KeyID: policy.KeyIDFor(pub(91)), Address: netip.MustParseAddr("10.77.1.50")}}
+	doc := docs.Policy{Type: docs.PolicyType, Machine: id, Version: 1, Salt: policy.EncodeBase64URL(make([]byte, 32)), Grants: []docs.Grant{}, Enrollment: &docs.Enrollment{Owner: ownerA, Name: "server", Kind: kind, KeyID: policy.KeyIDFor(pub(91))}}
 	commitment, err := docs.CommitmentFor(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +115,7 @@ func testEdgeCarrier(t *testing.T, kind string) {
 	root, kid := policy.KeyIDFor(pub(94)), policy.KeyIDFor(pub(95))
 	body := enc(map[string]string{"type": "hsulab.mesh-signer/1", "userId": ownerA, "rootKeyId": root, "keyId": signer.ID, "issuedAt": now.Format(time.RFC3339), "expiresAt": now.Add(10 * time.Minute).Format(time.RFC3339)})
 	signed := enc(map[string]string{"kid": kid, "body": string(body), "signature": policy.EncodeBase64URL(ed25519.Sign(testKey(95), body))})
-	n := &controlv1.MeshNeighbor{MachineId: id, GrantId: grantOne, Dial: true, PublicKey: pub(91), CardProof: enc(proof), RootKeyId: root, SignerPublicKey: pub(93), SignerProof: signed, Routes: []*controlv1.MeshRoute{{RouteId: route, Service: "app", Port: 8080}}}
+	n := &controlv1.MeshNeighbor{MachineId: id, Address: "10.77.1.50", GrantId: grantOne, Dial: true, PublicKey: pub(91), CardProof: enc(proof), RootKeyId: root, SignerPublicKey: pub(93), SignerProof: signed, Routes: []*controlv1.MeshRoute{{RouteId: route, Service: "app", Port: 8080}}}
 	if kind == "LAB" {
 		body = enc(map[string]any{"type": "hsulab.mesh-approval/1", "machineId": id, "version": 1, "policyHash": proof.PolicyHash, "publicKey": policy.EncodeBase64URL(pub(93)), "userId": ownerA, "rootKeyId": root, "keyId": signer.ID, "issuedAt": now.Format(time.RFC3339), "expiresAt": now.Add(10 * time.Minute).Format(time.RFC3339)})
 		n.RootKeyId, n.SignerPublicKey = "", nil

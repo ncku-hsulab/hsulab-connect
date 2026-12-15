@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
@@ -107,7 +106,8 @@ func TestMeshViewMTLSDelivery(t *testing.T) {
 	}
 	exec(`INSERT INTO machine_policy_versions(machine_id,version,head_hash,signer_key_id,uploaded_by_user_id,envelope,issued_at)
 		VALUES ($1,1,'head',$2,$3,'test-genesis',now())`, id, pin.ID, owner)
-	enrollment := docs.Enrollment{KeyID: machineKey, Kind: "PERSONAL", Owner: ownerA, Name: "desktop", Address: netip.MustParseAddr("10.77.7.8")}
+	exec("INSERT INTO mesh_leases(host_number, machine_id) VALUES (1800, $1)", id)
+	enrollment := docs.Enrollment{KeyID: machineKey, Kind: "PERSONAL", Owner: ownerA, Name: "desktop"}
 	publish := func(version uint64, prev string) string {
 		t.Helper()
 		raw, e := jcs.Marshal(docs.Policy{Type: docs.PolicyType, Machine: id.String(), Version: version, PrevHash: prev, Enrollment: &enrollment, Grants: []docs.Grant{}})

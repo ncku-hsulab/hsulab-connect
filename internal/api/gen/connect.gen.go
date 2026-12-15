@@ -3014,7 +3014,7 @@ type MeshNetwork struct {
 		To  openapi_types.UUID `json:"to"`
 	} `json:"grants"`
 	Nodes []struct {
-		// Address Signed Mesh IPv4, or null until enrolled.
+		// Address Current Mesh IPv4, or null until enrolled.
 		Address *string `json:"address"`
 
 		// CanOpen The existing full detail view is accessible.
@@ -3195,14 +3195,20 @@ type Person struct {
 
 // PolicyDraft defines model for PolicyDraft.
 type PolicyDraft struct {
+	// Address The machine's current Mesh IPv4. The server assigns it and the machine signs it, so it is not in the payload.
+	Address *string `json:"address,omitempty"`
+
 	// Chains The caller's chain proof, present when the caller signs for a pinned chain.
 	Chains *[]struct {
 		Links []Envelope `json:"links"`
 	} `json:"chains,omitempty"`
 
 	// Challenge base64url(SHA-256(payload bytes)), the WebAuthn challenge.
-	Challenge string             `json:"challenge"`
-	MachineId openapi_types.UUID `json:"machineId"`
+	Challenge string `json:"challenge"`
+
+	// EnrollmentChanged The signed Connect 2 policy names an outdated machine identity. Sign again even with unchanged grants.
+	EnrollmentChanged *bool              `json:"enrollmentChanged,omitempty"`
+	MachineId         openapi_types.UUID `json:"machineId"`
 
 	// Payload base64url of the JCS bytes the client must check and sign.
 	Payload  string        `json:"payload"`

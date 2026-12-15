@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -22,12 +23,13 @@ import (
 // cross-checks the signed fields against the current directory, then projects
 // a public card only. The daemon independently verifies the card and proof.
 type neighborNode struct {
-	row    db.MeshNeighborNodesRow
-	pin    policy.SignerChain
-	signer []byte
-	env    policy.Envelope
-	card   []byte
-	grants map[string]docs.Grant
+	row     db.MeshNeighborNodesRow
+	address string
+	pin     policy.SignerChain
+	signer  []byte
+	env     policy.Envelope
+	card    []byte
+	grants  map[string]docs.Grant
 }
 
 func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow) *neighborNode {
@@ -39,9 +41,13 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 	if err != nil || proof.PolicyHash != row.HeadHash || proof.Card.Machine != row.ID.String() {
 		return nil
 	}
+	// Documents from earlier releases may name a past lease. It is ignored:
+	// the machine signs its current address in its own mesh key.
+	signed := proof.Card.Enrollment
+	signed.LeasedAddress = netip.Addr{}
+	want := docs.Enrollment{KeyID: policy.KeyIDFor(row.PublicKey), Owner: row.OwnerUserID.String(), Name: row.Name, Kind: row.Kind}
 	lease, err := ipam.FromHost(row.HostNumber)
-	want := docs.Enrollment{KeyID: policy.KeyIDFor(row.PublicKey), Owner: row.OwnerUserID.String(), Name: row.Name, Kind: row.Kind, Address: lease.IPv4}
-	if err != nil || proof.Card.Enrollment != want {
+	if err != nil || signed != want {
 		return nil
 	}
 	raw, err := policy.DecodeBase64URL(env.Payload)
@@ -49,7 +55,7 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 	if err != nil || json.Unmarshal(raw, &doc) != nil || row.Version <= 0 || doc.Version != uint64(row.Version) {
 		return nil
 	}
-	n := &neighborNode{row: row, env: env, grants: make(map[string]docs.Grant)}
+	n := &neighborNode{row: row, address: lease.IPv4.String(), env: env, grants: make(map[string]docs.Grant)}
 	n.pin.UserID = row.OwnerUserID.String()
 	for _, k := range keys {
 		if k.UserID != row.OwnerUserID {
@@ -171,7 +177,7 @@ func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, 
 	return &controlv1.MeshNeighbor{
 		CardProof: n.card, PublicKey: n.row.PublicKey,
 		SignerProof: proof, SignerPublicKey: n.signer, RootKeyId: n.pin.RootKeyID,
-		GrantId: grant, Dial: dial,
+		GrantId: grant, Dial: dial, Address: n.address,
 	}, nil
 }
 

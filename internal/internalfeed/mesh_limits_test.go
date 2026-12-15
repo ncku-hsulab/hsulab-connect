@@ -15,7 +15,7 @@ import (
 
 func TestMeshViewBounds(t *testing.T) {
 	id := uuid.New()
-	base := db.MeshOwnerViewRow{ID: id, Version: 1, PublicKey: make([]byte, 32), Genesis: []byte("genesis"), Envelope: []byte("first")}
+	base := db.MeshOwnerViewRow{ID: id, Version: 1, PublicKey: make([]byte, 32), Genesis: []byte("genesis"), Envelope: []byte("first"), HostNumber: 258}
 	if _, err := marshalMeshView(uuid.New(), []db.MeshOwnerViewRow{base}, nil, nil); err == nil {
 		t.Fatal("missing recipient accepted")
 	}
@@ -46,7 +46,7 @@ func TestMeshViewBounds(t *testing.T) {
 
 func TestMeshLabHistoryRequiresEveryReceipt(t *testing.T) {
 	id := uuid.New()
-	first := db.MeshOwnerViewRow{ID: id, Kind: "LAB", Version: 1, PublicKey: make([]byte, 32), Genesis: []byte("genesis"), Envelope: []byte("first"), HeadHash: "one"}
+	first := db.MeshOwnerViewRow{ID: id, Kind: "LAB", Version: 1, PublicKey: make([]byte, 32), Genesis: []byte("genesis"), Envelope: []byte("first"), HeadHash: "one", HostNumber: 258}
 	second := first
 	second.Version, second.HeadHash, second.Envelope = 2, "two", []byte("second")
 	rows := []db.MeshOwnerViewRow{first, second}

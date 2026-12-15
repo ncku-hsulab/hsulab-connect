@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 	role := uuid.New()
 	type site struct {
 		m       db.Machine
+		address string
 		b       docs.Enrollment
 		root    string
 		version int64
@@ -46,6 +48,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The documents below still name an address this machine no longer holds.
 		lease, err := ipam.Ensure(ctx, q, id)
 		if err != nil {
 			t.Fatal(err)
@@ -54,7 +57,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 		exec("INSERT INTO directory_users(id,username,status,role_ids) VALUES($1,$2,'ACTIVE',ARRAY[$3::uuid])", m.OwnerUserID, name, role)
 		exec("INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq) VALUES ($1,'PASSKEY',$2,'root',0)", m.OwnerUserID, key)
 		exec("INSERT INTO machine_policy_versions(machine_id,version,head_hash,signer_key_id,uploaded_by_user_id,envelope,issued_at) VALUES ($1,1,'head',$2,$3,'genesis',now())", id, policy.KeyIDFor(key), m.OwnerUserID)
-		return &site{m: m, root: policy.KeyIDFor(key), b: docs.Enrollment{Owner: m.OwnerUserID.String(), Name: name, Kind: "PERSONAL", Address: lease.IPv4, KeyID: policy.KeyIDFor(m.PublicKey)}}
+		return &site{m: m, address: lease.IPv4.String(), root: policy.KeyIDFor(key), b: docs.Enrollment{Owner: m.OwnerUserID.String(), Name: name, Kind: "PERSONAL", LeasedAddress: netip.MustParseAddr("10.77.1.0"), KeyID: policy.KeyIDFor(m.PublicKey)}}
 	}
 	a, b := seed("source"), seed("target")
 	// Seed accepted policy records. Cryptographic acceptance is covered by
@@ -149,6 +152,9 @@ func TestMeshNeighborProjection(t *testing.T) {
 	x, y := get(a), get(b)
 	if x == nil || y == nil || !x.Dial || y.Dial || x.Reciprocal || y.Reciprocal || x.GrantId != user.ID || x.GrantId != y.GrantId || !bytes.Equal(x.PublicKey, b.m.PublicKey) {
 		t.Fatal("missing one-way grant")
+	}
+	if x.Address != b.address || y.Address != a.address {
+		t.Fatal("a past address in the signed card hid or replaced the current lease")
 	}
 	user.DeviceKey = b.b.KeyID
 	put(b, user)

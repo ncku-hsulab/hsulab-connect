@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ func TestMeshEdgeProjection(t *testing.T) {
 		t.Helper()
 		key := make([]byte, 32)
 		copy(key, id[:])
-		b := docs.Enrollment{KeyID: policy.KeyIDFor(key), Owner: "owner", Kind: "PERSONAL", Name: "test", Address: netip.MustParseAddr("10.77.1.1")}
+		b := docs.Enrollment{KeyID: policy.KeyIDFor(key), Owner: "owner", Kind: "PERSONAL", Name: "test"}
 		doc := docs.Policy{Type: docs.PolicyType, Machine: id.String(), Version: uint64(version), Enrollment: &b, Salt: policy.HashBase64URL(key), Grants: grants}
 		raw, err := jcs.Marshal(doc)
 		if err != nil {
@@ -57,7 +56,7 @@ func TestMeshEdgeProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return db.MeshOwnerViewRow{ID: id, PublicKey: key, Envelope: e, Genesis: []byte("genesis"), Version: version}
+		return db.MeshOwnerViewRow{ID: id, PublicKey: key, Envelope: e, Genesis: []byte("genesis"), Version: version, HostNumber: 258}
 	}
 	gw := docs.DefaultGrant("app", docs.Grantee{Type: "gateway"}, docs.Ports{All: true}, now.Add(-time.Hour))
 	terminal := docs.DefaultGrant("terminal", docs.Grantee{Type: "web-terminal"}, docs.Ports{All: true}, now.Add(-time.Hour))

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -90,7 +91,11 @@ func encodeMeshView(origin uuid.UUID, rows []db.MeshOwnerViewRow, peers meshDisc
 			if bytes.Compare(row.ID[:], last[:]) <= 0 {
 				return nil, errMeshView
 			}
-			machine = &controlv1.MeshMachine{MachineId: row.ID.String(), PublicKey: row.PublicKey, GenesisPolicy: row.Genesis}
+			lease, err := ipam.FromHost(row.HostNumber)
+			if err != nil {
+				return nil, errMeshView
+			}
+			machine = &controlv1.MeshMachine{MachineId: row.ID.String(), Address: lease.IPv4.String(), PublicKey: row.PublicKey, GenesisPolicy: row.Genesis}
 			view.Machines = append(view.Machines, machine)
 			budget -= len(row.Genesis) + len(row.PublicKey) + len(machine.MachineId)
 			last = row.ID
