@@ -10,12 +10,11 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
 // NetworkHead is an in-process input to the control plane map. It is never
-// serialized. It contains only heads matching the current directory and lease.
+// serialized. It contains only heads matching the current directory.
 type NetworkHead struct {
 	Address   string
 	DeviceKey string
@@ -37,11 +36,7 @@ func NetworkHeads(ctx context.Context, q *db.Queries, ids []uuid.UUID, now time.
 		if n == nil {
 			continue
 		}
-		lease, err := ipam.FromHost(n.row.HostNumber)
-		if err != nil {
-			return nil, err
-		}
-		head := NetworkHead{Address: lease.IPv4.String(), DeviceKey: policy.KeyIDFor(n.row.PublicKey), Root: n.pin.RootKeyID, Roles: n.row.RoleIds}
+		head := NetworkHead{Address: n.address, DeviceKey: policy.KeyIDFor(n.row.PublicKey), Root: n.pin.RootKeyID, Roles: n.row.RoleIds}
 		for _, g := range n.grants {
 			if g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" || now.Before(g.StartsAt.Time) || !policy.GrantActive(g.ExpiresAt, now) {
 				continue

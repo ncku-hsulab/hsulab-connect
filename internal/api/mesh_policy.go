@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -52,30 +53,39 @@ func meshHead(ctx context.Context, q *db.Queries, id uuid.UUID) (docs.Head, docs
 	return docs.Head{Version: doc.Version, Hash: row.HeadHash}, doc, nil
 }
 
-func meshEnrollment(ctx context.Context, q *db.Queries, m db.Machine) (docs.Enrollment, error) {
-	n, err := q.GetMeshHost(ctx, uuid.NullUUID{UUID: m.ID, Valid: true})
+// meshEnrollment is what the owner signs: who the machine is, never its
+// address. The server leases the address and the machine signs it itself.
+func meshEnrollment(m db.Machine) docs.Enrollment {
+	return docs.Enrollment{KeyID: policy.KeyIDFor(m.PublicKey), Owner: m.OwnerUserID.String(), Name: m.Name, Kind: m.Kind}
+}
+
+func meshAddress(ctx context.Context, q *db.Queries, id uuid.UUID) (string, error) {
+	n, err := q.GetMeshHost(ctx, uuid.NullUUID{UUID: id, Valid: true})
 	if err != nil {
-		return docs.Enrollment{}, internalErr(err)
+		return "", internalErr(err)
 	}
 	lease, err := ipam.FromHost(n)
 	if err != nil {
-		return docs.Enrollment{}, internalErr(err)
+		return "", internalErr(err)
 	}
-	return docs.Enrollment{KeyID: policy.KeyIDFor(m.PublicKey), Owner: m.OwnerUserID.String(), Name: m.Name, Kind: m.Kind, Address: lease.IPv4}, nil
+	return lease.IPv4.String(), nil
+}
+
+// sameEnrollment ignores the address that documents signed by earlier releases still name.
+func sameEnrollment(signed, current docs.Enrollment) bool {
+	signed.LeasedAddress = netip.Addr{}
+	return signed == current
 }
 
 // meshDraft also reports whether the signed head names an enrollment that is no longer current, for
-// example after the machine's address moved. Such a draft needs a signature even with unchanged grants.
+// example another owner. Such a draft needs a signature even with unchanged grants.
 func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old policy.MachinePolicy) (docs.Policy, bool, error) {
 	head, doc, err := meshHead(ctx, q, a.machine.ID)
 	if err != nil {
 		return doc, false, err
 	}
-	b, err := meshEnrollment(ctx, q, a.machine)
-	if err != nil {
-		return doc, false, err
-	}
-	moved := head.Version != 0 && (doc.Enrollment == nil || *doc.Enrollment != b)
+	b := meshEnrollment(a.machine)
+	changed := head.Version != 0 && (doc.Enrollment == nil || !sameEnrollment(*doc.Enrollment, b))
 	doc.Enrollment = &b
 	// The signer supplies fresh randomness after reviewing this draft.
 	doc.Salt = ""
@@ -87,7 +97,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 		// A later draft may shrink a previously signed ingress. Never
 		// restore one the signer removed or add new ports automatically.
 		doc.Grants = edge.nextDraft(doc.Grants, revoked)
-		return doc, moved, nil
+		return doc, changed, nil
 	}
 	doc.Grants = []docs.Grant{}
 	if b.Kind == "PERSONAL" {
@@ -104,7 +114,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 		}
 		doc.Grants = append(doc.Grants, next)
 	}
-	return doc, moved, nil
+	return doc, changed, nil
 }
 
 // meshEdges is the upper bound for migration, computed from the reduced
@@ -288,12 +298,10 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		if err != nil {
 			return unprocessable("mesh_policy_invalid", "invalid signed mesh policy")
 		}
-		b, err := meshEnrollment(ctx, q, m)
-		if err != nil {
-			return err
-		}
+		// New documents never name an address, not even the current one.
+		b := meshEnrollment(m)
 		if v.Enrollment() != b {
-			return unprocessable("mesh_enrollment_mismatch", "review machine identity and lease")
+			return unprocessable("mesh_enrollment_mismatch", "review machine identity")
 		}
 		proposed := v.Grants()
 		if slices.ContainsFunc(proposed, func(g docs.Grant) bool { return g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" }) {

@@ -18,13 +18,14 @@ INSERT INTO mesh_policies (machine_id, version, head_hash, envelope, uploaded_by
 VALUES ($1, $2, $3, $4, $5);
 
 -- name: MeshOwnerView :many
-SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash
+SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash, l.host_number
 FROM machines AS origin
 JOIN machines AS m ON m.id = origin.id OR (
   origin.kind = 'PERSONAL' AND m.kind = 'PERSONAL' AND m.owner_user_id = origin.owner_user_id
 )
 JOIN machine_policy_versions AS g ON g.machine_id = m.id AND g.version = 1
 JOIN mesh_policies AS p ON p.machine_id = m.id
+JOIN mesh_leases AS l ON l.machine_id = m.id
 WHERE origin.id = $1 AND origin.disabled_at IS NULL AND m.disabled_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes WHERE machine_id IN (origin.id,m.id))
 AND EXISTS (SELECT 1 FROM mesh_policies AS own WHERE own.machine_id=origin.id)

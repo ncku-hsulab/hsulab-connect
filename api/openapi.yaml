@@ -2412,7 +2412,7 @@ components:
               owner: {type: string, description: "Portal username. Empty for a LAB machine."}
               kind: {type: string, enum: [PERSONAL, LAB]}
               online: {type: boolean}
-              address: {type: [string, "null"], description: "Signed Mesh IPv4, or null until enrolled."}
+              address: {type: [string, "null"], description: "Current Mesh IPv4, or null until enrolled."}
               canOpen: {type: boolean, description: "The existing full detail view is accessible."}
         selectors:
           type: array
@@ -3120,6 +3120,12 @@ components:
         signers:
           type: array
           items: {$ref: "#/components/schemas/SignerChain"}
+        enrollmentChanged:
+          type: boolean
+          description: The signed Connect 2 policy names an outdated machine identity. Sign again even with unchanged grants.
+        address:
+          type: string
+          description: The machine's current Mesh IPv4. The server assigns it and the machine signs it, so it is not in the payload.
         chains:
           type: array
           description: The caller's chain proof, present when the caller signs for a pinned chain.
