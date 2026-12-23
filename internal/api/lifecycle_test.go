@@ -204,8 +204,11 @@ func TestGrantRevokeAndNoResurrection(t *testing.T) {
 	}
 
 	// A later signed policy that carries the revoked grant again is rejected as a whole.
-	// The draft still carries the grant, so re-signing it is a resurrection.
-	r = f.uploadPolicy("owner", gpu, "owner", nil)
+	// The draft leaves it out (Q6), so only a document that adds it back is a resurrection.
+	if _, _, doc := f.draftOf("owner", gpu); len(doc.Grants) != 0 {
+		t.Fatalf("draft still carries %+v", doc.Grants)
+	}
+	r = f.uploadPolicy("owner", gpu, "owner", func(p *policyDoc) { p.Grants = append(p.Grants, g) })
 	expectProblem(t, r, http.StatusUnprocessableEntity, "grant_resurrected")
 }
 

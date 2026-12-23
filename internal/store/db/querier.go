@@ -290,6 +290,7 @@ type Querier interface {
 	// same chain position (PROTOCOL.md 12.1a, chain positions).
 	LockDeviceChain(ctx context.Context, userID string) error
 	// Serializes a reduction with a policy acceptance on the same machine, so feed order is acceptance order (12.20).
+	// NO KEY: it must not wait for a transaction that only refers to the machine and may hold a grant this one needs.
 	LockMachine(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	// Serialize the first version too, when no row exists to lock.
 	LockMeshGroup(ctx context.Context, groupID uuid.UUID) error

@@ -289,7 +289,7 @@ Operations and their paths match the design's §4.3 table; section 12 lists the 
   from `POST /machines/{id}/policy` or from approving a request with a signed policy.
 - **Presence and metrics** come from the relay (section 7), not from Postgres. Inventory is written
   only when `inventory_hash` changes.
-- **SSH certificates.** One hour (`sshca.CertLifetime`, 12.1c). Principals are the accounts in the target's signed policy
+- **SSH certificates.** One hour (`sshca.CertLifetime`, 12.1c), or until the grant it names ends (12.29). Principals are the accounts in the target's signed policy
   that the caller's grant allows. Key ID is `userId:grantId:deviceKeyId`.
 
 ## 6. Portal endpoints P1–P7 as Connect uses them
@@ -3386,6 +3386,43 @@ An explicit empty ports array preserves VIEW as status-only. It grants neither D
 resolution nor network or SSH access. Null and omitted ports are invalid. A migrated
 grant retains its device binding, user chain root and absolute expiry. Only effective
 grants and services after reductions are eligible for an unsigned migration draft.
+
+### 12.29 Requesting a later end (2026-12-24, owner approved)
+
+A member whose access is about to end may ask for more time before it does. No signed document, relay frame or daemon
+rule changes.
+
+- **What a request may ask.** `POST /requests` is accepted when it adds a permission, or when its end would be later than
+  the latest end of a requested permission among the caller's own active grants (user and role). Otherwise it is
+  409 `already_granted`. A permission held permanently cannot be extended. `durationSec: null` on a timed permission asks
+  for a permanent one.
+- **How the end is counted.** `durationSec` always counts from the approval, never from the current end: with two hours
+  left, "24 h" means 24 hours after the signature, not 26. The check compares the current end with now + `durationSec`,
+  the earliest end the request can ask for. Clients show the time that way.
+- **Approval is unchanged.** The signer signs a policy version that adds one new grant, bound to the requester's device,
+  with exactly the requested permissions and at most the requested duration (12.1a). Until then the requester gains
+  nothing. The older grant stays in the policy as it was signed, so a shorter approval never shortens access.
+- **Extension.** A device-bound grant extends an older grant of the same person on the same machine when they share a
+  permission and it ends no earlier. This is derived from the two grants (`internal/grants`); nothing is stored.
+  - `myGrantExpiresAt` is the end including an extension that contains the grant. An extension of only some of its
+    permissions does not move it: the others still end with the older grant.
+  - `grantId`, `sshLogins` and the AccessView name a grant that works on every device while there is one, then the
+    device-bound one. A certificate names the best grant for the device and account it is issued to and ends no later
+    than that grant, so the client asks for a new one, which then names the extension.
+  - A grant that names no SSH accounts still allows every mapped account when its extension names some.
+  - Grant lists leave out an active grant that a longer extension on the same device fully contains, and one that was
+    approved for less than the person already had (same rights, earlier end). A grant for every
+    device stays listed next to its extension, because the person's other devices still depend on it.
+  - `access_expiring` and `grant_ended` are not sent for a grant while another with the same rights lasts longer.
+- **Revoking ends all of it.** Revoking a grant also ends its extensions. Revoking an extension also ends the grants it
+  extends and fully contains (permissions and SSH accounts). Grants the lists leave out end with the one they are behind.
+  Each one is its own `grant_revoked` change and audit event. Revoking and accepting a version take the same machine
+  lock: an approval that lands first is revoked too, and one that lands second is refused (`grant_resurrected`).
+- **Limits.** An extension covers the requesting device only: the person's other devices keep the older end. A stream
+  opened under the older grant ends with that grant; the next one uses the extension.
+- **Drafts leave ended grants out.** The policy draft no longer carries revoked grants (Q6 says so; the code did not do
+  it) or expired ones. Such a draft was refused as a whole (`grant_resurrected`, `grant_expired`), so an older grant that
+  ran out would have blocked every later version. Leaving an expired grant out records no revocation.
 
 ### Connect 2 automatic discovery (approved 2026-12-13, pre-release)
 

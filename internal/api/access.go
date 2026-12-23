@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -55,12 +57,7 @@ func granteeMatches(p principal, g db.MachineGrant) bool {
 }
 
 // grantActive is true when the grant is not revoked and not expired.
-func grantActive(g db.MachineGrant, now time.Time) bool {
-	if g.RevokedAt.Valid {
-		return false
-	}
-	return !g.ExpiresAt.Valid || g.ExpiresAt.Time.After(now)
-}
+func grantActive(g db.MachineGrant, now time.Time) bool { return grants.Active(g, now) }
 
 // decideAccess computes the caller's access from the machine and its grant mirror.
 func decideAccess(p principal, m db.Machine, grants []db.MachineGrant, now time.Time) access {
@@ -186,6 +183,30 @@ func (a access) hasPerm(perm string) bool {
 		}
 	}
 	return false
+}
+
+// grantsWith lists the caller's active grants that carry perm.
+func (a access) grantsWith(perm string, now time.Time) []db.MachineGrant {
+	var out []db.MachineGrant
+	for _, g := range a.grants {
+		if granteeMatches(a.caller, g) && grantActive(g, now) && slices.Contains(g.Permissions, perm) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// wouldGain reports whether a grant of perms until end (nil: permanent) gives the caller a permission they do not hold,
+// or one of them for longer than every grant they hold. A permission held permanently cannot be extended.
+func (a access) wouldGain(perms []string, end *time.Time, now time.Time) bool {
+	return slices.ContainsFunc(perms, func(perm string) bool {
+		if !a.hasPerm(perm) {
+			return true
+		}
+		return !slices.ContainsFunc(a.grantsWith(perm, now), func(g db.MachineGrant) bool {
+			return !g.ExpiresAt.Valid || (end != nil && !end.After(g.ExpiresAt.Time))
+		})
+	})
 }
 
 func noRows(err error) bool { return err != nil && store.IsNoRows(err) }

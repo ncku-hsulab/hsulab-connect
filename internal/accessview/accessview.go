@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -40,7 +41,8 @@ type Service struct {
 
 // Compute builds the view of one owner from the current state: an "owner" entry for each of the owner's personal
 // machines, and an entry for each live grant with FORWARD to the owner's user ID or one of the owner's roles
-// (PROTOCOL.md 12.1a, role grants). Active reductions are folded in. An entry without services is left out.
+// (PROTOCOL.md 12.1a, role grants), without the grants another one stands for (oneShare). Active reductions are folded in.
+// An entry without services is left out.
 func Compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, error) {
 	out := []Entry{}
 	add := func(m db.Machine, grantID string) error {
@@ -71,7 +73,7 @@ func Compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 			return nil, err
 		}
 	}
-	grants, err := q.ListActiveGrantsForGrantee(ctx, uuid.NullUUID{UUID: owner, Valid: true})
+	held, err := q.ListActiveGrantsForGrantee(ctx, uuid.NullUUID{UUID: owner, Valid: true})
 	if err != nil {
 		return nil, err
 	}
@@ -84,12 +86,9 @@ func Compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 		if err != nil {
 			return nil, err
 		}
-		grants = append(grants, roleGrants...)
+		held = append(held, roleGrants...)
 	}
-	for _, g := range grants {
-		if g.ExpiresAt.Valid && !g.ExpiresAt.Time.After(nowUTC()) || !slices.Contains(g.Permissions, "FORWARD") {
-			continue
-		}
+	for _, g := range oneShare(held, nowUTC()) {
 		m, err := q.GetMachine(ctx, g.MachineID)
 		if err != nil {
 			if store.IsNoRows(err) {
@@ -126,6 +125,24 @@ func Compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, erro
 		return out[i].GrantID < out[j].GrantID
 	})
 	return out, nil
+}
+
+// oneShare keeps the live FORWARD grants worth an entry. Every grant of a machine opens the same services, so a person's
+// grant is left out while another of theirs does the same on the same devices: a second entry would mount every service
+// twice, possibly through a grant this device cannot use. A device-bound grant thus waits until the one that works on
+// every device has ended (PROTOCOL.md 12.29). Role grants always keep their entry.
+func oneShare(held []db.MachineGrant, now time.Time) []db.MachineGrant {
+	live := slices.DeleteFunc(slices.Clone(held), func(g db.MachineGrant) bool {
+		return !grants.Active(g, now) || !slices.Contains(g.Permissions, "FORWARD")
+	})
+	// Only FORWARD matters for a mount: an extension that also adds SSH is no second set of services.
+	forward := func(g db.MachineGrant) db.MachineGrant {
+		g.Permissions, g.SshAccounts = []string{"FORWARD"}, nil
+		return g
+	}
+	return slices.DeleteFunc(slices.Clone(live), func(g db.MachineGrant) bool {
+		return slices.ContainsFunc(live, func(o db.MachineGrant) bool { return grants.StandsFor(forward(o), forward(g)) })
+	})
 }
 
 // kindLab is the stored kind of a lab machine.

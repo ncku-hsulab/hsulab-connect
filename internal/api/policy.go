@@ -258,11 +258,16 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if err != nil {
 		return acceptedPolicy{}, err
 	}
-	m, err := q.GetMachine(ctx, machineID)
-	if err != nil {
+	// Ordered against revokeGrant and reductions: a grant revoked while this version is on its way is seen as revoked, so
+	// the version is refused instead of adding an extension the revocation missed (PROTOCOL.md 12.29).
+	if _, err := q.LockMachine(ctx, machineID); err != nil {
 		if noRows(err) {
 			return acceptedPolicy{}, notFound()
 		}
+		return acceptedPolicy{}, internalErr(err)
+	}
+	m, err := q.GetMachine(ctx, machineID)
+	if err != nil {
 		return acceptedPolicy{}, internalErr(err)
 	}
 	grants, err := q.ListGrantsForMachine(ctx, machineID)
@@ -479,7 +484,8 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 		}
 	}
 	for _, g := range before {
-		if g.RevokedAt.Valid || inDoc[g.ID.String()] {
+		// An expired grant has already ended and was recorded as expired. Leaving it out revokes nothing.
+		if inDoc[g.ID.String()] || !grantActive(g, s.now()) {
 			continue
 		}
 		if _, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, MachineID: machineID, RevokedByID: uuid.NullUUID{UUID: actor, Valid: true}}); err != nil {

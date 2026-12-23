@@ -49,6 +49,7 @@ func TestSameNameDefault(t *testing.T) {
 		{"grant without accounts", alice, doc(), []db.MachineGrant{grant()}, false, []string{"alice"}, true},
 		{"grant naming the default", alice, doc(), []db.MachineGrant{grant("alice", "x")}, false, []string{"alice"}, true},
 		{"grant naming other accounts", alice, doc(), []db.MachineGrant{grant("x")}, false, nil, false},
+		{"one grant without accounts, one with", alice, doc(userMap(alice.UserID, "lab", "x")), []db.MachineGrant{grant(), grant("x")}, false, []string{"lab", "x"}, false},
 		{"reserved username", principal{UserID: alice.UserID, Username: "root"}, doc(), nil, true, nil, false},
 		{"underscore username", principal{UserID: alice.UserID, Username: "_www"}, doc(), nil, true, nil, false},
 		{"non-POSIX username", principal{UserID: alice.UserID, Username: "Alice.Chen"}, doc(), nil, true, nil, false},

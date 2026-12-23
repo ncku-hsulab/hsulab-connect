@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -247,9 +248,9 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 	for _, sv := range services {
 		svc = append(svc, serviceOut(a.machine.ID, users, sv, routes, mounts))
 	}
-	grants := make([]map[string]any, 0, len(a.grants))
-	for _, g := range a.grants {
-		grants = append(grants, s.grantOut(ctx, q, g))
+	grantItems := make([]map[string]any, 0, len(a.grants))
+	for _, g := range grants.Listed(a.grants, s.now()) {
+		grantItems = append(grantItems, s.grantOut(ctx, q, g))
 	}
 	reductions, err := s.reductionsOut(ctx, q, a.machine.ID)
 	if err != nil {
@@ -261,7 +262,7 @@ func (s *Server) machineDetail(ctx context.Context, a access) (map[string]any, e
 	}
 	out["addresses"] = stringsOrEmpty(a.machine.Addresses)
 	out["services"] = svc
-	out["grants"] = grants
+	out["grants"] = grantItems
 	out["inventory"] = inventoryOut(a.machine.Inventory)
 	if err := s.machineExtras(ctx, a, out); err != nil {
 		return nil, err
@@ -548,10 +549,10 @@ func (s *Server) deletionPreviewFor(ctx context.Context, q *db.Queries, a access
 	for _, rt := range routes {
 		routeItems = append(routeItems, map[string]any{"routeId": rt.RouteID.String(), "host": rt.Host, "service": rt.Service})
 	}
-	grants := []map[string]any{}
-	for _, g := range a.grants {
+	grantItems := []map[string]any{}
+	for _, g := range grants.Listed(a.grants, s.now()) {
 		if grantActive(g, s.now()) {
-			grants = append(grants, s.grantOut(ctx, q, g))
+			grantItems = append(grantItems, s.grantOut(ctx, q, g))
 		}
 	}
 	accountItems := make([]map[string]any, 0, len(accounts))
@@ -561,7 +562,7 @@ func (s *Server) deletionPreviewFor(ctx context.Context, q *db.Queries, a access
 	return map[string]any{
 		"machineId":     a.machine.ID.String(),
 		"routes":        routeItems,
-		"grants":        grants,
+		"grants":        grantItems,
 		"localAccounts": accountItems,
 		"online":        a.machine.Online,
 		"lastSeenAt":    timeOrNil(a.machine.LastOnlineAt),
