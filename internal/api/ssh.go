@@ -32,10 +32,16 @@ type sshLogin struct {
 // grantFor names the grant that opens account from device (uuid.Nil when not known). The machine checks that one grant's
 // device and accounts, so the choice matters when a person holds several.
 func (l sshLogin) grantFor(account string, device uuid.UUID) string {
+	id, _ := l.grantAndEnd(account, device)
+	return id
+}
+
+// grantAndEnd is grantFor with the grant's end (zero: none).
+func (l sshLogin) grantAndEnd(account string, device uuid.UUID) (string, time.Time) {
 	if g, ok := grants.Preferred(l.via, device, account); ok {
-		return g.ID.String()
+		return g.ID.String(), g.ExpiresAt.Time
 	}
-	return l.GrantID
+	return l.GrantID, time.Time{}
 }
 
 // principalsFor computes the local accounts a caller may log in as: the accountMap of the signed
@@ -81,15 +87,18 @@ func loginFor(p principal, doc policy.MachinePolicy, held []db.MachineGrant, own
 		return out
 	}
 	var granted []string
+	narrowed := true
 	for _, g := range held {
 		if !granteeMatches(p, g) || !grantActive(g, now) || !slices.Contains(g.Permissions, permSSH) {
 			continue
 		}
 		out.via = append(out.via, g)
 		granted = append(granted, g.SshAccounts...)
+		// A grant that names no accounts allows every mapped one, whatever another grant names.
+		narrowed = narrowed && len(g.SshAccounts) > 0
 	}
 	out.GrantID = out.grantFor("", uuid.Nil)
-	if len(granted) == 0 {
+	if !narrowed || len(granted) == 0 {
 		out.Accounts = dedupe(allowed)
 		return out
 	}
@@ -179,7 +188,12 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		signing.ValidUntil = dk.expiresAt
 		signing.SourceAddress = terminalSourceAddress
 	}
-	grantID := login.grantFor(body.Account, dk.id)
+	grantID, grantEnd := login.grantAndEnd(body.Account, dk.id)
+	// The machine refuses the certificate once its grant ends. Ending with it makes the client ask for a new one, which
+	// names the extension (PROTOCOL.md 12.29).
+	if !grantEnd.IsZero() && (signing.ValidUntil.IsZero() || grantEnd.Before(signing.ValidUntil)) {
+		signing.ValidUntil = grantEnd
+	}
 	keyID := fmt.Sprintf("%s:%s:%s", p.UserID, grantID, dk.keyID)
 	signing.KeyID = keyID
 	res, err := s.ssh.Sign(ctx, signing)

@@ -112,3 +112,40 @@ func TestContinued(t *testing.T) {
 		t.Error("an extension that ended first continues nothing")
 	}
 }
+
+// TestPartialExtension: an extension of some permissions does not move the end of the others, and does not silence it.
+func TestPartialExtension(t *testing.T) {
+	old := grant(3*time.Hour, time.Hour, uuid.Nil, nil, "VIEW", "FORWARD")
+	view := grant(2*time.Hour, 5*time.Hour, laptop, nil, "VIEW")
+	all := []db.MachineGrant{old, view}
+	if End(all, old, now) != old.ExpiresAt || Continued(all, old) {
+		t.Error("FORWARD still ends with the older grant")
+	}
+	if got := EndedWith(all, old, now); len(got) != 1 || got[0].ID != view.ID {
+		t.Errorf("revoking the share ends %d others, want the extension", len(got))
+	}
+}
+
+// TestHiddenGrantsEndWithTheOneShown: whatever a list leaves out never outlives the grant it is behind.
+func TestHiddenGrantsEndWithTheOneShown(t *testing.T) {
+	every := grant(4*time.Hour, 3*time.Hour, uuid.Nil, []string{"alice"}, "SSH")
+	short := grant(3*time.Hour, time.Hour, laptop, []string{"alice"}, "SSH")
+	ext := grant(2*time.Hour, 9*time.Hour, laptop, nil, "SSH", "VIEW")
+	all := []db.MachineGrant{every, short, ext}
+	if got := Listed(all, now); len(got) != 2 || got[0].ID != every.ID || got[1].ID != ext.ID {
+		t.Errorf("listed %d", len(got))
+	}
+	for _, g := range []db.MachineGrant{every, ext} {
+		if got := EndedWith(all, g, now); len(got) != 2 {
+			t.Errorf("revoking one ends %d others, want both", len(got))
+		}
+	}
+	if got := EndedWith(all[:2], short, now); len(got) != 0 {
+		t.Error("the short grant does not take the longer one with it")
+	}
+	// Sharing again later leaves an older request's grant alone, so undoing the share does too.
+	again := grant(time.Hour, 0, uuid.Nil, nil, "SSH")
+	if got := EndedWith([]db.MachineGrant{short, again}, again, now); len(got) != 0 {
+		t.Error("undoing a new share ended an older grant")
+	}
+}

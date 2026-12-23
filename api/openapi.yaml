@@ -665,8 +665,8 @@ paths:
       operationId: revokeGrant
       summary: "Revoke a grant. Owner, signer, grantee or administrator. No signature needed."
       description: |
-        Also ends every extension of the grant. Revoking an extension also ends the older grants it fully contains
-        (PROTOCOL.md 12.29).
+        Also ends every extension of the grant, and the grants the lists leave out because of it. Revoking an extension
+        also ends the older grants it fully contains (PROTOCOL.md 12.29).
       security:
         - bearerAuth: []
       parameters:
@@ -2192,7 +2192,7 @@ paths:
     post:
       tags: [ssh]
       operationId: createSshCertificate
-      summary: "Sign the caller's SSH public key for one machine (8 hours)."
+      summary: "Sign the caller's SSH public key for one machine (one hour, or until its grant ends)."
       description: |
         Principals are the local accounts allowed by the machine's signed policy and one source of the caller's
         access: owner, the caller's grants, or the administrators' `adminsAllowed.sshAccounts` where the policy's
@@ -2619,7 +2619,7 @@ components:
         myGrantExpiresAt:
           type: [string, "null"]
           format: date-time
-          description: "Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of its extension when that lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none."
+          description: "Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of an extension that contains it and lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none."
 
     MachineByName:
       description: The MachineDetail of the matched machine (the same view as GET /machines/{id}), plus redirectedFrom.

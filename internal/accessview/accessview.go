@@ -41,7 +41,8 @@ type Service struct {
 
 // Compute builds the view of one owner from the current state: an "owner" entry for each of the owner's personal
 // machines, and an entry for each live grant with FORWARD to the owner's user ID or one of the owner's roles
-// (PROTOCOL.md 12.1a, role grants), without the grants another one stands for (oneShare). Active reductions are folded in. An entry without services is left out.
+// (PROTOCOL.md 12.1a, role grants), without the grants another one stands for (oneShare). Active reductions are folded in.
+// An entry without services is left out.
 func Compute(ctx context.Context, q *db.Queries, owner uuid.UUID) ([]Entry, error) {
 	out := []Entry{}
 	add := func(m db.Machine, grantID string) error {
@@ -134,8 +135,13 @@ func oneShare(held []db.MachineGrant, now time.Time) []db.MachineGrant {
 	live := slices.DeleteFunc(slices.Clone(held), func(g db.MachineGrant) bool {
 		return !grants.Active(g, now) || !slices.Contains(g.Permissions, "FORWARD")
 	})
+	// Only FORWARD matters for a mount: an extension that also adds SSH is no second set of services.
+	forward := func(g db.MachineGrant) db.MachineGrant {
+		g.Permissions, g.SshAccounts = []string{"FORWARD"}, nil
+		return g
+	}
 	return slices.DeleteFunc(slices.Clone(live), func(g db.MachineGrant) bool {
-		return slices.ContainsFunc(live, func(o db.MachineGrant) bool { return grants.StandsFor(o, g) })
+		return slices.ContainsFunc(live, func(o db.MachineGrant) bool { return grants.StandsFor(forward(o), forward(g)) })
 	})
 }
 

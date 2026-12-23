@@ -1123,10 +1123,11 @@ func (q *Queries) ListServiceMountsForUser(ctx context.Context, userID uuid.UUID
 }
 
 const lockMachine = `-- name: LockMachine :one
-SELECT id FROM machines WHERE id = $1 FOR UPDATE
+SELECT id FROM machines WHERE id = $1 FOR NO KEY UPDATE
 `
 
 // Serializes a reduction with a policy acceptance on the same machine, so feed order is acceptance order (12.20).
+// NO KEY: it must not wait for a transaction that only refers to the machine and may hold a grant this one needs.
 func (q *Queries) LockMachine(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockMachine, id)
 	var id_2 uuid.UUID

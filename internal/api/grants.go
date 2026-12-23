@@ -59,6 +59,13 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 	}
 	var out db.MachineGrant
 	err = s.st.InTx(ctx, func(tx *db.Queries) error {
+		// Ordered against policy acceptance, so an extension approved at the same moment is listed below or refused.
+		if _, err := tx.LockMachine(ctx, id); err != nil {
+			if noRows(err) {
+				return notFound()
+			}
+			return internalErr(err)
+		}
 		revoked, err := s.endGrant(ctx, tx, p, g, owner)
 		if err != nil {
 			if noRows(err) {

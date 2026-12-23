@@ -2346,7 +2346,7 @@ type EnrollmentApproval struct {
 	// Mine True when the caller owns the machine.
 	Mine bool `json:"mine"`
 
-	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of its extension when that lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
+	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of an extension that contains it and lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
 	MyGrantExpiresAt     *time.Time `json:"myGrantExpiresAt"`
 	Name                 string     `json:"name"`
 	NetworkRxBytesPerSec *float32   `json:"networkRxBytesPerSec"`
@@ -2604,7 +2604,7 @@ type Machine struct {
 	// Mine True when the caller owns the machine.
 	Mine bool `json:"mine"`
 
-	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of its extension when that lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
+	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of an extension that contains it and lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
 	MyGrantExpiresAt *time.Time `json:"myGrantExpiresAt"`
 	Name             string     `json:"name"`
 	Online           bool       `json:"online"`
@@ -2706,7 +2706,7 @@ type MachineByName struct {
 	// Mine True when the caller owns the machine.
 	Mine bool `json:"mine"`
 
-	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of its extension when that lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
+	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of an extension that contains it and lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
 	MyGrantExpiresAt     *time.Time `json:"myGrantExpiresAt"`
 	Name                 string     `json:"name"`
 	NetworkRxBytesPerSec *float32   `json:"networkRxBytesPerSec"`
@@ -2870,7 +2870,7 @@ type MachineDetail struct {
 	// Mine True when the caller owns the machine.
 	Mine bool `json:"mine"`
 
-	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of its extension when that lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
+	// MyGrantExpiresAt Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of an extension that contains it and lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none.
 	MyGrantExpiresAt     *time.Time `json:"myGrantExpiresAt"`
 	Name                 string     `json:"name"`
 	NetworkRxBytesPerSec *float32   `json:"networkRxBytesPerSec"`

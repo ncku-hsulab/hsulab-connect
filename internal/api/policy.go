@@ -258,11 +258,16 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if err != nil {
 		return acceptedPolicy{}, err
 	}
-	m, err := q.GetMachine(ctx, machineID)
-	if err != nil {
+	// Ordered against revokeGrant and reductions: a grant revoked while this version is on its way is seen as revoked, so
+	// the version is refused instead of adding an extension the revocation missed (PROTOCOL.md 12.29).
+	if _, err := q.LockMachine(ctx, machineID); err != nil {
 		if noRows(err) {
 			return acceptedPolicy{}, notFound()
 		}
+		return acceptedPolicy{}, internalErr(err)
+	}
+	m, err := q.GetMachine(ctx, machineID)
+	if err != nil {
 		return acceptedPolicy{}, internalErr(err)
 	}
 	grants, err := q.ListGrantsForMachine(ctx, machineID)

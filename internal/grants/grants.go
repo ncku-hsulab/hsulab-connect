@@ -25,14 +25,30 @@ func endsNoEarlier(a, b pgtype.Timestamptz) bool {
 	return !a.Valid || (b.Valid && !a.Time.Before(b.Time))
 }
 
-// Extends reports whether later continues earlier: an access request's grant (only those are bound to a device) that the
-// same person got afterwards on the same machine, that shares a permission with earlier and ends no earlier.
-func Extends(later, earlier db.MachineGrant) bool {
+// follows reports whether later is an access request's grant (only those are bound to a device) that the same person got
+// after earlier on the same machine.
+func follows(later, earlier db.MachineGrant) bool {
 	return later.DeviceKeyID.Valid && later.ID != earlier.ID && later.MachineID == earlier.MachineID &&
 		later.GranteeUserID.Valid && later.GranteeUserID == earlier.GranteeUserID &&
-		later.CreatedAt.Time.After(earlier.CreatedAt.Time) &&
-		slices.ContainsFunc(earlier.Permissions, func(p string) bool { return slices.Contains(later.Permissions, p) }) &&
-		endsNoEarlier(later.ExpiresAt, earlier.ExpiresAt)
+		later.CreatedAt.Time.After(earlier.CreatedAt.Time)
+}
+
+// Extends reports whether later continues earlier: it follows earlier, shares a permission with it and ends no earlier.
+func Extends(later, earlier db.MachineGrant) bool {
+	return follows(later, earlier) && endsNoEarlier(later.ExpiresAt, earlier.ExpiresAt) &&
+		slices.ContainsFunc(earlier.Permissions, func(p string) bool { return slices.Contains(later.Permissions, p) })
+}
+
+// addsNothing reports whether g was approved for less than its person already had: earlier outlasts it and gives the
+// same rights on the same device. That happens when a signer shortens a request.
+func addsNothing(g, earlier db.MachineGrant) bool {
+	return follows(g, earlier) && Within(g, earlier) && !endsNoEarlier(g.ExpiresAt, earlier.ExpiresAt) &&
+		(!earlier.DeviceKeyID.Valid || earlier.DeviceKeyID == g.DeviceKeyID)
+}
+
+// hides reports whether lists show by and leave g out.
+func hides(by, g db.MachineGrant) bool {
+	return addsNothing(g, by) || (Extends(by, g) && Within(g, by) && by.DeviceKeyID == g.DeviceKeyID)
 }
 
 // Within reports whether g gives no permission and no SSH account that by does not give.
@@ -40,9 +56,12 @@ func Within(g, by db.MachineGrant) bool {
 	if !subset(g.Permissions, by.Permissions) {
 		return false
 	}
-	// An SSH grant without accounts is not narrowed to any, so only another such grant contains it.
+	// An SSH grant without accounts is not narrowed to any: it contains every other, and only another such grant contains it.
+	if slices.Contains(by.Permissions, permSSH) && len(by.SshAccounts) == 0 {
+		return true
+	}
 	if slices.Contains(g.Permissions, permSSH) && len(g.SshAccounts) == 0 {
-		return len(by.SshAccounts) == 0
+		return false
 	}
 	return subset(g.SshAccounts, by.SshAccounts)
 }
@@ -51,31 +70,32 @@ func subset(a, b []string) bool {
 	return !slices.ContainsFunc(a, func(x string) bool { return !slices.Contains(b, x) })
 }
 
-// EndedWith returns the active grants that end when g is revoked: the ones that extend g, and the ones g extends and
-// fully contains. Without them the person would keep what the revocation takes away.
+// EndedWith returns the active grants that end when g is revoked: the ones that extend g, the ones g extends and fully
+// contains, and every grant the lists hide behind an ended one. Without them the person would keep what the revocation
+// takes away, or a hidden grant would come back.
 func EndedWith(all []db.MachineGrant, g db.MachineGrant, now time.Time) []db.MachineGrant {
-	var out []db.MachineGrant
-	for _, o := range all {
-		if Active(o, now) && (Extends(o, g) || (Extends(g, o) && Within(o, g))) {
-			out = append(out, o)
+	ended := []db.MachineGrant{g}
+	add := func(with func(o db.MachineGrant) bool) {
+		for _, o := range all {
+			if Active(o, now) && with(o) && !slices.ContainsFunc(ended, func(e db.MachineGrant) bool { return e.ID == o.ID }) {
+				ended = append(ended, o)
+			}
 		}
 	}
-	return out
+	add(func(o db.MachineGrant) bool { return Extends(o, g) || (Extends(g, o) && Within(o, g)) })
+	for i := 0; i < len(ended); i++ {
+		add(func(o db.MachineGrant) bool { return hides(ended[i], o) })
+	}
+	return ended[1:]
 }
 
-// Listed drops the active grants that add nothing to another active one: an extension on the same device contains them.
-// A grant that works on more devices than its extension stays, because it still says something the extension does not.
+// Listed drops the active grants that add nothing to another active one: an extension on the same device contains them,
+// or they were approved for less than the person already had. A grant that works on more devices than its extension
+// stays, because it still says something the extension does not.
 func Listed(all []db.MachineGrant, now time.Time) []db.MachineGrant {
-	out := make([]db.MachineGrant, 0, len(all))
-	for _, g := range all {
-		hidden := Active(g, now) && slices.ContainsFunc(all, func(o db.MachineGrant) bool {
-			return Active(o, now) && Extends(o, g) && Within(g, o) && o.DeviceKeyID == g.DeviceKeyID
-		})
-		if !hidden {
-			out = append(out, g)
-		}
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(all), func(g db.MachineGrant) bool {
+		return Active(g, now) && slices.ContainsFunc(all, func(o db.MachineGrant) bool { return Active(o, now) && hides(o, g) })
+	})
 }
 
 // StandsFor reports whether by can be used wherever g can, right now, with the same rights. Both are live grants. A grant
@@ -95,21 +115,27 @@ func StandsFor(by, g db.MachineGrant) bool {
 	return endsNoEarlier(by.ExpiresAt, g.ExpiresAt)
 }
 
-// End is when the access g gives ends, its active extensions included. An invalid time means never.
+// End is when the access g gives ends, the active extensions that contain it included. An extension of only some of its
+// permissions does not count: the others still end with g. An invalid time means never.
 func End(all []db.MachineGrant, g db.MachineGrant, now time.Time) pgtype.Timestamptz {
 	end := g.ExpiresAt
 	for _, o := range all {
-		if Active(o, now) && Extends(o, g) && endsNoEarlier(o.ExpiresAt, end) {
+		if Active(o, now) && Extends(o, g) && Within(g, o) && endsNoEarlier(o.ExpiresAt, end) {
 			end = o.ExpiresAt
 		}
 	}
 	return end
 }
 
-// Continued reports whether an extension of g outlasted it, so the end of g is not the end of the person's access.
+// Continued reports whether the end of g is not the one to tell the person: another grant with the same rights outlasted
+// it, or an extension was revoked together with it.
 func Continued(all []db.MachineGrant, g db.MachineGrant) bool {
 	return slices.ContainsFunc(all, func(o db.MachineGrant) bool {
-		return Extends(o, g) && endsNoEarlier(ended(o), ended(g))
+		if !endsNoEarlier(ended(o), ended(g)) {
+			return false
+		}
+		together := g.RevokedAt.Valid && o.RevokedAt.Valid && o.RevokedAt.Time.Equal(g.RevokedAt.Time)
+		return addsNothing(g, o) || (Extends(o, g) && (Within(g, o) || together))
 	})
 }
 

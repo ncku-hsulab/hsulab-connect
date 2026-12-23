@@ -26,6 +26,7 @@ func TestOneShare(t *testing.T) {
 	other := grant(24*time.Hour, desktop)
 	role := grant(time.Hour, uuid.NullUUID{})
 	role.GranteeUserID, role.GranteeRoleID = uuid.NullUUID{}, uuid.NullUUID{UUID: uuid.New(), Valid: true}
+	first.Permissions, second.Permissions = []string{"FORWARD", "SSH"}, []string{"FORWARD", "SSH"} // adding SSH mounts nothing twice
 	all := []db.MachineGrant{shared, first, second, other, role}
 	check := func(at time.Time, want ...db.MachineGrant) {
 		t.Helper()
