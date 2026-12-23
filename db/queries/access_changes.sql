@@ -54,6 +54,12 @@ WHERE g.revoked_at IS NULL AND g.expires_at IS NOT NULL AND g.expires_at <= @now
 ORDER BY g.expires_at, g.id
 LIMIT @max_rows;
 
+-- name: ListEndedGrantIDs :many
+-- Every grant ID that ever ended on a machine. Grant changes are never cleared or deleted, so an ended ID is known here
+-- even after retention dropped its machine_grants row.
+SELECT DISTINCT grant_id::uuid AS grant_id FROM access_changes
+WHERE machine_id = CAST(@machine_id AS uuid) AND kind IN ('grant_revoked', 'grant_expired') AND cleared_at IS NULL;
+
 -- name: DeleteClearedAccessChangesBefore :execrows
 -- A cleared change is history: it is kept 30 days after it was cleared. A change in force is state and is kept, except a
 -- session key's: a session key lives at most 30 days (policy.MaxSessionKeyLifetime), so 30 days after its revocation the key

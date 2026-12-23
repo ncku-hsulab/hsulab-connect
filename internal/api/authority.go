@@ -427,7 +427,7 @@ func (s *Server) draftFromState(ctx context.Context, q *db.Queries, a access) (p
 		return policy.MachinePolicy{}, internalErr(err)
 	}
 	foldReductionsIntoPolicy(&doc, reds)
-	dropEndedGrants(&doc, a.grants, s.now())
+	dropEndedGrants(&doc, st.Revoked, a.grants, s.now())
 	issued := s.now().UTC().Truncate(time.Second)
 	for _, rd := range reds {
 		// The next version must be issued after every active reduction, or accepting it would not clear them (PROTOCOL.md 12.1a).
@@ -443,8 +443,11 @@ func (s *Server) draftFromState(ctx context.Context, q *db.Queries, a access) (p
 
 // dropEndedGrants leaves revoked and expired grants out of a draft. They give nothing, and a version that carries one is
 // refused as a whole (Q6: grant_resurrected, grant_expired).
-func dropEndedGrants(doc *policy.MachinePolicy, held []db.MachineGrant, now time.Time) {
+func dropEndedGrants(doc *policy.MachinePolicy, ended map[string]struct{}, held []db.MachineGrant, now time.Time) {
 	doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool {
+		if _, bad := ended[g.ID]; bad {
+			return true
+		}
 		return slices.ContainsFunc(held, func(h db.MachineGrant) bool { return h.ID.String() == g.ID && !grantActive(h, now) })
 	})
 }

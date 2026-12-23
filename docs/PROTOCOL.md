@@ -661,7 +661,7 @@ from the connection and `at` from the relay's clock.
 | New connections per source IP | 10/s; failed mTLS blocks 60 s | relay |
 | Idle timeouts | forwards none (TCP keepalive); UDP flow 60 s | relay |
 | Postgres role | `CONNECTION LIMIT 20`, `statement_timeout 5s` | database |
-| Audit and retention | 30 days (requests, revocations, grants, audit) | Connect hourly job |
+| Audit and retention | 30 days (requests, revocations, grants, audit); an ended grant stays while a signed policy names it (12.30) | Connect hourly job |
 | Frame size | 1 MiB | control stream (proposal) |
 | Join token | ≤ 1,000 uses, ≤ 7 days | Connect and CLI (proposal for the lifetime) |
 
@@ -3423,6 +3423,20 @@ rule changes.
 - **Drafts leave ended grants out.** The policy draft no longer carries revoked grants (Q6 says so; the code did not do
   it) or expired ones. Such a draft was refused as a whole (`grant_resurrected`, `grant_expired`), so an older grant that
   ran out would have blocked every later version. Leaving an expired grant out records no revocation.
+
+### 12.30 An ended grant never comes back (2026-12-24)
+
+Retention dropped a revoked grant's row after 30 days even while a signed policy still named the grant. Connect then
+forgot that the ID had ended: a draft carried it again and an upload was accepted.
+
+- **The ID.** A grant ID that was revoked or has expired is never accepted again, in a machine policy
+  (`grant_resurrected`) or in a Mesh policy (`grant_revoked`). The source is the `grant_revoked` and `grant_expired`
+  access changes, which are state and never deleted (12.15), so the rule does not depend on the grant's row. hsulabd
+  receives the same changes, keeps the same list and already refuses such a version. Drafts of both kinds leave these
+  grants out.
+- **The row.** Retention keeps an ended grant while the machine's latest accepted machine policy or latest accepted Mesh
+  policy names it. It goes with the first sweep after neither does and the 30 days have passed. Until then lists, drafts
+  and Mesh discovery still see that the signed grant is over.
 
 ### Connect 2 automatic discovery (approved 2026-12-13, pre-release)
 

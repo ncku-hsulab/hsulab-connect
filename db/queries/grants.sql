@@ -57,10 +57,27 @@ WHERE device_key_id = @device_key_id AND revoked_at IS NULL
 RETURNING *;
 
 -- name: DeleteFinishedGrantsBefore :execrows
--- Expired or revoked grants older than the retention window.
-DELETE FROM machine_grants
-WHERE (revoked_at IS NOT NULL AND revoked_at < @cutoff)
-   OR (revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at < @cutoff);
+-- Expired or revoked grants older than the retention window. A grant that the machine's latest signed policy of either kind
+-- (machine policy or Mesh policy) still names stays: without the row a list or a draft would take it for a live one.
+DELETE FROM machine_grants g
+WHERE ((g.revoked_at IS NOT NULL AND g.revoked_at < @cutoff)
+    OR (g.revoked_at IS NULL AND g.expires_at IS NOT NULL AND g.expires_at < @cutoff))
+  AND NOT EXISTS (
+    SELECT 1
+    FROM (
+        SELECT m.policy_envelope AS envelope FROM machines m WHERE m.id = g.machine_id AND m.policy_envelope IS NOT NULL
+        UNION ALL
+        SELECT p.envelope FROM mesh_policies p
+        WHERE p.machine_id = g.machine_id AND p.version = (SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id = g.machine_id)
+    ) head
+    CROSS JOIN LATERAL (SELECT convert_from(head.envelope, 'UTF8')::jsonb ->> 'payload' AS payload) env
+    CROSS JOIN LATERAL (
+        SELECT convert_from(decode(rpad(translate(env.payload, '-_', '+/'), ((length(env.payload) + 3) / 4) * 4, '='), 'base64'), 'UTF8')::jsonb AS doc
+    ) raw
+    -- Version 1 is an enrollment approval bundle: its policy is the embedded genesis (policy.MachinePolicyOf).
+    WHERE COALESCE(CASE WHEN raw.doc ->> 'type' = 'hsulab.enrollment-approval/1' THEN raw.doc -> 'genesis' END, raw.doc) -> 'grants'
+          @> jsonb_build_array(jsonb_build_object('id', g.id::text))
+  );
 
 -- name: ListGrantsNeedingExpiryNotice :many
 -- Active user grants that end within the next hour (access_expiring). Idempotent on the caller side.

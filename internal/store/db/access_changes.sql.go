@@ -323,6 +323,33 @@ func (q *Queries) ListActiveReductionsForMachine(ctx context.Context, machineID 
 	return items, nil
 }
 
+const listEndedGrantIDs = `-- name: ListEndedGrantIDs :many
+SELECT DISTINCT grant_id::uuid AS grant_id FROM access_changes
+WHERE machine_id = CAST($1 AS uuid) AND kind IN ('grant_revoked', 'grant_expired') AND cleared_at IS NULL
+`
+
+// Every grant ID that ever ended on a machine. Grant changes are never cleared or deleted, so an ended ID is known here
+// even after retention dropped its machine_grants row.
+func (q *Queries) ListEndedGrantIDs(ctx context.Context, machineID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listEndedGrantIDs, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var grant_id uuid.UUID
+		if err := rows.Scan(&grant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, grant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGrantsExpiredUnrecorded = `-- name: ListGrantsExpiredUnrecorded :many
 SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants g
 WHERE g.revoked_at IS NULL AND g.expires_at IS NOT NULL AND g.expires_at <= $1
