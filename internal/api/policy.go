@@ -33,8 +33,9 @@ func (s *Server) policyVerifier() policy.Verifier {
 
 // endedGrantIDs returns the grant IDs of a machine that were revoked or have expired. No later policy of either kind may
 // name one again. The access changes know them for good; the rows of machine_grants are only kept for a while
-// (PROTOCOL.md 12.30). hsulabd keeps the same list and refuses a version that names one.
-func endedGrantIDs(ctx context.Context, q *db.Queries, machineID uuid.UUID, grants []db.MachineGrant) (map[string]struct{}, error) {
+// (PROTOCOL.md 12.30). hsulabd keeps the same list and refuses a version that names one. A row ends at its expiry, before
+// the expiry job records the change, so nothing renews it in between.
+func (s *Server) endedGrantIDs(ctx context.Context, q *db.Queries, machineID uuid.UUID, grants []db.MachineGrant) (map[string]struct{}, error) {
 	ids, err := q.ListEndedGrantIDs(ctx, machineID)
 	if err != nil {
 		return nil, internalErr(err)
@@ -44,7 +45,7 @@ func endedGrantIDs(ctx context.Context, q *db.Queries, machineID uuid.UUID, gran
 		out[id.String()] = struct{}{}
 	}
 	for _, g := range grants {
-		if g.RevokedAt.Valid {
+		if !grantActive(g, s.now()) {
 			out[g.ID.String()] = struct{}{}
 		}
 	}
@@ -166,7 +167,7 @@ func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, 
 	if err != nil {
 		return policy.MachineState{}, policy.MachinePolicy{}, err
 	}
-	ended, err := endedGrantIDs(ctx, q, m.ID, grants)
+	ended, err := s.endedGrantIDs(ctx, q, m.ID, grants)
 	if err != nil {
 		return policy.MachineState{}, policy.MachinePolicy{}, err
 	}

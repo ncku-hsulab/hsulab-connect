@@ -91,7 +91,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	doc.Salt = ""
 	doc.Type, doc.Machine, doc.Version, doc.PrevHash = docs.PolicyType, a.machine.ID.String(), head.Version+1, head.Hash
 	now := s.now().UTC().Truncate(time.Second)
-	revoked, err := endedGrantIDs(ctx, q, a.machine.ID, a.grants)
+	revoked, err := s.endedGrantIDs(ctx, q, a.machine.ID, a.grants)
 	if err != nil {
 		return doc, false, err
 	}

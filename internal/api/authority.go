@@ -430,7 +430,11 @@ func (s *Server) draftFromState(ctx context.Context, q *db.Queries, a access) (p
 	if err != nil {
 		return policy.MachinePolicy{}, err
 	}
-	dropEndedGrants(&doc, st.Revoked, a.grants, s.now())
+	// Ended grants give nothing, and a version that carries one is refused as a whole (Q6: grant_resurrected).
+	doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool {
+		_, ended := st.Revoked[g.ID]
+		return ended
+	})
 	issued := s.now().UTC().Truncate(time.Second)
 	for _, rd := range reds {
 		// The next version must be issued after every active reduction, or accepting it would not clear them (PROTOCOL.md 12.1a).
@@ -442,17 +446,6 @@ func (s *Server) draftFromState(ctx context.Context, q *db.Queries, a access) (p
 	doc.PrevHash = st.HeadHash
 	doc.IssuedAt = policy.NewTimestamp(issued)
 	return doc, nil
-}
-
-// dropEndedGrants leaves revoked and expired grants out of a draft. They give nothing, and a version that carries one is
-// refused as a whole (Q6: grant_resurrected, grant_expired).
-func dropEndedGrants(doc *policy.MachinePolicy, ended map[string]struct{}, held []db.MachineGrant, now time.Time) {
-	doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool {
-		if _, bad := ended[g.ID]; bad {
-			return true
-		}
-		return slices.ContainsFunc(held, func(h db.MachineGrant) bool { return h.ID.String() == g.ID && !grantActive(h, now) })
-	})
 }
 
 // listAuthorityChanges handles GET /machines/{id}/authority-changes for the current signers: recent changes of the machine.

@@ -3433,7 +3433,9 @@ forgot that the ID had ended: a draft carried it again and an upload was accepte
   (`grant_resurrected`) or in a Mesh policy (`grant_revoked`). The source is the `grant_revoked` and `grant_expired`
   access changes, which are state and never deleted (12.15), so the rule does not depend on the grant's row. hsulabd
   receives the same changes, keeps the same list and already refuses such a version. Drafts of both kinds leave these
-  grants out.
+  grants out. A grant ends at its expiry, not when the job records it, so no version renews its ID in between.
+- **Mesh-only shares.** A share that was never in the machine policy has no such change: only a signed Mesh policy ends
+  it. Connect refuses a user or role ID that a Mesh version left out, as before.
 - **The row.** Retention keeps an ended grant while the machine's latest accepted machine policy or latest accepted Mesh
   policy names it. It goes with the first sweep after neither does and the 30 days have passed. Until then lists, drafts
   and Mesh discovery still see that the signed grant is over.

@@ -146,3 +146,27 @@ func TestEndedGrantWithoutRow(t *testing.T) {
 		})
 	}
 }
+
+// TestExpiredGrantIsNotRenewed: a grant ends at its expiry, not when the expiry job records it. Until the job runs, a new
+// version may not give the same ID a later end, or the job would find nothing to record.
+func TestExpiredGrantIsNotRenewed(t *testing.T) {
+	f := newFixture(t)
+	m := f.enrollMachine("owner", "gpu1", "PERSONAL")
+	id := f.share(m, time.Hour, "VIEW", "FORWARD")
+	mesh := f.meshDraftOf("owner", m)
+	f.expect(f.uploadMesh("owner", m, mesh), http.StatusCreated, "mesh genesis")
+	_, _, old := f.draftOf("owner", m)
+	f.exec("UPDATE machine_grants SET expires_at = now() - interval '10 seconds' WHERE id = $1", id)
+
+	later := policy.NewTimestamp(time.Now().Add(24 * time.Hour))
+	renewed := old.Grants[slices.IndexFunc(old.Grants, func(g policy.Grant) bool { return g.ID == id })]
+	renewed.ExpiresAt = &later
+	expectProblem(t, f.uploadPolicy("owner", m, "owner", func(p *policyDoc) { p.Grants = append(p.Grants, renewed) }),
+		http.StatusUnprocessableEntity, "grant_resurrected")
+	next := f.meshDraftOf("owner", m)
+	if namesMeshGrant(next, id) {
+		t.Fatalf("the Mesh draft names an expired grant: %+v", next.Grants)
+	}
+	next.Grants = mesh.Grants
+	expectProblem(t, f.uploadMesh("owner", m, next), http.StatusUnprocessableEntity, "grant_revoked")
+}
