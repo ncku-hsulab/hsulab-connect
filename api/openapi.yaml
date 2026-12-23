@@ -480,7 +480,7 @@ paths:
         Kinds and their targets:
         - `disable_ssh`, `disable_portal_cert`, `disable_admins`, `disable_shared_server`: no target.
         - `remove_service`, `unpublish_route`: target is the service name.
-        - `remove_grantee_account`: target is `<grantee UUID>:<account>`.
+        - `remove_grantee_account`: target is `<grantee UUID>:<account>`. A grant that loses its last named account loses SSH.
       security:
         - bearerAuth: []
       parameters:

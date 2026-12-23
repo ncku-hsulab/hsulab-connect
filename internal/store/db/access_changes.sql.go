@@ -323,6 +323,50 @@ func (q *Queries) ListActiveReductionsForMachine(ctx context.Context, machineID 
 	return items, nil
 }
 
+const listActiveReductionsForMachines = `-- name: ListActiveReductionsForMachines :many
+SELECT id, feed_seq, kind, machine_id, user_id, grant_id, key_id, target, reason, chain_seq, head_hash, envelope, actor_user_id, server_time, cleared_at FROM access_changes
+WHERE machine_id = ANY ($1::uuid[]) AND cleared_at IS NULL
+  AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
+ORDER BY server_time, id
+`
+
+// ListActiveReductionsForMachine for every listed machine in one read (GET /machines, GET /mesh-network).
+func (q *Queries) ListActiveReductionsForMachines(ctx context.Context, machineIds []uuid.UUID) ([]AccessChange, error) {
+	rows, err := q.db.Query(ctx, listActiveReductionsForMachines, machineIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AccessChange{}
+	for rows.Next() {
+		var i AccessChange
+		if err := rows.Scan(
+			&i.ID,
+			&i.FeedSeq,
+			&i.Kind,
+			&i.MachineID,
+			&i.UserID,
+			&i.GrantID,
+			&i.KeyID,
+			&i.Target,
+			&i.Reason,
+			&i.ChainSeq,
+			&i.HeadHash,
+			&i.Envelope,
+			&i.ActorUserID,
+			&i.ServerTime,
+			&i.ClearedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEndedGrantIDs = `-- name: ListEndedGrantIDs :many
 SELECT DISTINCT grant_id::uuid AS grant_id FROM access_changes
 WHERE machine_id = CAST($1 AS uuid) AND kind IN ('grant_revoked', 'grant_expired') AND cleared_at IS NULL

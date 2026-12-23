@@ -25,6 +25,13 @@ WHERE machine_id = CAST(@machine_id AS uuid) AND cleared_at IS NULL
   AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
 ORDER BY server_time, id;
 
+-- name: ListActiveReductionsForMachines :many
+-- ListActiveReductionsForMachine for every listed machine in one read (GET /machines, GET /mesh-network).
+SELECT * FROM access_changes
+WHERE machine_id = ANY (@machine_ids::uuid[]) AND cleared_at IS NULL
+  AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
+ORDER BY server_time, id;
+
 -- name: ClearReductionsAcceptedBefore :many
 -- A policy version clears every policy reduction of its machine that Connect accepted before it: the reductions whose
 -- feed item comes before the version's (PROTOCOL.md 12.1a, 12.20). The signer-chosen issuedAt plays no part.

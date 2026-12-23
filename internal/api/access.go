@@ -37,8 +37,11 @@ type access struct {
 	// A lab machine without full access is listed with its name and the request action only (D3).
 	full  bool
 	perms []string
-	// grants visible to the caller: all grants for owners and administrators, the caller's own otherwise.
+	// grants visible to the caller: all grants for owners and administrators, the caller's own otherwise. The accounts in
+	// removed are already taken from them.
 	grants []db.MachineGrant
+	// removed are the SSH accounts taken away without a signature (PROTOCOL.md 12.31).
+	removed removedAccounts
 }
 
 // granteeMatches reports whether a grant names the caller directly or through a role.
@@ -59,9 +62,10 @@ func granteeMatches(p principal, g db.MachineGrant) bool {
 // grantActive is true when the grant is not revoked and not expired.
 func grantActive(g db.MachineGrant, now time.Time) bool { return grants.Active(g, now) }
 
-// decideAccess computes the caller's access from the machine and its grant mirror.
-func decideAccess(p principal, m db.Machine, grants []db.MachineGrant, now time.Time) access {
-	a := access{caller: p, machine: m, owner: isOwner(m, p.UserID), admin: p.Admin}
+// decideAccess computes the caller's access from the machine, its grant mirror and the SSH accounts taken away since.
+func decideAccess(p principal, m db.Machine, grants []db.MachineGrant, removed removedAccounts, now time.Time) access {
+	a := access{caller: p, machine: m, owner: isOwner(m, p.UserID), admin: p.Admin, removed: removed}
+	grants = removed.held(grants)
 	seen := map[string]bool{}
 	if a.owner {
 		a.perms = append(a.perms, allPerms...)
@@ -131,7 +135,11 @@ func (s *Server) loadAccess(ctx context.Context, p principal, id uuid.UUID, requ
 	if err != nil {
 		return access{}, internalErr(err)
 	}
-	a := decideAccess(p, m, grants, s.now())
+	removed, err := activeRemovedAccounts(ctx, q, m.ID)
+	if err != nil {
+		return access{}, err
+	}
+	a := decideAccess(p, m, grants, removed, s.now())
 	if !a.full && (m.Kind != kindLab || requireFull) {
 		return access{}, notFound()
 	}

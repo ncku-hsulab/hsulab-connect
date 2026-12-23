@@ -99,7 +99,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	if head.Version != 0 {
 		// A later draft may shrink a previously signed ingress. Never
 		// restore one the signer removed or add new ports automatically.
-		doc.Grants = edge.nextDraft(doc.Grants, revoked)
+		doc.Grants = a.removed.foldMesh(edge.nextDraft(doc.Grants, revoked), a.machine.OwnerUserID.String(), a.grants)
 		return doc, changed, nil
 	}
 	doc.Grants = []docs.Grant{}
@@ -258,7 +258,7 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		if err != nil {
 			return internalErr(err)
 		}
-		if m.DisabledAt.Valid || !decideAccess(p, m, grants, s.now()).canApproveRequests() {
+		if m.DisabledAt.Valid || !decideAccess(p, m, grants, nil, s.now()).canApproveRequests() {
 			return forbidden("not_a_signer")
 		}
 		st, legacy, err := s.currentState(ctx, q, m, grants)
@@ -308,11 +308,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		}
 		proposed := v.Grants()
 		if slices.ContainsFunc(proposed, func(g docs.Grant) bool { return g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" }) {
-			reds, err := activeReductions(ctx, q, id)
-			if err != nil {
+			if _, err := foldReductions(ctx, q, id, &legacy); err != nil {
 				return err
 			}
-			foldReductionsIntoPolicy(&legacy, reds)
 			if !meshEdgeScope(legacy, st.Revoked, s.now()).valid(proposed) {
 				return unprocessable("mesh_policy_invalid", "review gateway ports and web terminal accounts")
 			}

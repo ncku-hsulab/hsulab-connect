@@ -197,6 +197,8 @@ type Querier interface {
 	ListActiveLocalAccountsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineLocalAccount, error)
 	// The policy reductions of a machine still in force, in the order they were made.
 	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]AccessChange, error)
+	// ListActiveReductionsForMachine for every listed machine in one read (GET /machines, GET /mesh-network).
+	ListActiveReductionsForMachines(ctx context.Context, machineIds []uuid.UUID) ([]AccessChange, error)
 	// Snapshot: a tombstone keeps its daemon admitted only while its removal is still queued and inside its window.
 	ListActiveTombstones(ctx context.Context) ([]MachineTombstone, error)
 	// Trusted administrator candidates: ACTIVE, admin in Portal's directory, and not an automation account (internal/adminset).

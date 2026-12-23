@@ -229,7 +229,11 @@ func (s *Server) sshLoginFor(ctx context.Context, q *db.Queries, p principal, ma
 	if err != nil {
 		return db.Machine{}, sshLogin{}, internalErr(err)
 	}
-	a := decideAccess(p, m, grants, s.now())
+	removed, err := activeRemovedAccounts(ctx, q, m.ID)
+	if err != nil {
+		return db.Machine{}, sshLogin{}, err
+	}
+	a := decideAccess(p, m, grants, removed, s.now())
 	if !a.owner && !a.hasPerm(permSSH) && !a.admin {
 		return db.Machine{}, sshLogin{}, forbidden("ssh_not_granted")
 	}
@@ -272,8 +276,19 @@ const (
 
 // loginSources lists the caller's sources on a machine with their accounts, in order of precedence: owner, grant,
 // admin. The owner's own machine lists only the owner. An administrator gets the admin source only when the signed
-// policy lets administrators log in (adminLogin): a role in Portal alone opens nothing.
+// policy lets administrators log in (adminLogin): a role in Portal alone opens nothing. An account taken from the caller
+// is in none of them, whatever source allows it, as hsulabd decides (PROTOCOL.md 12.31).
 func loginSources(a access, doc policy.MachinePolicy, now time.Time) []sshLogin {
+	out := signedLogins(a, doc, now)
+	for i, src := range out {
+		out[i].Accounts = a.removed.left(a.caller.UserID.String(), src.Accounts)
+		out[i].SameName = src.SameName && len(out[i].Accounts) > 0
+	}
+	return out
+}
+
+// signedLogins is loginSources by the signed policy alone.
+func signedLogins(a access, doc policy.MachinePolicy, now time.Time) []sshLogin {
 	var out []sshLogin
 	if a.owner {
 		login := principalsFor(a.caller, doc, a.grants, true, now)

@@ -39,7 +39,7 @@ func TestNetworkPersonalSelectors(t *testing.T) {
 		b:   {DeviceKey: "device-key-b", Root: "root-key", Address: "10.77.1.11"},
 		lab: {DeviceKey: "device-key-lab", Roles: []uuid.UUID{role}, Address: "10.77.1.12", Grants: grants},
 	}
-	out := projectNetwork(principal{UserID: owner}, now, rows, nil, heads, roles, nil)
+	out := projectNetwork(principal{UserID: owner}, networkInput{now: now, rows: rows, heads: heads, roles: roles})
 	if len(out.Nodes) != 4 || len(out.Grants) != 3 || len(out.Selectors) != 3 {
 		t.Fatal("unexpected graph")
 	}
@@ -108,7 +108,7 @@ func TestNetworkGroupOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	groups := []db.MeshGroup{{GroupID: uuid.MustParse(group.GroupID), Version: 1, Document: doc, HeadHash: policy.HashBase64URL(raw)}}
-	out := projectNetwork(principal{}, now, rows, legacy, heads, nil, groups)
+	out := projectNetwork(principal{}, networkInput{now: now, rows: rows, grants: legacy, heads: heads, groups: groups})
 	if len(out.Grants) != 1000 || len(out.Selectors) != 1 || len(out.Selectors[0].Members) != 1000 {
 		t.Fatalf("got %d grants, %d selectors", len(out.Grants), len(out.Selectors))
 	}
@@ -118,7 +118,7 @@ func TestNetworkGroupOptIn(t *testing.T) {
 		}
 	}
 	groups[0].HeadHash = "incorrect"
-	if len(projectNetwork(principal{}, now, rows, legacy, heads, nil, groups).Grants) > 0 {
+	if len(projectNetwork(principal{}, networkInput{now: now, rows: rows, grants: legacy, heads: heads, groups: groups}).Grants) > 0 {
 		t.Fatal("unbound group accepted")
 	}
 }

@@ -3438,6 +3438,24 @@ forgot that the ID had ended: a draft carried it again and an upload was accepte
   policy names it. It goes with the first sweep after neither does and the 30 days have passed. Until then lists, drafts
   and Mesh discovery still see that the signed grant is over.
 
+### 12.31 Removing the last SSH account removes SSH (2026-12-24)
+
+An SSH grant that names no account lets its person log in as every account of theirs: the ones the account map lists, or
+the same-name one (12.5). Folding `remove_grantee_account` into a draft emptied the list of a grant that named one
+account, so signing the draft turned "this account" into "any account".
+
+- **Rule.** Taking a grant's last named account takes `SSH` from the grant. A grant left without a permission leaves the
+  draft. A grant that names no account on purpose is unchanged, until the removed account was the only login its person
+  had. The emptied account map entry stays, so the same-name account does not come back.
+- **Before a signature.** Connect answers with the reduction applied: the caller's `permissions`, `grants`, `sshLogins`,
+  certificates and terminal keys. An account taken from a person is in none of their login sources, as hsulabd already
+  decides.
+- **Mesh policy.** Mesh drafts drop the account as well, and TCP 22 with the last one; a wider range or `all` stays,
+  because it is a port share. A share has one ID in both policies, so its Mesh grant never names an account the machine
+  policy's grant does not allow. This holds after the signed machine policy has cleared the reduction. On the member
+  network map `ssh` follows the same rule at once; `ports` shows what the signed policy still opens.
+- No signed document, relay frame or daemon rule changes.
+
 ### Connect 2 automatic discovery (approved 2026-12-13, pre-release)
 
 The authenticated control session distributes signed machine bindings, current leases, policy

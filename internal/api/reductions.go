@@ -102,9 +102,33 @@ func activeReductions(ctx context.Context, q *db.Queries, machineID uuid.UUID) (
 	return rows, nil
 }
 
-// foldReductionsIntoPolicy applies active reductions to a draft document, so that signing the draft makes them part of
-// the signed policy (12.1a: the draft endpoint folds active reductions in).
-func foldReductionsIntoPolicy(doc *policy.MachinePolicy, reds []db.AccessChange) {
+// foldReductions applies the active reductions of a machine to a draft of its policy, so that signing the draft makes them
+// part of the signed policy (12.1a: the draft endpoint folds active reductions in). It returns them.
+func foldReductions(ctx context.Context, q *db.Queries, machineID uuid.UUID, doc *policy.MachinePolicy) ([]db.AccessChange, error) {
+	reds, err := activeReductions(ctx, q, machineID)
+	if err != nil {
+		return nil, err
+	}
+	usernames := map[string]string{}
+	for id := range removedAccountsOf(reds) {
+		uid, err := uuid.Parse(id)
+		if err != nil {
+			continue
+		}
+		// A role has no row here, and no account of its own.
+		du, err := q.GetDirectoryUser(ctx, uid)
+		if err != nil && !noRows(err) {
+			return nil, internalErr(err)
+		}
+		usernames[id] = du.Username
+	}
+	foldReductionsIntoPolicy(doc, reds, usernames)
+	return reds, nil
+}
+
+// foldReductionsIntoPolicy is foldReductions without the reads. usernames are the directory usernames of the people whose
+// accounts were removed.
+func foldReductionsIntoPolicy(doc *policy.MachinePolicy, reds []db.AccessChange, usernames map[string]string) {
 	for _, rd := range reds {
 		switch rd.Kind {
 		case accesschange.KindDisableSSH:
@@ -131,19 +155,8 @@ func foldReductionsIntoPolicy(doc *policy.MachinePolicy, reds []db.AccessChange)
 		case accesschange.KindDisableSharedServer:
 			doc.SSH.SharedServer.Enabled = false
 		case accesschange.KindRemoveGranteeAccount:
-			granteeID, account, ok := accesschange.GranteeOf(rd.Target)
-			if !ok {
-				continue
-			}
-			for i := range doc.SSH.AccountMap {
-				if doc.SSH.AccountMap[i].Grantee.ID == granteeID {
-					doc.SSH.AccountMap[i].Accounts = withoutString(doc.SSH.AccountMap[i].Accounts, account)
-				}
-			}
-			for i := range doc.Grants {
-				if doc.Grants[i].Grantee.ID == granteeID {
-					doc.Grants[i].SSHAccounts = withoutString(doc.Grants[i].SSHAccounts, account)
-				}
+			if granteeID, account, ok := accesschange.GranteeOf(rd.Target); ok {
+				removeAccount(doc, granteeID, account, usernames[granteeID])
 			}
 		}
 	}

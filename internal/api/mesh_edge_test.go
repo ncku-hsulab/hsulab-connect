@@ -69,7 +69,7 @@ func TestMeshEdgeMigration(t *testing.T) {
 		{Kind: accesschange.KindDisablePortalCert},
 		{Kind: accesschange.KindUnpublishRoute, Target: "web"},
 		{Kind: accesschange.KindRemoveService, Target: "alias"},
-	})
+	}, nil)
 	closed := meshEdgeScope(old, nil, now)
 	if len(closed.draft(now)) != 0 || len(closed.narrow(initial)) != 0 || closed.valid(initial) {
 		t.Fatal("active reductions did not block migration or stale upload")

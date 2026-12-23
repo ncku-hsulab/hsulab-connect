@@ -82,6 +82,10 @@ func (s *Server) readMeshNetwork(ctx context.Context, p principal) (*networkMap,
 	if err != nil {
 		return nil, err
 	}
+	removed, err := removedAccountsByMachine(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	heads, err := internalfeed.NetworkHeads(ctx, q, ids, now)
 	if err != nil {
 		return nil, err
@@ -97,7 +101,7 @@ func (s *Server) readMeshNetwork(ctx context.Context, p principal) (*networkMap,
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return projectNetwork(p, now, rows, grants, heads, roles, groups), nil
+	return projectNetwork(p, networkInput{now: now, rows: rows, grants: grants, removed: removed, heads: heads, roles: roles, groups: groups}), nil
 }
 
 // The same source set can be referenced by many policies. A role or
@@ -116,12 +120,23 @@ type networkIndex struct {
 	groups    map[string]map[string]bool
 }
 
-func projectNetwork(p principal, now time.Time, rows []db.ListMachineSummariesRow, grants []db.MachineGrant, heads map[uuid.UUID]internalfeed.NetworkHead, roles []db.DirectoryRole, groups []db.MeshGroup) *networkMap {
+// networkInput is what one committed revision says about the network.
+type networkInput struct {
+	now     time.Time
+	rows    []db.ListMachineSummariesRow
+	grants  []db.MachineGrant
+	removed map[uuid.UUID]removedAccounts
+	heads   map[uuid.UUID]internalfeed.NetworkHead
+	roles   []db.DirectoryRole
+	groups  []db.MeshGroup
+}
+
+func projectNetwork(p principal, in networkInput) *networkMap {
 	byMachine := make(map[uuid.UUID][]db.MachineGrant)
 	denied := make(map[uuid.UUID]map[string]bool)
-	for _, g := range grants {
+	for _, g := range in.grants {
 		byMachine[g.MachineID] = append(byMachine[g.MachineID], g)
-		if !grantActive(g, now) {
+		if !grantActive(g, in.now) {
 			if denied[g.MachineID] == nil {
 				denied[g.MachineID] = make(map[string]bool)
 			}
@@ -132,10 +147,10 @@ func projectNetwork(p principal, now time.Time, rows []db.ListMachineSummariesRo
 		result: networkMap{Nodes: []networkMachine{}, Selectors: []networkSelector{}, Grants: []networkGrant{}},
 		labels: make(map[docs.Grantee]string), members: make(map[sourceSet][]string), published: make(map[sourceSet]string), groups: make(map[string]map[string]bool),
 	}
-	for _, role := range roles {
+	for _, role := range in.roles {
 		idx.labels[docs.Grantee{Type: "role", ID: role.ID.String()}] = role.Name
 	}
-	for _, group := range groups {
+	for _, group := range in.groups {
 		idx.addGroup(group)
 	}
 	for kind, label := range map[string]string{"gateway": "網址閘道", "web-terminal": "網頁終端機"} {
@@ -143,14 +158,14 @@ func projectNetwork(p principal, now time.Time, rows []db.ListMachineSummariesRo
 		idx.labels[who] = label
 		idx.members[sourceSet{principal: who}] = []string{kind}
 	}
-	for _, r := range rows {
+	for _, r := range in.rows {
 		id := r.ID.String()
-		a := decideAccess(p, db.Machine{ID: r.ID, Kind: r.Kind, OwnerUserID: r.OwnerUserID}, byMachine[r.ID], now)
+		a := decideAccess(p, db.Machine{ID: r.ID, Kind: r.Kind, OwnerUserID: r.OwnerUserID}, byMachine[r.ID], in.removed[r.ID], in.now)
 		node := networkMachine{ID: id, Name: r.Name, Kind: r.Kind, Online: r.Online, CanOpen: a.full}
 		if r.Kind != "LAB" {
 			node.Owner = r.OwnerUsername
 		}
-		if h, ok := heads[r.ID]; ok {
+		if h, ok := in.heads[r.ID]; ok {
 			node.Address = &h.Address
 			if r.Kind == "PERSONAL" {
 				own := docs.Grantee{Type: "owner-machines", ID: r.OwnerUserID.String()}
@@ -171,8 +186,8 @@ func projectNetwork(p principal, now time.Time, rows []db.ListMachineSummariesRo
 		}
 		idx.result.Nodes = append(idx.result.Nodes, node)
 	}
-	for _, r := range rows {
-		h := heads[r.ID]
+	for _, r := range in.rows {
+		h := in.heads[r.ID]
 		for _, g := range h.Grants {
 			if denied[r.ID][g.ID] {
 				continue
@@ -184,6 +199,8 @@ func projectNetwork(p principal, now time.Time, rows []db.ListMachineSummariesRo
 			if g.Grantee.Type == "group" && !idx.groups[g.Grantee.ID][r.ID.String()] {
 				continue
 			}
+			// The ports are what the signed policy opens. Whether SSH is offered on them follows the removed logins.
+			g.SSHAccounts = in.removed[r.ID].meshLogins(g, r.OwnerUserID.String(), byMachine[r.ID])
 			idx.emit(k, r.ID.String(), g)
 			// If a source only opted in to this specific device, share that
 			// small subset separately rather than copying the entire group.
