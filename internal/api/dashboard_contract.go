@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -110,7 +111,7 @@ func (s *Server) listExtras(p principal, a access, out map[string]any, ownerName
 	if id, ok := s.callerGrantID(a).(string); ok && id != "owner" && id != "admin" {
 		for _, g := range a.grants {
 			if g.ID.String() == id {
-				out["myGrantExpiresAt"] = timeOrNil(g.ExpiresAt)
+				out["myGrantExpiresAt"] = timeOrNil(grants.End(a.grants, g, s.now()))
 			}
 		}
 	}

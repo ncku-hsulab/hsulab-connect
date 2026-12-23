@@ -47,7 +47,7 @@ func (s *Server) confirmationAllowed(ctx context.Context, q *db.Queries, a acces
 	if !slices.Contains(login.Accounts, account) {
 		return "", forbidden("account_not_mapped")
 	}
-	return login.GrantID, nil
+	return login.grantFor(account, uuid.Nil), nil
 }
 
 // postAccountConfirmation handles POST /machines/{id}/account-confirmations {account, pending?}. The caller asks

@@ -479,7 +479,8 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 		}
 	}
 	for _, g := range before {
-		if g.RevokedAt.Valid || inDoc[g.ID.String()] {
+		// An expired grant has already ended and was recorded as expired. Leaving it out revokes nothing.
+		if inDoc[g.ID.String()] || !grantActive(g, s.now()) {
 			continue
 		}
 		if _, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, MachineID: machineID, RevokedByID: uuid.NullUUID{UUID: actor, Valid: true}}); err != nil {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/auth"
 	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -152,17 +152,16 @@ func (s *Server) callerGrantID(a access) any {
 	}
 	now := s.now()
 	// Prefer an active grant that carries SSH: the SSH tunnel names this grant, and a VIEW-only grant
-	// (for example a share used to see a personal machine) cannot open it.
-	for _, g := range a.grants {
-		if granteeMatches(a.caller, g) && grantActive(g, now) && slices.Contains(g.Permissions, permSSH) {
-			return g.ID.String()
-		}
+	// (for example a share used to see a personal machine) cannot open it. The device is not known here, so a grant
+	// that works on every device comes before one bound to a device (grants.Preferred).
+	if g, ok := grants.Preferred(a.grantsWith(permSSH, now), uuid.Nil, ""); ok {
+		return g.ID.String()
 	}
 	if a.admin && policyAdminLogins(a.machine.PolicyEnvelope) {
 		return "admin"
 	}
-	for _, g := range a.grants {
-		if granteeMatches(a.caller, g) && grantActive(g, now) {
+	for _, perm := range []string{permFORWARD, permVIEW} {
+		if g, ok := grants.Preferred(a.grantsWith(perm, now), uuid.Nil, ""); ok {
 			return g.ID.String()
 		}
 	}

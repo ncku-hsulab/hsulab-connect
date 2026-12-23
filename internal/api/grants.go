@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -57,30 +59,23 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 	}
 	var out db.MachineGrant
 	err = s.st.InTx(ctx, func(tx *db.Queries) error {
-		revoked, err := tx.RevokeGrant(ctx, db.RevokeGrantParams{
-			ID: gid, MachineID: id, RevokedByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
-		})
+		revoked, err := s.endGrant(ctx, tx, p, g, owner)
 		if err != nil {
 			if noRows(err) {
 				return conflict("grant_revoked", "the grant is already revoked")
 			}
-			return internalErr(err)
+			return err
 		}
 		out = revoked
-		if _, err := accesschange.Record(ctx, tx, accesschange.Change{
-			Kind: accesschange.KindGrantRevoked, MachineID: id, GrantID: gid, Actor: p.UserID, ServerTime: s.now(),
-		}); err != nil {
+		// A grant and its extension are one share: both end, or the person would keep the access (PROTOCOL.md 12.29).
+		held, err := tx.ListGrantsForMachine(ctx, id)
+		if err != nil {
 			return internalErr(err)
 		}
-		// A grantee who loses an SSH grant loses that machine's SSH: their browser terminals on it end (PROTOCOL.md 12.8).
-		if g.GranteeUserID.Valid && slices.Contains(g.Permissions, permSSH) {
-			mid := id
-			if _, err := sessionkeys.RevokeTerminalsForRights(ctx, tx, g.GranteeUserID.UUID, &mid); err != nil {
-				return internalErr(err)
+		for _, o := range grants.EndedWith(held, g, s.now()) {
+			if _, err := s.endGrant(ctx, tx, p, o, owner); err != nil && !noRows(err) {
+				return err
 			}
-		}
-		if err := s.audit(ctx, tx, p.UserID, &id, "grant.revoked", gid.String(), map[string]any{"owner": owner, "admin": p.Admin}); err != nil {
-			return err
 		}
 		if g.GranteeUserID.Valid && g.GranteeUserID.UUID != p.UserID {
 			data := map[string]any{"machineId": id.String(), "grantId": gid.String(), "by": "revoke"}
@@ -101,4 +96,30 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, p principal
 		return
 	}
 	writeJSON(w, http.StatusOK, grantJSON(out))
+}
+
+// endGrant revokes one grant and records it on the feed and in the audit. A grant that is already revoked is a no-rows
+// error.
+func (s *Server) endGrant(ctx context.Context, tx *db.Queries, p principal, g db.MachineGrant, owner bool) (db.MachineGrant, error) {
+	revoked, err := tx.RevokeGrant(ctx, db.RevokeGrantParams{
+		ID: g.ID, MachineID: g.MachineID, RevokedByID: uuid.NullUUID{UUID: p.UserID, Valid: true},
+	})
+	if err != nil {
+		if noRows(err) {
+			return db.MachineGrant{}, err
+		}
+		return db.MachineGrant{}, internalErr(err)
+	}
+	if _, err := accesschange.Record(ctx, tx, accesschange.Change{
+		Kind: accesschange.KindGrantRevoked, MachineID: g.MachineID, GrantID: g.ID, Actor: p.UserID, ServerTime: s.now(),
+	}); err != nil {
+		return db.MachineGrant{}, internalErr(err)
+	}
+	// A grantee who loses an SSH grant loses that machine's SSH: their browser terminals on it end (PROTOCOL.md 12.8).
+	if g.GranteeUserID.Valid && slices.Contains(g.Permissions, permSSH) {
+		if _, err := sessionkeys.RevokeTerminalsForRights(ctx, tx, g.GranteeUserID.UUID, &g.MachineID); err != nil {
+			return db.MachineGrant{}, internalErr(err)
+		}
+	}
+	return revoked, s.audit(ctx, tx, p.UserID, &g.MachineID, "grant.revoked", g.ID.String(), map[string]any{"owner": owner, "admin": p.Admin})
 }

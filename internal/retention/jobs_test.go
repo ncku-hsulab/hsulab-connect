@@ -187,3 +187,33 @@ func TestSweepCapsSessionsPerMachine(t *testing.T) {
 		}
 	}
 }
+
+// TestExtendedGrantEndsQuietly: a grant whose extension lasts longer is not the end of the person's access, so neither
+// its last hour nor its end is notified (PROTOCOL.md 12.29).
+func TestExtendedGrantEndsQuietly(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	user := uuid.New()
+	var key uuid.UUID
+	if err := st.Pool().QueryRow(ctx,
+		`INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq)
+		 VALUES ($1, 'CLI', $2, 'k', 0) RETURNING id`, user, make([]byte, 32)).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	for name, left := range map[string]string{"ending": "30 minutes", "ended": "-1 minute"} {
+		machine := storetest.SeedMachine(t, st, name)
+		if _, err := st.Pool().Exec(ctx,
+			`INSERT INTO machine_grants (id, machine_id, grantee_user_id, permissions, device_key_id, expires_at, created_at, policy_version)
+			 VALUES (gen_random_uuid(), $1, $2, '{FORWARD}', NULL, now() + $4::interval, now() - interval '2 hours', 1),
+			        (gen_random_uuid(), $1, $2, '{FORWARD}', $3, now() + interval '1 day', now() - interval '1 hour', 2)`,
+			machine, user, key, left); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := retention.New(st, slog.Default(), nil).NotifyGrantLifecycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, st, "SELECT count(*) FROM bridge_outbox WHERE channel = 'notify'"); n != 0 {
+		t.Fatalf("notices %d, want none while the extension is live", n)
+	}
+}

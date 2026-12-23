@@ -123,16 +123,6 @@ func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p princip
 		s.fail(w, unprocessable("permissions", "permissions must be a non-empty set of VIEW, FORWARD, SSH"))
 		return
 	}
-	allHeld := true
-	for _, perm := range body.Permissions {
-		if !a.hasPerm(perm) {
-			allHeld = false
-		}
-	}
-	if allHeld {
-		s.fail(w, conflict("already_granted", "the permissions are already granted"))
-		return
-	}
 	for _, acc := range body.SSHAccounts {
 		if !accountRe.MatchString(acc) {
 			s.fail(w, unprocessable("ssh_account", "invalid account name"))
@@ -142,6 +132,17 @@ func (s *Server) createRequest(w http.ResponseWriter, r *http.Request, p princip
 	duration, err := parseDuration(body.DurationSec)
 	if err != nil {
 		s.fail(w, err)
+		return
+	}
+	// The duration counts from the approval, so the grant ends at this time at the earliest (PROTOCOL.md 12.29).
+	asked := s.now()
+	var end *time.Time
+	if duration.Valid {
+		t := asked.Add(time.Duration(duration.Int32) * time.Second)
+		end = &t
+	}
+	if !a.wouldGain(body.Permissions, end, asked) {
+		s.fail(w, conflict("already_granted", "the permissions are already granted for at least that long"))
 		return
 	}
 	n := utf8.RuneCountInString(body.Reason)

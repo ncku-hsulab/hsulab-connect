@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/accesschange"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -130,6 +131,11 @@ func (j *Job) NotifyGrantLifecycle(ctx context.Context) error {
 			return err
 		}
 		for _, g := range expiring {
+			if continued, err := accessContinues(ctx, q, g); err != nil {
+				return err
+			} else if continued {
+				continue
+			}
 			data := map[string]any{
 				"grantId": g.ID.String(), "machineId": g.MachineID.String(),
 				"expiresAt": g.ExpiresAt.Time.UTC().Format(time.RFC3339),
@@ -151,6 +157,11 @@ func (j *Job) NotifyGrantLifecycle(ctx context.Context) error {
 			return err
 		}
 		for _, g := range ended {
+			if continued, err := accessContinues(ctx, q, g); err != nil {
+				return err
+			} else if continued {
+				continue
+			}
 			reason := "expired"
 			if g.RevokedAt.Valid {
 				reason = "revoked"
@@ -170,6 +181,16 @@ func (j *Job) NotifyGrantLifecycle(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// accessContinues reports whether an extension of g lasts at least as long as g. The person's access then does not end
+// with g, and the extension's own end is the one to tell (PROTOCOL.md 12.29).
+func accessContinues(ctx context.Context, q *db.Queries, g db.MachineGrant) (bool, error) {
+	held, err := q.ListGrantsForMachine(ctx, g.MachineID)
+	if err != nil {
+		return false, err
+	}
+	return grants.Continued(held, g), nil
 }
 
 // ReapTombstones drops removed machines' tombstones once their account removal settled or expired.

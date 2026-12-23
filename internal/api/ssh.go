@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/grants"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -24,6 +25,17 @@ type sshLogin struct {
 	SameName bool
 	// Source is owner, grant or admin (loginSources).
 	Source string
+	// via are the active SSH grants behind Accounts. Empty for the owner and administrators.
+	via []db.MachineGrant
+}
+
+// grantFor names the grant that opens account from device (uuid.Nil when not known). The machine checks that one grant's
+// device and accounts, so the choice matters when a person holds several.
+func (l sshLogin) grantFor(account string, device uuid.UUID) string {
+	if g, ok := grants.Preferred(l.via, device, account); ok {
+		return g.ID.String()
+	}
+	return l.GrantID
 }
 
 // principalsFor computes the local accounts a caller may log in as: the accountMap of the signed
@@ -32,17 +44,17 @@ type sshLogin struct {
 // caller nowhere, the same-name default stands in for it (policy.DefaultSSHAccount, PROTOCOL.md 12.5);
 // an explicit entry replaces the default. The default is not a widening: a grant that names accounts
 // still narrows it, and the machine refuses system accounts in its principals index.
-func principalsFor(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time) sshLogin {
-	return loginFor(p, doc, grants, owner, now, true)
+func principalsFor(p principal, doc policy.MachinePolicy, held []db.MachineGrant, owner bool, now time.Time) sshLogin {
+	return loginFor(p, doc, held, owner, now, true)
 }
 
 // mappedPrincipals is principalsFor without the same-name default. Shared-server account creation uses
 // it: the default only lets a person into an account that already exists, never creates one.
-func mappedPrincipals(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time) sshLogin {
-	return loginFor(p, doc, grants, owner, now, false)
+func mappedPrincipals(p principal, doc policy.MachinePolicy, held []db.MachineGrant, owner bool, now time.Time) sshLogin {
+	return loginFor(p, doc, held, owner, now, false)
 }
 
-func loginFor(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, owner bool, now time.Time, sameName bool) sshLogin {
+func loginFor(p principal, doc policy.MachinePolicy, held []db.MachineGrant, owner bool, now time.Time, sameName bool) sshLogin {
 	out := sshLogin{GrantID: "owner"}
 	var allowed []string
 	named := false
@@ -69,13 +81,14 @@ func loginFor(p principal, doc policy.MachinePolicy, grants []db.MachineGrant, o
 		return out
 	}
 	var granted []string
-	for _, g := range grants {
+	for _, g := range held {
 		if !granteeMatches(p, g) || !grantActive(g, now) || !slices.Contains(g.Permissions, permSSH) {
 			continue
 		}
-		out.GrantID = g.ID.String()
+		out.via = append(out.via, g)
 		granted = append(granted, g.SshAccounts...)
 	}
+	out.GrantID = out.grantFor("", uuid.Nil)
 	if len(granted) == 0 {
 		out.Accounts = dedupe(allowed)
 		return out
@@ -142,7 +155,7 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		s.fail(w, err)
 		return
 	}
-	accounts, grantID := login.Accounts, login.GrantID
+	accounts := login.Accounts
 	if err := s.rateLimited("ssh:"+p.UserID.String(), SSHCertificatesPerHour, time.Hour); err != nil {
 		s.fail(w, err)
 		return
@@ -166,6 +179,7 @@ func (s *Server) createSSHCertificate(w http.ResponseWriter, r *http.Request, p 
 		signing.ValidUntil = dk.expiresAt
 		signing.SourceAddress = terminalSourceAddress
 	}
+	grantID := login.grantFor(body.Account, dk.id)
 	keyID := fmt.Sprintf("%s:%s:%s", p.UserID, grantID, dk.keyID)
 	signing.KeyID = keyID
 	res, err := s.ssh.Sign(ctx, signing)
@@ -297,6 +311,7 @@ const terminalSourceAddress = "127.0.0.1/32,::1/128"
 
 // certificateDevice is the device part of a certificate key ID and, for a terminal key, the constraints it brings.
 type certificateDevice struct {
+	id       uuid.UUID // the row ID, which a device-bound grant names
 	keyID    string
 	terminal bool
 	// expiresAt is the terminal key's expiry (zero for a device key).
@@ -321,7 +336,7 @@ func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p prin
 		if key.Kind == "MACHINE" {
 			return certificateDevice{}, forbidden("machine_key_no_ssh")
 		}
-		return certificateDevice{keyID: policy.KeyIDFor(key.PublicKey)}, nil
+		return certificateDevice{id: key.ID, keyID: policy.KeyIDFor(key.PublicKey)}, nil
 	} else if !noRows(err) {
 		return certificateDevice{}, internalErr(err)
 	}
@@ -335,7 +350,7 @@ func (s *Server) certificateDeviceKey(ctx context.Context, q *db.Queries, p prin
 	if t.UserID != p.UserID || t.RevokedAt.Valid || t.MachineID != machineID || !s.now().Before(t.ExpiresAt.Time) {
 		return certificateDevice{}, unprocessable("device_key_unknown", "deviceKeyId is not a live terminal key of the caller for this machine")
 	}
-	return certificateDevice{keyID: t.KeyID, terminal: true, expiresAt: t.ExpiresAt.Time}, nil
+	return certificateDevice{id: t.ID, keyID: t.KeyID, terminal: true, expiresAt: t.ExpiresAt.Time}, nil
 }
 
 // getSSHCAPublicKey handles GET /ssh/ca.pub (public, no token).

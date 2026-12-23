@@ -664,6 +664,9 @@ paths:
       tags: [grants]
       operationId: revokeGrant
       summary: "Revoke a grant. Owner, signer, grantee or administrator. No signature needed."
+      description: |
+        Also ends every extension of the grant. Revoking an extension also ends the older grants it fully contains
+        (PROTOCOL.md 12.29).
       security:
         - bearerAuth: []
       parameters:
@@ -1776,6 +1779,10 @@ paths:
       tags: [requests]
       operationId: createAccessRequest
       summary: "Request access to a machine. The request is bound to the requesting device key."
+      description: |
+        Accepted when it adds a permission, or when it would end later than the caller's own grants of a requested
+        permission (PROTOCOL.md 12.29). Otherwise 409 `already_granted`; a permission held permanently cannot be extended.
+        The requester gains nothing until a signer approves.
       security:
         - bearerAuth: []
       requestBody:
@@ -2612,7 +2619,7 @@ components:
         myGrantExpiresAt:
           type: [string, "null"]
           format: date-time
-          description: "Full views only. Expiry of the grant the caller uses (grantId); null when it never expires or the caller has none."
+          description: "Full views only. When the caller's access ends: the expiry of the grant they use (grantId), or of its extension when that lasts longer (PROTOCOL.md 12.29). Null when it never expires or the caller has none."
 
     MachineByName:
       description: The MachineDetail of the matched machine (the same view as GET /machines/{id}), plus redirectedFrom.
@@ -3569,7 +3576,7 @@ components:
           items: {type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$"}
         durationSec:
           type: [integer, "null"]
-          description: "Seconds, 60 to 31622400 (366 days). Absent means 14400 (4 h); null means permanent."
+          description: "Seconds, 60 to 31622400 (366 days), counted from the approval and not from the current end. Absent means 14400 (4 h); null means permanent."
           minimum: 60
           maximum: 31622400
         reason: {type: string, minLength: 1, maxLength: 280}
