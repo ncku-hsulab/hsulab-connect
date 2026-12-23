@@ -3451,7 +3451,8 @@ account, so signing the draft turned "this account" into "any account".
   had. The emptied account map entry stays, so the same-name account does not come back.
 - **Before a signature.** Connect answers with the reduction applied: the caller's `permissions`, `grants`, `sshLogins`,
   certificates and terminal keys. An account taken from a person is in none of their login sources, as hsulabd already
-  decides.
+  decides. An account taken from a role is gone from what the role gives its members. For a grant that names no account,
+  `permissions` keeps `SSH` until the draft is signed; its logins and certificates are gone at once.
 - **Mesh policy.** Mesh drafts drop the account as well, and TCP 22 with the last one; a wider range or `all` stays,
   because it is a port share. A share has one ID in both policies, so its Mesh grant never names an account the machine
   policy's grant does not allow. This holds after the signed machine policy has cleared the reduction. On the member

@@ -144,3 +144,45 @@ func TestUnnamedShareKeepsSSH(t *testing.T) {
 	f.expect(f.uploadPolicy("owner", m, "owner", nil), http.StatusCreated, "sign the draft")
 	expectProblem(t, f.certFor("grantee", m, pub, "grantee", nil), http.StatusForbidden, "ssh_not_granted")
 }
+
+// TestRemovedRoleAccount: an account taken from a role is gone for its members at once, also when the role's grant names
+// no account and the account map alone gives the login. An account the person has by themselves stays theirs.
+func TestRemovedRoleAccount(t *testing.T) {
+	f, m, pub, _ := sshShareFixture(t, []string{"own"}, []string{"own"})
+	role := grantDoc(f.roleLab.String(), "role", "", "VIEW", "SSH")
+	f.expect(f.uploadPolicy("owner", m, "owner", func(p *policyDoc) {
+		p.SSH.AccountMap = append(p.SSH.AccountMap, policy.AccountMap{Grantee: role.Grantee, Accounts: []string{"lab"}})
+		p.Grants = append(p.Grants, role)
+	}), http.StatusCreated, "share SSH with the role")
+	f.mustCert("grantee", m, pub, "lab")
+
+	f.expect(f.call("POST", "/api/v1/machines/"+m.String()+"/reductions", "owner", map[string]any{
+		"kind": "remove_grantee_account", "target": f.roleLab.String() + ":lab",
+	}), http.StatusCreated, "remove the role's account")
+	expectProblem(t, f.certFor("grantee", m, pub, "lab", nil), http.StatusForbidden, "ssh_account_not_granted")
+	f.mustCert("grantee", m, pub, "own")
+
+	f.expect(f.uploadPolicy("owner", m, "owner", nil), http.StatusCreated, "sign the draft")
+	expectProblem(t, f.certFor("grantee", m, pub, "lab", nil), http.StatusForbidden, "ssh_account_not_granted")
+	f.mustCert("grantee", m, pub, "own")
+}
+
+// TestRemovedRoleAccountIsNotConfirmed: a shared-server account is confirmed only through a grant that still gives it. The
+// person's own map entry names it too, but only the role's grant allowed it.
+func TestRemovedRoleAccountIsNotConfirmed(t *testing.T) {
+	f, m, _, _ := sshShareFixture(t, []string{"own"}, []string{"own", "lab"})
+	role := grantDoc(f.roleLab.String(), "role", "", "VIEW", "SSH")
+	role.SSHAccounts = []string{"lab"}
+	f.expect(f.uploadPolicy("owner", m, "owner", func(p *policyDoc) {
+		p.SSH.SharedServer.Enabled = true
+		p.Grants = append(p.Grants, role)
+	}), http.StatusCreated, "share SSH with the role")
+	confirm := func() response {
+		return f.call("POST", "/api/v1/machines/"+m.String()+"/account-confirmations", "grantee", map[string]any{"account": "lab", "pending": true})
+	}
+	f.expect(confirm(), http.StatusAccepted, "confirm through the role")
+	f.expect(f.call("POST", "/api/v1/machines/"+m.String()+"/reductions", "owner", map[string]any{
+		"kind": "remove_grantee_account", "target": f.roleLab.String() + ":lab",
+	}), http.StatusCreated, "remove the role's account")
+	expectProblem(t, confirm(), http.StatusForbidden, "account_not_mapped")
+}

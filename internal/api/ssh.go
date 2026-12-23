@@ -277,8 +277,10 @@ const (
 // loginSources lists the caller's sources on a machine with their accounts, in order of precedence: owner, grant,
 // admin. The owner's own machine lists only the owner. An administrator gets the admin source only when the signed
 // policy lets administrators log in (adminLogin): a role in Portal alone opens nothing. An account taken from the caller
-// is in none of them, whatever source allows it, as hsulabd decides (PROTOCOL.md 12.31).
+// is in none of them, whatever source allows it, as hsulabd decides (PROTOCOL.md 12.31). One taken from a role is gone
+// from what the role gives.
 func loginSources(a access, doc policy.MachinePolicy, now time.Time) []sshLogin {
+	doc.SSH.AccountMap = a.removed.mapped(doc.SSH.AccountMap)
 	out := signedLogins(a, doc, now)
 	for i, src := range out {
 		out[i].Accounts = a.removed.left(a.caller.UserID.String(), src.Accounts)

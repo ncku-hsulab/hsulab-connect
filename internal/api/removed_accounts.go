@@ -70,6 +70,16 @@ func (r removedAccounts) narrow(granteeID string, permissions, accounts []string
 	return permissions, named
 }
 
+// mapped returns the account map as it is now. An emptied entry stays, so the same-name account does not take its place.
+// The input is not modified.
+func (r removedAccounts) mapped(entries []policy.AccountMap) []policy.AccountMap {
+	out := slices.Clone(entries)
+	for i, e := range out {
+		out[i].Accounts = r.left(e.Grantee.ID, e.Accounts)
+	}
+	return out
+}
+
 // held returns the grant rows as the machine applies them now. The input is not modified.
 func (r removedAccounts) held(grants []db.MachineGrant) []db.MachineGrant {
 	if len(r) == 0 {
@@ -123,12 +133,7 @@ func removeAccount(doc *policy.MachinePolicy, granteeID, account, username strin
 		}
 	}
 	doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool { return len(g.Permissions) == 0 })
-	// The entry stays when it is empty: it says the person has no login here, so the same-name account does not return.
-	for i := range doc.SSH.AccountMap {
-		if doc.SSH.AccountMap[i].Grantee.ID == granteeID {
-			doc.SSH.AccountMap[i].Accounts = withoutString(doc.SSH.AccountMap[i].Accounts, account)
-		}
-	}
+	doc.SSH.AccountMap = taken.mapped(doc.SSH.AccountMap)
 }
 
 // meshLogins returns the SSH accounts a signed Mesh grant still gives. A share keeps its ID in both policies, so its Mesh

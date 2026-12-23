@@ -42,8 +42,9 @@ func (s *Server) confirmationAllowed(ctx context.Context, q *db.Queries, a acces
 		return "", unprocessable("shared_server_disabled", "shared-server mode is off for this machine")
 	}
 	// Explicit mappings only: the same-name default never creates an account.
-	login := mappedPrincipals(p, doc, grants, a.owner, s.now())
-	if !slices.Contains(removedAccountsOf(reds).left(p.UserID.String(), login.Accounts), account) {
+	removed := removedAccountsOf(reds)
+	login := mappedPrincipals(p, doc, removed.held(grants), a.owner, s.now())
+	if !slices.Contains(removed.left(p.UserID.String(), login.Accounts), account) {
 		return "", forbidden("account_not_mapped")
 	}
 	return login.grantFor(account, uuid.Nil), nil
