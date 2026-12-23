@@ -2432,8 +2432,9 @@ components:
               label: {type: string}
               members:
                 type: array
-                description: "Eligible source IDs, possibly gateway or web-terminal. Skip self and for user or role grants skip same-owner personal pairs."
+                description: "Eligible source IDs, possibly gateway or web-terminal. Skip self and for user or role grants skip same-owner personal pairs. Empty only for a selector that is mine."
                 items: {type: string}
+              mine: {type: boolean, description: "True when this user, role or group source includes the caller, also without an enrolled machine of their own. Absent otherwise."}
         grants:
           type: array
           items:

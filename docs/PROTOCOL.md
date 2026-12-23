@@ -3711,6 +3711,16 @@ with an empty list denoting status only. SSH remains independently authorized.
 The view shows configuration, not a prediction of connection success. Endpoints
 enforce idle expiry, identity checks and current proofs.
 
+A user, role or group selector that includes the caller carries `mine: true`
+(2026-12-24, additive). It is published with its grants even when `members` is
+empty, so a person without an enrolled machine sees the port shares made to them.
+A user selector is the caller's when it pins their current chain root, a role
+selector when they hold the role, a group selector when the group has a personal
+machine of theirs, and a device-bound one only when the device is theirs too.
+No one else receives an empty selector or its grants: a map never tells that a
+share exists for another person, or for a role the viewer does not hold, before
+an enrolled machine of theirs is a source of it.
+
 GET /api/v1/mesh-network/live sends traffic SSEs for the signed-in member while
 watching. Each event's items contain only the authenticated reporter, peer,
 path, byte rates, cumulative counters and observation time. No additional

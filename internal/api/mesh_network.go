@@ -41,6 +41,9 @@ type networkSelector struct {
 	Type    string   `json:"type"`
 	Label   string   `json:"label"`
 	Members []string `json:"members"`
+	// Mine marks a user, role or group source that includes the caller. It is
+	// the only kind published without members: no one else sees an empty one.
+	Mine bool `json:"mine,omitempty"`
 }
 type networkGrant struct {
 	To       string     `json:"to"`
@@ -98,10 +101,14 @@ func (s *Server) readMeshNetwork(ctx context.Context, p principal) (*networkMap,
 	if err != nil {
 		return nil, err
 	}
+	keys, err := q.ListDeviceKeysForUser(ctx, p.UserID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return projectNetwork(p, networkInput{now: now, rows: rows, grants: grants, removed: removed, heads: heads, roles: roles, groups: groups}), nil
+	return projectNetwork(p, networkInput{now: now, rows: rows, grants: grants, removed: removed, heads: heads, roles: roles, groups: groups, keys: keys}), nil
 }
 
 // The same source set can be referenced by many policies. A role or
@@ -118,6 +125,7 @@ type networkIndex struct {
 	members   map[sourceSet][]string
 	published map[sourceSet]string
 	groups    map[string]map[string]bool
+	caller    callerSources
 }
 
 // networkInput is what one committed revision says about the network.
@@ -129,6 +137,65 @@ type networkInput struct {
 	heads   map[uuid.UUID]internalfeed.NetworkHead
 	roles   []db.DirectoryRole
 	groups  []db.MeshGroup
+	// keys is the caller's own device chain.
+	keys []db.UserDeviceKey
+}
+
+// callerSources says which signed sources include the caller, from the
+// caller's own identity, roles and machines. It needs no enrolled machine.
+type callerSources struct {
+	user     docs.Grantee
+	roles    map[string]bool
+	groups   map[string]bool
+	machines map[string]bool
+	devices  map[string]bool
+}
+
+func callerOf(p principal, in networkInput, groups map[string]map[string]bool) callerSources {
+	c := callerSources{roles: make(map[string]bool), groups: make(map[string]bool), machines: make(map[string]bool), devices: make(map[string]bool)}
+	// A grant pins the person's chain root. One for an earlier chain is over.
+	if root, ok := chainRootKeyID(in.keys); ok {
+		c.user = docs.Grantee{Type: "user", ID: p.UserID.String(), ChainRootKeyID: root}
+	}
+	for _, k := range in.keys {
+		if !k.RevokedAt.Valid {
+			c.devices[policy.KeyIDFor(k.PublicKey)] = true
+		}
+	}
+	for _, id := range p.RoleIDs {
+		c.roles[id.String()] = true
+	}
+	for _, r := range in.rows {
+		if !isOwner(db.Machine{Kind: r.Kind, OwnerUserID: r.OwnerUserID}, p.UserID) {
+			continue
+		}
+		c.machines[r.ID.String()] = true
+		for id, members := range groups {
+			if members[r.ID.String()] {
+				c.groups[id] = true
+			}
+		}
+	}
+	return c
+}
+
+func (c callerSources) includes(k sourceSet, members []string) bool {
+	if k.reciprocal != "" {
+		// These machines opted in to one target only. Being in the group is not enough.
+		return slices.ContainsFunc(members, func(id string) bool { return c.machines[id] })
+	}
+	if k.device != "" && !c.devices[k.device] {
+		return false
+	}
+	switch k.principal.Type {
+	case "user":
+		return k.principal == c.user
+	case "role":
+		return c.roles[k.principal.ID]
+	case "group":
+		return c.groups[k.principal.ID]
+	}
+	return false
 }
 
 func projectNetwork(p principal, in networkInput) *networkMap {
@@ -152,6 +219,10 @@ func projectNetwork(p principal, in networkInput) *networkMap {
 	}
 	for _, group := range in.groups {
 		idx.addGroup(group)
+	}
+	idx.caller = callerOf(p, in, idx.groups)
+	if idx.caller.user.ID != "" {
+		idx.labels[idx.caller.user] = p.Username
 	}
 	for kind, label := range map[string]string{"gateway": "網址閘道", "web-terminal": "網頁終端機"} {
 		who := docs.Grantee{Type: kind}
@@ -226,14 +297,19 @@ func (idx *networkIndex) emit(k sourceSet, to string, g docs.Grant) {
 		return
 	}
 	members := idx.members[k]
-	if len(members) == 0 {
+	mine := idx.caller.includes(k, members)
+	// An empty source would tell others that a share exists for a person
+	// without a machine or for a role nobody uses yet.
+	if len(members) == 0 && !mine {
 		return
 	}
 	selector := idx.published[k]
 	if selector == "" {
 		selector = strconv.Itoa(len(idx.result.Selectors) + 1)
 		idx.published[k] = selector
-		idx.result.Selectors = append(idx.result.Selectors, networkSelector{ID: selector, Type: k.principal.Type, Label: label, Members: slices.Compact(members)})
+		idx.result.Selectors = append(idx.result.Selectors, networkSelector{
+			ID: selector, Type: k.principal.Type, Label: label, Members: append([]string{}, slices.Compact(members)...), Mine: mine,
+		})
 	}
 	idx.result.Grants = append(idx.result.Grants, networkGrant{To: to, Selector: selector, Ports: g.Ports, SSH: len(g.SSHAccounts) > 0})
 }
