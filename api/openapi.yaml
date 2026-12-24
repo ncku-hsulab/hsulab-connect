@@ -165,7 +165,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [machineId, name, kind, signers, signerChainFingerprint, signerChainWords, approvalDraft]
+                required: [machineId, name, kind, signers, signerChainFingerprint, signerChainWords, approvalDraft, expiresAt]
                 properties:
                   machineId: {type: string, format: uuid}
                   name: {type: string}
@@ -188,6 +188,7 @@ paths:
                       hostname: {type: [string, "null"], description: "Self-reported by the machine. Not verified."}
                       os: {type: [string, "null"], description: "Self-reported by the machine. Not verified."}
                       ip: {type: [string, "null"], description: "Source address as the server observed it (X-Forwarded-For only behind a trusted proxy)."}
+                  expiresAt: {type: string, format: date-time, description: "When the code ends, on the server's clock (the draft's issuedAt is that clock at this read)."}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
@@ -1836,10 +1837,13 @@ paths:
     post:
       tags: [requests]
       operationId: approveAccessRequest
-      summary: "Approve a request. The body carries the signed policy that includes the new grant."
+      summary: "Approve a request. The body carries the signed policy with the grant that answers it."
       description: |
-        Approval is a signed policy change. The policy must add exactly the grant described by the
-        request (or a shorter duration), signed by a current signer. A request expires after 24 h.
+        Approval is a signed policy change by a current signer. A request without SSH is answered by one new grant, bound
+        to the requesting device, with exactly the requested permissions and at most the requested duration. A request
+        for SSH is answered by the requester's share: a grant bound to no device that carries SSH and names an account
+        (PROTOCOL.md 12.32). It gives nothing beyond the request and what that share already gave. A request expires
+        after 24 h.
       security:
         - bearerAuth: []
       parameters:

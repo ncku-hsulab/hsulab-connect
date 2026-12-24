@@ -86,13 +86,18 @@ func (f *fixture) approval(machine uuid.UUID, asked, granted time.Duration, acco
 	}
 	mustJSON(f.t, r.body, &req)
 	grantee := f.users["grantee"]
+	// SSH is answered by a share, everything else by a grant for the requesting device (12.32).
+	device := policy.KeyIDFor(grantee.pub)
+	if slices.Contains(perms, "SSH") {
+		device = ""
+	}
 	end := policy.NewTimestamp(time.Now().Add(granted - time.Second))
 	id = uuid.NewString()
 	env := f.buildApproval("owner", machine, func(p *policyDoc) {
 		p.Grants = append(p.Grants, policy.Grant{
 			ID:          id,
 			Grantee:     policy.Grantee{Type: "user", ID: grantee.id.String(), ChainRootKeyID: policy.KeyIDFor(grantee.pub)},
-			Permissions: perms, SSHAccounts: append([]string{}, accounts...), DeviceKey: policy.KeyIDFor(grantee.pub), ExpiresAt: &end,
+			Permissions: perms, SSHAccounts: append([]string{}, accounts...), DeviceKey: device, ExpiresAt: &end,
 		})
 	})
 	return id, func() response {
@@ -171,7 +176,8 @@ func TestRevokeSharedGrantEndsItsExtension(t *testing.T) {
 	expectProblem(t, f.ask(gpu, nil, "FORWARD"), http.StatusConflict, "already_granted")
 	expectProblem(t, f.ask(gpu, 366*24*3600, "VIEW", "FORWARD"), http.StatusConflict, "already_granted")
 	// A new permission is accepted however short, next to one that is held permanently.
-	added := f.extend(gpu, time.Hour, "VIEW", "SSH")
+	added, approve := f.approval(gpu, time.Hour, time.Hour, []string{"alice"}, "VIEW", "SSH")
+	f.expect(approve(), http.StatusOK, "approve SSH")
 	f.expect(f.call("POST", "/api/v1/machines/"+gpu.String()+"/grants/"+added+"/revoke", "owner", nil), http.StatusOK, "revoke SSH")
 	if v := f.sharedAs("owner", gpu); !slices.Equal(v.active(), []string{permanent}) {
 		t.Fatalf("listed %v, want the permanent share", v.active())

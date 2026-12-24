@@ -459,8 +459,8 @@ func (s *Server) loadRequestForDecision(q *db.Queries, r *http.Request, id uuid.
 	return req, m, nil
 }
 
-// approveRequest handles POST /requests/{id}/approve. The body is a signed policy version that adds
-// exactly the grant the request describes (or a shorter duration). Verification is the same as for
+// approveRequest handles POST /requests/{id}/approve. The body is a signed policy version with the grant that
+// answers the request (matchRequestGrant). Verification is the same as for
 // a policy upload; the request is then decided in the same transaction.
 func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p principal) {
 	id, err := pathUUID(r)
@@ -513,10 +513,6 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		if err != nil {
 			return internalErr(err)
 		}
-		before := map[string]bool{}
-		for _, g := range grants {
-			before[g.ID.String()] = true
-		}
 		var doc policy.MachinePolicy
 		payload, err := policy.DecodeBase64URL(env.Payload)
 		if err != nil {
@@ -525,7 +521,12 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 		if err := json.Unmarshal(payload, &doc); err != nil {
 			return unprocessable("document_invalid", "payload is not a machine policy")
 		}
-		gid, err := matchRequestGrant(doc, req, policy.KeyIDFor(key.PublicKey), before, now)
+		// What was taken from the requester since the last version is not theirs to keep.
+		removed, err := activeRemovedAccounts(ctx, q, m.ID)
+		if err != nil {
+			return internalErr(err)
+		}
+		gid, err := matchRequestGrant(doc, req, policy.KeyIDFor(key.PublicKey), removed.held(grants), now)
 		if err != nil {
 			return err
 		}
@@ -554,31 +555,101 @@ func (s *Server) approveRequest(w http.ResponseWriter, r *http.Request, p princi
 	writeJSON(w, http.StatusOK, s.requestOut(r, out))
 }
 
-// matchRequestGrant finds the single new grant in doc that answers the request. It must name the
-// requester and the request's device key, carry exactly the requested permissions, use only
-// requested accounts, and expire no later than the requested duration allows.
-func matchRequestGrant(doc policy.MachinePolicy, req pending.AccessRequest, keyID string, before map[string]bool, now time.Time) (uuid.UUID, error) {
-	otherDevice := false
-	for _, g := range doc.Grants {
-		if before[g.ID] {
+// matchRequestGrant finds the grant in doc that answers the request. SSH is answered by the requester's share, everything
+// else by a new grant for the requesting device.
+func matchRequestGrant(doc policy.MachinePolicy, req pending.AccessRequest, keyID string, before []db.MachineGrant, now time.Time) (uuid.UUID, error) {
+	if slices.Contains(req.Permissions, permSSH) {
+		return matchShare(doc, req, before, now)
+	}
+	return matchDeviceGrant(doc, req, keyID, before, now)
+}
+
+// matchShare finds the share that answers a request for SSH (PROTOCOL.md 12.32). A login works only through a grant
+// bound to no device, because the web terminal connects with a key of its own. The share may be new or the one the
+// requester already has. It names at least one account, and it gives nothing beyond the request and what the
+// requester's shares gave before.
+func matchShare(doc policy.MachinePolicy, req pending.AccessRequest, before []db.MachineGrant, now time.Time) (uuid.UUID, error) {
+	perms := append([]string{permVIEW}, req.Permissions...)
+	accounts := slices.Clone(req.SSHAccounts)
+	// A request that names no account leaves the choice to the approver.
+	anyAccount := len(req.SSHAccounts) == 0
+	forever := !req.DurationSec.Valid
+	limit := now.Add(time.Duration(req.DurationSec.Int32) * time.Second)
+	for _, g := range before {
+		if !grantActive(g, now) || g.DeviceKeyID.Valid || !g.GranteeUserID.Valid || g.GranteeUserID.UUID != req.RequesterUserID {
 			continue
 		}
-		if g.Grantee.Type == "user" && g.Grantee.ID == req.RequesterUserID.String() && g.DeviceKey != keyID {
+		perms = append(perms, g.Permissions...)
+		accounts = append(accounts, g.SshAccounts...)
+		if !g.ExpiresAt.Valid {
+			forever = true
+		} else if g.ExpiresAt.Time.After(limit) {
+			limit = g.ExpiresAt.Time
+		}
+	}
+	check := func(g policy.Grant) error {
+		switch {
+		case len(g.SSHAccounts) == 0:
+			return unprocessable("grant_mismatch", "the share names no SSH account")
+		case !subset(g.Permissions, perms):
+			return unprocessable("grant_mismatch", "permissions exceed the request")
+		case !anyAccount && !subset(g.SSHAccounts, accounts):
+			return unprocessable("grant_mismatch", "sshAccounts exceed the request")
+		case !anyAccount && !slices.ContainsFunc(g.SSHAccounts, func(a string) bool { return slices.Contains(req.SSHAccounts, a) }):
+			return unprocessable("grant_mismatch", "the share names no requested account")
+		case g.ExpiresAt == nil && !forever:
+			return unprocessable("grant_mismatch", "a timed request needs an expiry")
+		case g.ExpiresAt != nil && (!g.ExpiresAt.After(now) || (!forever && g.ExpiresAt.After(limit))):
+			return unprocessable("grant_mismatch", "expiry is outside the requested duration")
+		}
+		return nil
+	}
+	refused := unprocessable("grant_missing", "the policy has no share with SSH for the requester")
+	for _, g := range doc.Grants {
+		if g.Grantee.Type != "user" || g.Grantee.ID != req.RequesterUserID.String() || !slices.Contains(g.Permissions, permSSH) {
+			continue
+		}
+		if g.DeviceKey != "" {
+			refused = unprocessable("grant_device_bound", "a grant for SSH cannot be bound to a device")
+			continue
+		}
+		// An older share may stand beside the one that answers.
+		if err := check(g); err != nil {
+			refused = err
+			continue
+		}
+		id, err := uuid.Parse(g.ID)
+		if err != nil {
+			return uuid.Nil, unprocessable("document_invalid", "grant id")
+		}
+		return id, nil
+	}
+	return uuid.Nil, refused
+}
+
+// matchDeviceGrant finds the single new grant in doc that answers a request without SSH. It must name the requester and
+// the request's device key, carry exactly the requested permissions, and expire no later than the requested duration
+// allows.
+func matchDeviceGrant(doc policy.MachinePolicy, req pending.AccessRequest, keyID string, before []db.MachineGrant, now time.Time) (uuid.UUID, error) {
+	otherDevice := false
+	for _, g := range doc.Grants {
+		if slices.ContainsFunc(before, func(old db.MachineGrant) bool { return old.ID.String() == g.ID }) {
+			continue
+		}
+		if g.Grantee.Type != "user" || g.Grantee.ID != req.RequesterUserID.String() {
+			continue
+		}
+		if g.DeviceKey != keyID {
 			// The approval names a device other than the one the request carries. The approver's
 			// signature covers that binding, so the approval is refused as a whole.
 			otherDevice = true
 			continue
 		}
-		if g.Grantee.Type != "user" || g.Grantee.ID != req.RequesterUserID.String() || g.DeviceKey != keyID {
-			continue
-		}
 		if !sameSet(g.Permissions, req.Permissions) {
 			return uuid.Nil, unprocessable("grant_mismatch", "permissions differ from the request")
 		}
-		for _, acc := range g.SSHAccounts {
-			if !slices.Contains(req.SSHAccounts, acc) {
-				return uuid.Nil, unprocessable("grant_mismatch", "sshAccounts exceed the request")
-			}
+		if !subset(g.SSHAccounts, req.SSHAccounts) {
+			return uuid.Nil, unprocessable("grant_mismatch", "sshAccounts exceed the request")
 		}
 		if req.DurationSec.Valid {
 			if g.ExpiresAt == nil {
@@ -599,6 +670,10 @@ func matchRequestGrant(doc policy.MachinePolicy, req pending.AccessRequest, keyI
 		return uuid.Nil, unprocessable("device_key_mismatch", "the approval binds a device key other than requesterDevice.keyId")
 	}
 	return uuid.Nil, unprocessable("grant_missing", "the policy adds no grant for this request")
+}
+
+func subset(a, of []string) bool {
+	return !slices.ContainsFunc(a, func(x string) bool { return !slices.Contains(of, x) })
 }
 
 func sameSet(a, b []string) bool {
