@@ -126,7 +126,8 @@ func TestByCodeShowsRequesterAndCertNotOfferedIsFree(t *testing.T) {
 	}, nil)
 	f.expect(r, http.StatusCreated, "method A create")
 	var enr struct {
-		UserCode string `json:"userCode"`
+		UserCode  string    `json:"userCode"`
+		ExpiresAt time.Time `json:"expiresAt"`
 	}
 	mustJSON(t, r.body, &enr)
 	r = f.call("GET", "/api/v1/enrollments/by-code/"+enr.UserCode+"?kind=PERSONAL", "owner", nil)
@@ -137,11 +138,15 @@ func TestByCodeShowsRequesterAndCertNotOfferedIsFree(t *testing.T) {
 			OS       *string `json:"os"`
 			IP       *string `json:"ip"`
 		} `json:"requester"`
+		ExpiresAt time.Time `json:"expiresAt"`
 	}
 	mustJSON(t, r.body, &pv)
 	if pv.Requester.Hostname == nil || *pv.Requester.Hostname != "edge-a.lab.example" ||
 		pv.Requester.OS == nil || *pv.Requester.OS != "Debian GNU/Linux 13" || pv.Requester.IP == nil || *pv.Requester.IP == "" {
 		t.Fatalf("requester = %s", r.body)
+	}
+	if pv.ExpiresAt.IsZero() || !pv.ExpiresAt.Equal(enr.ExpiresAt) {
+		t.Fatalf("preview ends at %s, the code at %s", pv.ExpiresAt, enr.ExpiresAt)
 	}
 
 	// A self-reported hostname that is not a DNS name is refused.

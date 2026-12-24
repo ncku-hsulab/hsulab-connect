@@ -1745,7 +1745,7 @@ not in this repository.
 - Requests are made only from a CLI or MACHINE device key. A passkey (or any key that is not 32-byte Ed25519) is refused at
   creation with 422 `device_key_unsupported`, because the approver cannot bind a grant to it.
 
-**Approval binding (approved, verified on the server)**
+**Approval binding (approved, verified on the server; requests for SSH: see 12.32)**
 
 - `POST /requests/{id}/approve` accepts only a signed policy version that adds a grant to the requester (grantee type user,
   ID the requester, pinned chain root) whose `deviceKey` equals `requesterDevice.keyId` exactly.
@@ -3399,7 +3399,7 @@ rule changes.
 - **How the end is counted.** `durationSec` always counts from the approval, never from the current end: with two hours
   left, "24 h" means 24 hours after the signature, not 26. The check compares the current end with now + `durationSec`,
   the earliest end the request can ask for. Clients show the time that way.
-- **Approval is unchanged.** The signer signs a policy version that adds one new grant, bound to the requester's device,
+- **Approval is unchanged** (for a request without SSH; 12.32 has the others). The signer signs a policy version that adds one new grant, bound to the requester's device,
   with exactly the requested permissions and at most the requested duration (12.1a). Until then the requester gains
   nothing. The older grant stays in the policy as it was signed, so a shorter approval never shortens access.
 - **Extension.** A device-bound grant extends an older grant of the same person on the same machine when they share a
@@ -3728,3 +3728,27 @@ GET /api/v1/mesh-network/live sends traffic SSEs for the signed-in member while
 watching. Each event's items contain only the authenticated reporter, peer,
 path, byte rates, cumulative counters and observation time. No additional
 history is retained.
+
+### 12.32 A request for SSH is answered by a share, and a code says when it ends (2026-12-24, owner approved)
+
+**SSH requests.** An approved grant was bound to the requesting device's key. The web terminal connects with a key of
+its own, so such a grant never opened a login: the signer had to share the machine as well, and the request stayed
+pending for up to 24 hours.
+
+- **Rule.** `POST /requests/{id}/approve` for a request that includes `SSH` accepts a signed policy version in which the
+  requester has a share with SSH: grantee type user, the requester and their current chain root, no `deviceKey`, `SSH`
+  among the permissions and at least one named account. The share may be new or the one they already have under its own
+  ID. The request then records that grant, in the same transaction as the version.
+- **Bounds.** The share gives nothing beyond the request and what the requester's active shares gave before. Permissions
+  are within both (`VIEW` always is). Accounts are within both and include a requested one; a request that names none
+  leaves the choice to the signer. The end is at most now + `durationSec`, or the end such a share already had. Anything
+  else is `grant_mismatch`. The signer may give less: `FORWARD` may be left out, when only some services are opened in
+  the Mesh policy.
+- **Device-bound grants.** A device-bound SSH grant is refused with 422 `grant_device_bound`. Requests without SSH keep
+  the binding rule of 12.1a unchanged.
+- **Reach.** The share works from any of the person's devices, like every share. The clients say so before the signature.
+
+**Enrolment codes.** `GET /enrollments/by-code/{code}` returns `expiresAt`, the end of the code on the server's clock.
+Clients count from the draft's `issuedAt`, the same clock at that read, and never from their own.
+
+No signed document, relay frame, daemon rule or migration changes.

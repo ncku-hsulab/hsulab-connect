@@ -967,5 +967,6 @@ func (s *Server) previewEnrollment(w http.ResponseWriter, r *http.Request, p pri
 			"challenge": policy.HashBase64URL(raw),
 		},
 		"requester": requesterJSON(enr),
+		"expiresAt": enr.ExpiresAt.Time.UTC(),
 	})
 }
