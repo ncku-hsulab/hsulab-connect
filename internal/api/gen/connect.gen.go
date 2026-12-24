@@ -3032,9 +3032,12 @@ type MeshNetwork struct {
 		Id    string `json:"id"`
 		Label string `json:"label"`
 
-		// Members Eligible source IDs, possibly gateway or web-terminal. Skip self and for user or role grants skip same-owner personal pairs.
-		Members []string                 `json:"members"`
-		Type    MeshNetworkSelectorsType `json:"type"`
+		// Members Eligible source IDs, possibly gateway or web-terminal. Skip self and for user or role grants skip same-owner personal pairs. Empty only for a selector that is mine.
+		Members []string `json:"members"`
+
+		// Mine True when this user, role or group source includes the caller, also without an enrolled machine of their own. Absent otherwise.
+		Mine *bool                    `json:"mine,omitempty"`
+		Type MeshNetworkSelectorsType `json:"type"`
 	} `json:"selectors"`
 }
 

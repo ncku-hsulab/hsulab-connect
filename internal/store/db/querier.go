@@ -61,7 +61,8 @@ type Querier interface {
 	DeleteEnrollmentsExpiredBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// The newest access_view hint is kept: its seq is the AccessView inputs version (PROTOCOL.md 12.17).
 	DeleteFeedItemsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
-	// Expired or revoked grants older than the retention window.
+	// Expired or revoked grants older than the retention window. A grant that the machine's latest signed policy of either kind
+	// (machine policy or Mesh policy) still names stays: without the row a list or a draft would take it for a live one.
 	DeleteFinishedGrantsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// A decided row is history for 30 days.
 	DeleteFinishedPendingDecisionsBefore(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
@@ -196,6 +197,8 @@ type Querier interface {
 	ListActiveLocalAccountsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineLocalAccount, error)
 	// The policy reductions of a machine still in force, in the order they were made.
 	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]AccessChange, error)
+	// ListActiveReductionsForMachine for every listed machine in one read (GET /machines, GET /mesh-network).
+	ListActiveReductionsForMachines(ctx context.Context, machineIds []uuid.UUID) ([]AccessChange, error)
 	// Snapshot: a tombstone keeps its daemon admitted only while its removal is still queued and inside its window.
 	ListActiveTombstones(ctx context.Context) ([]MachineTombstone, error)
 	// Trusted administrator candidates: ACTIVE, admin in Portal's directory, and not an automation account (internal/adminset).
@@ -225,6 +228,9 @@ type Querier interface {
 	// earlier undone chain event of the same recipient exists, even one in backoff, so Portal sees the chain events
 	// of a user in the order they were queued. Other topics are not held back.
 	ListDueNotifyOutbox(ctx context.Context, maxRows int32) ([]BridgeOutbox, error)
+	// Every grant ID that ever ended on a machine. Grant changes are never cleared or deleted, so an ended ID is known here
+	// even after retention dropped its machine_grants row.
+	ListEndedGrantIDs(ctx context.Context, machineID uuid.UUID) ([]uuid.UUID, error)
 	ListFeedItemsAfter(ctx context.Context, arg ListFeedItemsAfterParams) ([]FeedItem, error)
 	// User grants that expired or were revoked after @since (grant_ended). Idempotent on the caller side.
 	ListGrantsEndedForNotice(ctx context.Context, since pgtype.Timestamptz) ([]MachineGrant, error)

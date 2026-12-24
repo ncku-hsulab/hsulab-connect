@@ -651,7 +651,7 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		if err := s.recordAutomationSigned(ctx, q, env, &m.ID); err != nil {
 			return err
 		}
-		out, err = s.machineDetail(ctx, decideAccess(p, m, nil, s.now()))
+		out, err = s.machineDetail(ctx, decideAccess(p, m, nil, nil, s.now()))
 		if err != nil {
 			return err
 		}

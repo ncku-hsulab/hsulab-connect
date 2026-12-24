@@ -91,12 +91,15 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	doc.Salt = ""
 	doc.Type, doc.Machine, doc.Version, doc.PrevHash = docs.PolicyType, a.machine.ID.String(), head.Version+1, head.Hash
 	now := s.now().UTC().Truncate(time.Second)
-	revoked := revokedGrantIDs(a.grants)
+	revoked, err := s.endedGrantIDs(ctx, q, a.machine.ID, a.grants)
+	if err != nil {
+		return doc, false, err
+	}
 	edge := meshEdgeScope(old, revoked, now)
 	if head.Version != 0 {
 		// A later draft may shrink a previously signed ingress. Never
 		// restore one the signer removed or add new ports automatically.
-		doc.Grants = edge.nextDraft(doc.Grants, revoked)
+		doc.Grants = a.removed.foldMesh(edge.nextDraft(doc.Grants, revoked), a.machine.OwnerUserID.String(), a.grants)
 		return doc, changed, nil
 	}
 	doc.Grants = []docs.Grant{}
@@ -177,7 +180,7 @@ func (e meshEdges) draft(now time.Time) []docs.Grant {
 	return grants
 }
 
-// Migrated shares keep their original grant IDs. A revoked ID cannot be
+// Migrated shares keep their original grant IDs. An ended ID cannot be
 // signed again, even when the signer only edits an unrelated rule.
 func (e meshEdges) nextDraft(grants []docs.Grant, revoked map[string]struct{}) []docs.Grant {
 	return slices.DeleteFunc(e.narrow(grants), func(g docs.Grant) bool {
@@ -255,7 +258,7 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		if err != nil {
 			return internalErr(err)
 		}
-		if m.DisabledAt.Valid || !decideAccess(p, m, grants, s.now()).canApproveRequests() {
+		if m.DisabledAt.Valid || !decideAccess(p, m, grants, nil, s.now()).canApproveRequests() {
 			return forbidden("not_a_signer")
 		}
 		st, legacy, err := s.currentState(ctx, q, m, grants)
@@ -305,11 +308,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		}
 		proposed := v.Grants()
 		if slices.ContainsFunc(proposed, func(g docs.Grant) bool { return g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" }) {
-			reds, err := activeReductions(ctx, q, id)
-			if err != nil {
+			if _, err := foldReductions(ctx, q, id, &legacy); err != nil {
 				return err
 			}
-			foldReductionsIntoPolicy(&legacy, reds)
 			if !meshEdgeScope(legacy, st.Revoked, s.now()).valid(proposed) {
 				return unprocessable("mesh_policy_invalid", "review gateway ports and web terminal accounts")
 			}

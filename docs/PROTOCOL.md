@@ -661,7 +661,7 @@ from the connection and `at` from the relay's clock.
 | New connections per source IP | 10/s; failed mTLS blocks 60 s | relay |
 | Idle timeouts | forwards none (TCP keepalive); UDP flow 60 s | relay |
 | Postgres role | `CONNECTION LIMIT 20`, `statement_timeout 5s` | database |
-| Audit and retention | 30 days (requests, revocations, grants, audit) | Connect hourly job |
+| Audit and retention | 30 days (requests, revocations, grants, audit); an ended grant stays while a signed policy names it (12.30) | Connect hourly job |
 | Frame size | 1 MiB | control stream (proposal) |
 | Join token | ≤ 1,000 uses, ≤ 7 days | Connect and CLI (proposal for the lifetime) |
 
@@ -3424,6 +3424,41 @@ rule changes.
   it) or expired ones. Such a draft was refused as a whole (`grant_resurrected`, `grant_expired`), so an older grant that
   ran out would have blocked every later version. Leaving an expired grant out records no revocation.
 
+### 12.30 An ended grant never comes back (2026-12-24)
+
+Retention dropped a revoked grant's row after 30 days even while a signed policy still named the grant. Connect then
+forgot that the ID had ended: a draft carried it again and an upload was accepted.
+
+- **The ID.** A grant ID that was revoked or has expired is never accepted again, in a machine policy
+  (`grant_resurrected`) or in a Mesh policy (`grant_revoked`). The source is the `grant_revoked` and `grant_expired`
+  access changes, which are state and never deleted (12.15), so the rule does not depend on the grant's row. hsulabd
+  receives the same changes, keeps the same list and already refuses such a version. Drafts of both kinds leave these
+  grants out. A grant ends at its expiry, not when the job records it, so no version renews its ID in between.
+- **Mesh-only shares.** A share that was never in the machine policy has no such change: only a signed Mesh policy ends
+  it. Connect refuses a user or role ID that a Mesh version left out, as before.
+- **The row.** Retention keeps an ended grant while the machine's latest accepted machine policy or latest accepted Mesh
+  policy names it. It goes with the first sweep after neither does and the 30 days have passed. Until then lists, drafts
+  and Mesh discovery still see that the signed grant is over.
+
+### 12.31 Removing the last SSH account removes SSH (2026-12-24)
+
+An SSH grant that names no account lets its person log in as every account of theirs: the ones the account map lists, or
+the same-name one (12.5). Folding `remove_grantee_account` into a draft emptied the list of a grant that named one
+account, so signing the draft turned "this account" into "any account".
+
+- **Rule.** Taking a grant's last named account takes `SSH` from the grant. A grant left without a permission leaves the
+  draft. A grant that names no account on purpose is unchanged, until the removed account was the only login its person
+  had. The emptied account map entry stays, so the same-name account does not come back.
+- **Before a signature.** Connect answers with the reduction applied: the caller's `permissions`, `grants`, `sshLogins`,
+  certificates and terminal keys. An account taken from a person is in none of their login sources, as hsulabd already
+  decides. An account taken from a role is gone from what the role gives its members. For a grant that names no account,
+  `permissions` keeps `SSH` until the draft is signed; its logins and certificates are gone at once.
+- **Mesh policy.** Mesh drafts drop the account as well, and TCP 22 with the last one; a wider range or `all` stays,
+  because it is a port share. A share has one ID in both policies, so its Mesh grant never names an account the machine
+  policy's grant does not allow. This holds after the signed machine policy has cleared the reduction. On the member
+  network map `ssh` follows the same rule at once; `ports` shows what the signed policy still opens.
+- No signed document, relay frame or daemon rule changes.
+
 ### Connect 2 automatic discovery (approved 2026-12-13, pre-release)
 
 The authenticated control session distributes signed machine bindings, current leases, policy
@@ -3678,6 +3713,16 @@ require signed opt-in at both ends. Ports are "all" or inclusive protocol ranges
 with an empty list denoting status only. SSH remains independently authorized.
 The view shows configuration, not a prediction of connection success. Endpoints
 enforce idle expiry, identity checks and current proofs.
+
+A user, role or group selector that includes the caller carries `mine: true`
+(2026-12-24, additive). It is published with its grants even when `members` is
+empty, so a person without an enrolled machine sees the port shares made to them.
+A user selector is the caller's when it pins their current chain root, a role
+selector when they hold the role, a group selector when the group has a personal
+machine of theirs, and a device-bound one only when the device is theirs too.
+No one else receives an empty selector or its grants: a map never tells that a
+share exists for another person, or for a role the viewer does not hold, before
+an enrolled machine of theirs is a source of it.
 
 GET /api/v1/mesh-network/live sends traffic SSEs for the signed-in member while
 watching. Each event's items contain only the authenticated reporter, peer,

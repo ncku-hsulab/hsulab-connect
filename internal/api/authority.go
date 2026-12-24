@@ -236,7 +236,7 @@ func (s *Server) proposeInTx(ctx context.Context, q *db.Queries, p principal, ma
 	doc.OwnerUserID = target.owner.String()
 	doc.Signers = signers
 	doc.AuthorityChange = &policy.AuthorityChange{To: policy.Authority{Type: target.authorityType, UserID: target.owner.String()}}
-	if err := s.applyPreviousOwner(ctx, q, &doc, m.OwnerUserID, body.PreviousOwner, grants); err != nil {
+	if err := s.applyPreviousOwner(ctx, q, machineID, &doc, m.OwnerUserID, body.PreviousOwner, grants); err != nil {
 		return db.MachineAuthorityChange{}, err
 	}
 	if err := doc.Validate(); err != nil {
@@ -374,7 +374,7 @@ func (s *Server) resolveTargetUser(ctx context.Context, q *db.Queries, t authori
 // applyPreviousOwner sets what the old owner keeps. remove drops every grant and account entry of the old owner from the
 // document, so the mirror revokes them when the version is applied (the existing path). keep makes the old owner a normal
 // grantee with the SSH accounts they hold now as owner, with VIEW and FORWARD; SSH only when they have an account.
-func (s *Server) applyPreviousOwner(ctx context.Context, q *db.Queries, doc *policy.MachinePolicy, oldOwner uuid.UUID, mode string, grants []db.MachineGrant) error {
+func (s *Server) applyPreviousOwner(ctx context.Context, q *db.Queries, machineID uuid.UUID, doc *policy.MachinePolicy, oldOwner uuid.UUID, mode string, grants []db.MachineGrant) error {
 	id := oldOwner.String()
 	if mode == previousOwnerRemove {
 		doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool { return g.Grantee.Type == "user" && g.Grantee.ID == id })
@@ -399,7 +399,11 @@ func (s *Server) applyPreviousOwner(ctx context.Context, q *db.Queries, doc *pol
 	if !ok {
 		return unprocessable("previous_owner_no_chain", "the current owner has no device chain to keep a grant on")
 	}
-	accounts := principalsFor(principal{UserID: oldOwner, Username: du.Username}, *doc, grants, true, s.now()).Accounts
+	removed, err := activeRemovedAccounts(ctx, q, machineID)
+	if err != nil {
+		return err
+	}
+	accounts := removed.left(id, principalsFor(principal{UserID: oldOwner, Username: du.Username}, *doc, grants, true, s.now()).Accounts)
 	perms := []string{permVIEW, permFORWARD}
 	sshAccounts := []string{}
 	if len(accounts) > 0 {
@@ -422,12 +426,15 @@ func (s *Server) draftFromState(ctx context.Context, q *db.Queries, a access) (p
 	if err != nil {
 		return policy.MachinePolicy{}, err
 	}
-	reds, err := activeReductions(ctx, q, a.machine.ID)
+	reds, err := foldReductions(ctx, q, a.machine.ID, &doc)
 	if err != nil {
-		return policy.MachinePolicy{}, internalErr(err)
+		return policy.MachinePolicy{}, err
 	}
-	foldReductionsIntoPolicy(&doc, reds)
-	dropEndedGrants(&doc, a.grants, s.now())
+	// Ended grants give nothing, and a version that carries one is refused as a whole (Q6: grant_resurrected).
+	doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool {
+		_, ended := st.Revoked[g.ID]
+		return ended
+	})
 	issued := s.now().UTC().Truncate(time.Second)
 	for _, rd := range reds {
 		// The next version must be issued after every active reduction, or accepting it would not clear them (PROTOCOL.md 12.1a).
@@ -439,14 +446,6 @@ func (s *Server) draftFromState(ctx context.Context, q *db.Queries, a access) (p
 	doc.PrevHash = st.HeadHash
 	doc.IssuedAt = policy.NewTimestamp(issued)
 	return doc, nil
-}
-
-// dropEndedGrants leaves revoked and expired grants out of a draft. They give nothing, and a version that carries one is
-// refused as a whole (Q6: grant_resurrected, grant_expired).
-func dropEndedGrants(doc *policy.MachinePolicy, held []db.MachineGrant, now time.Time) {
-	doc.Grants = slices.DeleteFunc(doc.Grants, func(g policy.Grant) bool {
-		return slices.ContainsFunc(held, func(h db.MachineGrant) bool { return h.ID.String() == g.ID && !grantActive(h, now) })
-	})
 }
 
 // listAuthorityChanges handles GET /machines/{id}/authority-changes for the current signers: recent changes of the machine.

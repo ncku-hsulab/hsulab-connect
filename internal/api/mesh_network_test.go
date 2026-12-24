@@ -39,7 +39,7 @@ func TestNetworkPersonalSelectors(t *testing.T) {
 		b:   {DeviceKey: "device-key-b", Root: "root-key", Address: "10.77.1.11"},
 		lab: {DeviceKey: "device-key-lab", Roles: []uuid.UUID{role}, Address: "10.77.1.12", Grants: grants},
 	}
-	out := projectNetwork(principal{UserID: owner}, now, rows, nil, heads, roles, nil)
+	out := projectNetwork(principal{UserID: owner}, networkInput{now: now, rows: rows, heads: heads, roles: roles})
 	if len(out.Nodes) != 4 || len(out.Grants) != 3 || len(out.Selectors) != 3 {
 		t.Fatal("unexpected graph")
 	}
@@ -108,7 +108,7 @@ func TestNetworkGroupOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	groups := []db.MeshGroup{{GroupID: uuid.MustParse(group.GroupID), Version: 1, Document: doc, HeadHash: policy.HashBase64URL(raw)}}
-	out := projectNetwork(principal{}, now, rows, legacy, heads, nil, groups)
+	out := projectNetwork(principal{}, networkInput{now: now, rows: rows, grants: legacy, heads: heads, groups: groups})
 	if len(out.Grants) != 1000 || len(out.Selectors) != 1 || len(out.Selectors[0].Members) != 1000 {
 		t.Fatalf("got %d grants, %d selectors", len(out.Grants), len(out.Selectors))
 	}
@@ -118,7 +118,102 @@ func TestNetworkGroupOptIn(t *testing.T) {
 		}
 	}
 	groups[0].HeadHash = "incorrect"
-	if len(projectNetwork(principal{}, now, rows, legacy, heads, nil, groups).Grants) > 0 {
+	if len(projectNetwork(principal{}, networkInput{now: now, rows: rows, grants: legacy, heads: heads, groups: groups}).Grants) > 0 {
 		t.Fatal("unbound group accepted")
+	}
+}
+
+// A person without a machine sees the shares made to them, and only those: an
+// empty source that is not the caller's stays unpublished.
+func TestNetworkCallerSources(t *testing.T) {
+	now := time.Now()
+	caller, stranger, owner := uuid.New(), uuid.New(), uuid.New()
+	held, foreign := uuid.New(), uuid.New()
+	target := uuid.New()
+	pub, oldPub := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	root := policy.KeyIDFor(pub)
+	keys := []db.UserDeviceKey{
+		{UserID: caller, PublicKey: pub, Kind: "PASSKEY"},
+		{UserID: caller, PublicKey: oldPub, Kind: "MACHINE", ChainSeq: 1, RevokedAt: pgTimestamp(now)},
+	}
+	port := func(n uint16) docs.Ports {
+		return docs.Ports{Ranges: []docs.Range{{Proto: "TCP", From: n, To: n}}}
+	}
+	user := func(id uuid.UUID, root string) docs.Grantee {
+		return docs.Grantee{Type: "user", ID: id.String(), ChainRootKeyID: root}
+	}
+	role := func(id uuid.UUID) docs.Grantee { return docs.Grantee{Type: "role", ID: id.String()} }
+	in := networkInput{
+		now: now, keys: keys,
+		rows:  []db.ListMachineSummariesRow{{ID: target, Kind: "PERSONAL", OwnerUserID: owner, OwnerUsername: "owner"}},
+		roles: []db.DirectoryRole{{ID: held, Name: "held-role"}, {ID: foreign, Name: "foreign-role"}},
+		heads: map[uuid.UUID]internalfeed.NetworkHead{target: {DeviceKey: "device-key", Root: "owner-root", Address: "10.77.1.10", Grants: []docs.Grant{
+			{ID: "to-caller", Grantee: user(caller, root), Ports: port(1001)},
+			{ID: "to-role", Grantee: role(held), Ports: port(1002)},
+			{ID: "to-earlier-chain", Grantee: user(caller, "earlier-root"), Ports: port(1003)},
+			{ID: "to-revoked-device", Grantee: user(caller, root), DeviceKey: policy.KeyIDFor(oldPub), Ports: port(1004)},
+			{ID: "to-stranger", Grantee: user(stranger, "stranger-root"), Ports: port(1005)},
+			{ID: "to-foreign-role", Grantee: role(foreign), Ports: port(1006)},
+			{ID: "to-someones-device", Grantee: role(held), DeviceKey: "unknown-device", Ports: port(1007)},
+		}}},
+	}
+	ports := func(out *networkMap) []uint16 {
+		var got []uint16
+		for _, g := range out.Grants {
+			got = append(got, g.Ports.Ranges[0].From)
+		}
+		return got
+	}
+
+	out := projectNetwork(principal{UserID: caller, Username: "caller", RoleIDs: []uuid.UUID{held}}, in)
+	if !slices.Equal(ports(out), []uint16{1001, 1002}) || len(out.Selectors) != 2 {
+		t.Fatalf("caller sees %v through %+v", ports(out), out.Selectors)
+	}
+	for i, label := range []string{"caller", "held-role"} {
+		if s := out.Selectors[i]; !s.Mine || s.Label != label || s.Members == nil || len(s.Members) != 0 {
+			t.Fatalf("selector %+v", s)
+		}
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"members":[],"mine":true`)) {
+		t.Fatalf("wire shape: %s", raw)
+	}
+	for _, secret := range []string{caller.String(), stranger.String(), held.String(), "foreign-role", root, "root", "device"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatalf("%q escaped projection: %s", secret, raw)
+		}
+	}
+
+	// Anyone else, an administrator included, learns nothing of these shares.
+	in.keys = nil
+	for _, p := range []principal{{UserID: uuid.New(), Username: "other"}, {UserID: uuid.New(), Username: "admin", Admin: true}, {UserID: owner, Username: "owner"}} {
+		if out := projectNetwork(p, in); len(out.Grants) != 0 || len(out.Selectors) != 0 {
+			t.Fatalf("%s sees %+v", p.Username, out)
+		}
+	}
+}
+
+// A group is the caller's while it holds a machine of theirs. A lab machine is
+// nobody's, and a machine that opted in to one target does not mark the others.
+func TestNetworkCallerGroups(t *testing.T) {
+	caller, group := uuid.New(), uuid.NewString()
+	own, lab := uuid.New(), uuid.New()
+	rows := []db.ListMachineSummariesRow{
+		{ID: own, Kind: "PERSONAL", OwnerUserID: caller},
+		{ID: lab, Kind: "LAB", OwnerUserID: caller},
+	}
+	in := func(member uuid.UUID) callerSources {
+		return callerOf(principal{UserID: caller}, networkInput{rows: rows}, map[string]map[string]bool{group: {member.String(): true}})
+	}
+	k := sourceSet{principal: docs.Grantee{Type: "group", ID: group}}
+	if !in(own).includes(k, nil) || in(lab).includes(k, []string{lab.String()}) {
+		t.Fatal("wrong group owner")
+	}
+	k.reciprocal = "target"
+	if in(own).includes(k, []string{lab.String()}) || !in(own).includes(k, []string{own.String()}) {
+		t.Fatal("wrong reciprocal members")
 	}
 }

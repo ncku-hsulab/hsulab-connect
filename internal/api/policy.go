@@ -31,15 +31,25 @@ func (s *Server) policyVerifier() policy.Verifier {
 	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins, Now: s.now}
 }
 
-// revokedGrantIDs returns the grant IDs that were revoked on the server. Such IDs never come back.
-func revokedGrantIDs(grants []db.MachineGrant) map[string]struct{} {
-	out := map[string]struct{}{}
+// endedGrantIDs returns the grant IDs of a machine that were revoked or have expired. No later policy of either kind may
+// name one again. The access changes know them for good; the rows of machine_grants are only kept for a while
+// (PROTOCOL.md 12.30). hsulabd keeps the same list and refuses a version that names one. A row ends at its expiry, before
+// the expiry job records the change, so nothing renews it in between.
+func (s *Server) endedGrantIDs(ctx context.Context, q *db.Queries, machineID uuid.UUID, grants []db.MachineGrant) (map[string]struct{}, error) {
+	ids, err := q.ListEndedGrantIDs(ctx, machineID)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	out := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		out[id.String()] = struct{}{}
+	}
 	for _, g := range grants {
-		if g.RevokedAt.Valid {
+		if !grantActive(g, s.now()) {
 			out[g.ID.String()] = struct{}{}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // revokedKeysOf maps the key IDs of the revoked entries in one user's chain to their revocation position:
@@ -157,6 +167,10 @@ func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, 
 	if err != nil {
 		return policy.MachineState{}, policy.MachinePolicy{}, err
 	}
+	ended, err := s.endedGrantIDs(ctx, q, m.ID, grants)
+	if err != nil {
+		return policy.MachineState{}, policy.MachinePolicy{}, err
+	}
 	st := policy.MachineState{
 		MachineID:    m.ID.String(),
 		MachineKeyID: policy.KeyIDFor(m.PublicKey),
@@ -165,7 +179,7 @@ func (s *Server) currentState(ctx context.Context, q *db.Queries, m db.Machine, 
 		Version:      uint64(m.PolicyVersion), //nolint:gosec // values bounded by validation or by the database type
 		HeadHash:     m.PolicyHeadHash.String,
 		Signers:      doc.Signers,
-		Revoked:      revokedGrantIDs(grants),
+		Revoked:      ended,
 		RevokedKeys:  revokedKeys,
 		// The current version: the high-risk rule compares a new version with it, and a session-signed high-risk version
 		// may not be dated before it (PROTOCOL.md 12.3.3).

@@ -112,8 +112,9 @@ func stringsOrEmpty(s []string) []string {
 	return s
 }
 
-// listMachines handles GET /machines. Two reads whatever the number of machines: the list with its owners, request
-// counts and signers (ListMachineSummaries), and the grants of every listed machine. No stored envelope is read.
+// listMachines handles GET /machines. Three reads whatever the number of machines: the list with its owners, request
+// counts and signers (ListMachineSummaries), and the grants and the removed SSH accounts of every listed machine. No
+// stored envelope is read.
 func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
 	q := s.st.Queries()
@@ -152,6 +153,11 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, p principa
 	for _, g := range all {
 		grants[g.MachineID] = append(grants[g.MachineID], g)
 	}
+	removed, err := removedAccountsByMachine(ctx, q, ids)
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		m := db.Machine{
@@ -159,7 +165,7 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, p principa
 			Hostname: row.Hostname, Os: row.Os, Arch: row.Arch, DaemonVersion: row.DaemonVersion,
 			LastOnlineAt: row.LastOnlineAt, Online: row.Online, Transport: row.Transport, DisabledAt: row.DisabledAt,
 		}
-		a := decideAccess(p, m, grants[row.ID], s.now())
+		a := decideAccess(p, m, grants[row.ID], removed[row.ID], s.now())
 		if scope == "all" {
 			// Administrators see every machine in full, read-only.
 			a.full = true

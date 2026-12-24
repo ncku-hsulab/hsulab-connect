@@ -323,6 +323,77 @@ func (q *Queries) ListActiveReductionsForMachine(ctx context.Context, machineID 
 	return items, nil
 }
 
+const listActiveReductionsForMachines = `-- name: ListActiveReductionsForMachines :many
+SELECT id, feed_seq, kind, machine_id, user_id, grant_id, key_id, target, reason, chain_seq, head_hash, envelope, actor_user_id, server_time, cleared_at FROM access_changes
+WHERE machine_id = ANY ($1::uuid[]) AND cleared_at IS NULL
+  AND kind IN ('disable_ssh', 'disable_portal_cert', 'remove_service', 'unpublish_route', 'disable_admins', 'disable_shared_server', 'remove_grantee_account')
+ORDER BY server_time, id
+`
+
+// ListActiveReductionsForMachine for every listed machine in one read (GET /machines, GET /mesh-network).
+func (q *Queries) ListActiveReductionsForMachines(ctx context.Context, machineIds []uuid.UUID) ([]AccessChange, error) {
+	rows, err := q.db.Query(ctx, listActiveReductionsForMachines, machineIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AccessChange{}
+	for rows.Next() {
+		var i AccessChange
+		if err := rows.Scan(
+			&i.ID,
+			&i.FeedSeq,
+			&i.Kind,
+			&i.MachineID,
+			&i.UserID,
+			&i.GrantID,
+			&i.KeyID,
+			&i.Target,
+			&i.Reason,
+			&i.ChainSeq,
+			&i.HeadHash,
+			&i.Envelope,
+			&i.ActorUserID,
+			&i.ServerTime,
+			&i.ClearedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedGrantIDs = `-- name: ListEndedGrantIDs :many
+SELECT DISTINCT grant_id::uuid AS grant_id FROM access_changes
+WHERE machine_id = CAST($1 AS uuid) AND kind IN ('grant_revoked', 'grant_expired') AND cleared_at IS NULL
+`
+
+// Every grant ID that ever ended on a machine. Grant changes are never cleared or deleted, so an ended ID is known here
+// even after retention dropped its machine_grants row.
+func (q *Queries) ListEndedGrantIDs(ctx context.Context, machineID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listEndedGrantIDs, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var grant_id uuid.UUID
+		if err := rows.Scan(&grant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, grant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGrantsExpiredUnrecorded = `-- name: ListGrantsExpiredUnrecorded :many
 SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants g
 WHERE g.revoked_at IS NULL AND g.expires_at IS NOT NULL AND g.expires_at <= $1
