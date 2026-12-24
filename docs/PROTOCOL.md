@@ -3370,7 +3370,9 @@ encryption is available. Browser terminal and gateway access remain.
 - Enrollment offers a preselected, optional permanent grant to personal machines of the same owner.
   All ports includes TCP, UDP and ICMP echo only. SSH accounts require explicit authorization and certificate
   checks. Other users, roles, groups and future phones default to 30 days idle, starting when the grant takes
-  effect. Only the target tracks use. Expired grants require fresh authorization.
+  effect. Only the target tracks use. Expired grants require fresh authorization. A role grant may be signed
+  without an idle expiry (omit `idleExpiry`), so a machine shared with everyone in a role stays shared until
+  the grant is removed (2026-12-24).
 - A relay forwards opaque packets. No mobile tunnel termination at the relay. Rollout requires verification
   of live revocation, isolation and end-to-end confidentiality on the real data plane.
 
@@ -3752,3 +3754,16 @@ pending for up to 24 hours.
 Clients count from the draft's `issuedAt`, the same clock at that read, and never from their own.
 
 No signed document, relay frame, daemon rule or migration changes.
+
+### 12.33 A role grant may have no idle expiry (2026-12-24, owner approved)
+
+The lab NAS is shared with every member once, for good. The owner, on its 30-day idle expiry:
+「不需要连续三十天没人用就失效好不好？这别要。」
+
+- **Rule.** In a Mesh policy (`hsulab.machine-policy/2`), a grant to a role has `idleExpiry` 30 or omits it. Omitted
+  means the grant lasts until it is removed or reaches its `expiresAt`. Any other value is `mesh_idle_invalid`.
+- **Unchanged.** 30 days stays the default for a new role grant. User and group grants still require 30.
+- **Reach.** Holding the role is still checked, so a person who loses it loses the access.
+
+Released daemons already treat an omitted `idleExpiry` as none. No document format, relay frame, daemon rule or
+migration changes.

@@ -175,6 +175,22 @@ func TestMeshPolicyDraftAndOwnerView(t *testing.T) {
 	if err != nil || len(edges) != 1 || edges[0].SourceID != other || edges[0].TargetID != a || edges[0].GrantID.String() != grant.ID {
 		t.Fatal("missing cross-owner index", err)
 	}
+	// Only a role may keep access without an idle expiry, and no other period is accepted.
+	lasting := draft(a, "owner")
+	role := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "role", ID: f.roleLab.String()}, docs.Ports{All: true}, time.Now())
+	person := grant
+	person.IdleExpiry, role.IdleExpiry = 0, 0
+	lasting.Grants = []docs.Grant{person, role}
+	expectProblem(t, post(a, "owner", lasting), http.StatusUnprocessableEntity, "mesh_idle_invalid")
+	role.IdleExpiry = 60
+	lasting.Grants = []docs.Grant{grant, role}
+	expectProblem(t, post(a, "owner", lasting), http.StatusUnprocessableEntity, "mesh_idle_invalid")
+	role.IdleExpiry = 0
+	lasting.Grants = []docs.Grant{grant, role}
+	f.expect(post(a, "owner", lasting), http.StatusCreated, "role grant without an idle expiry")
+	if got := draft(a, "owner").Grants; len(got) != 2 || got[1].ID != role.ID || got[1].IdleExpiry != 0 {
+		t.Fatalf("successor changed the role grant: %+v", got)
+	}
 	remove := draft(a, "owner")
 	remove.Grants = []docs.Grant{}
 	f.expect(post(a, "owner", remove), http.StatusCreated, "remove sharing")
