@@ -3370,7 +3370,9 @@ encryption is available. Browser terminal and gateway access remain.
 - Enrollment offers a preselected, optional permanent grant to personal machines of the same owner.
   All ports includes TCP, UDP and ICMP echo only. SSH accounts require explicit authorization and certificate
   checks. Other users, roles, groups and future phones default to 30 days idle, starting when the grant takes
-  effect. Only the target tracks use. Expired grants require fresh authorization.
+  effect. Only the target tracks use. Expired grants require fresh authorization. A role grant may be signed
+  without an idle expiry (omit `idleExpiry`), so a machine shared with everyone in a role stays shared until
+  the grant is removed (2026-12-24).
 - A relay forwards opaque packets. No mobile tunnel termination at the relay. Rollout requires verification
   of live revocation, isolation and end-to-end confidentiality on the real data plane.
 

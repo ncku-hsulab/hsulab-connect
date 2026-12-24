@@ -332,8 +332,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 					return unprocessable("mesh_owner_invalid", "invalid personal machine grant")
 				}
 			case "user", "role", "group":
-				if g.IdleExpiry != 30 {
-					return unprocessable("mesh_idle_invalid", "idle expiry must be 30 days")
+				// A role grant may be signed without an idle expiry, to share a machine with everyone once.
+				if g.IdleExpiry != 30 && (g.Grantee.Type != "role" || g.IdleExpiry != 0) {
+					return unprocessable("mesh_idle_invalid", "idle expiry must be 30 days, or none for a role")
 				}
 				if err := checkGranteeRoot(ctx, q, policy.Grantee{ID: g.Grantee.ID, Type: g.Grantee.Type, ChainRootKeyID: g.Grantee.ChainRootKeyID}); err != nil {
 					return err
