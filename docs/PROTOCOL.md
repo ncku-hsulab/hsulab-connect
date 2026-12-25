@@ -3786,38 +3786,62 @@ No message format, signed document or migration changes.
 ### 12.34 Revoking a signer keeps the machines connected (2026-12-25, owner approved)
 
 Revoking a device or Passkey stopped Connect on all of its owner's personal machines, and signing again did not help.
-Four checks applied the revocation to things the key had done before it: every old version of the connection rules, the
-links of a chain proof stored before the revocation, the chain root as a live credential, and the root's registration in
-Portal. The owner: 「修成你覺得最好的方式」, 「passkey 也要始終能新增啊」.
+The owner: 「修成你覺得最好的方式」.
 
 **Principles.** A revoked key signs nothing new. What it did before stands once a live key has signed after it. The chain
 root names the chain; it need not stay a live key.
 
 1. **Newest signature.** Every version of `hsulab.machine-policy/2` holds the complete rules and names the hash of the
-   version before it, so the signature of the newest version covers the history. Only that signature must come from a key
-   that is not revoked. Earlier versions, and the enrollment bundle (genesis) that the rules name by machine key, need
-   valid signatures but are not checked against revocations.
-2. **One machine at a time.** A machine whose own documents do not verify is left out of the view (`Snapshot.Refused`). It
-   does not stop the others. A fault of the view or of the local machine still refuses the view.
-3. **Current chain proofs.** The signature does not cover the chain proof next to it. Connect replaces the proof of a
-   personal machine's newest version with the owner's full current chain when it builds a view, so the position rule of
-   12.1a (`revokedAtChainSeq`, `revokedAtHeadHash`) can always be checked. The stored envelope stays as signed.
-4. **The root is an anchor.** A revoked chain root still identifies its chain. The daemon and Portal check the revocation
-   of the key that signed, not of the root, for neighbours and signer proofs. A chain link signed by a revoked key counts
-   when its position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
+   version before it, so the signature of the newest version covers the history. It is the only signature that is checked,
+   and its key must be live. Older versions are checked as a hash chain only. The enrollment bundle (genesis) needs valid
+   signatures, but not live keys: the rules name its machine key.
+2. **One machine at a time.** A machine whose own documents or facts do not verify is left out (`Snapshot.Refused`). It
+   does not stop the others, and its name, address and ID stay reserved. A fault of the view or of the local machine still
+   refuses the view.
+3. **Current chain proofs.** No signature covers the chain proof next to it. Connect replaces the proof of a personal
+   machine's newest version with the owner's current chain when it builds a view, so the position rule of 12.1a
+   (`revokedAtChainSeq`, `revokedAtHeadHash`) can always be checked. The stored envelope stays as signed.
+4. **The root is an anchor, everywhere.** A revoked root still identifies its chain: for Mesh views, neighbours, signer
+   proofs, requester proofs, browser terminals, trust anchors, SSH certificates and logins, and account creation. Each of
+   these checks the revocation of the key that signed or asks. A chain link signed by a revoked key counts when its
+   position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
 5. **A removed root Passkey.** When a member removes the Passkey that is their chain root, Portal keeps its public key
    with the chain root (`ConnectChainRoot.retiredPublicKey`). While that key is revoked for signing, Portal keeps listing
-   its ID in `passkeyKeyIds`, so the chain stays bound to the member. A removed root that is not revoked is not listed:
-   the chain stops, as before. A new chain root clears it.
-6. **`POST /connect-bridge/mesh-signer`.** `links` may continue past the signer's link, up to the full chain. `keyId`
-   names a link at any position. Connect sends the full chain when any key of the chain is revoked, else the minimal
-   prefix as before. Portal is deployed first.
-7. **Signing again.** `GET /machines/{id}/policy/draft?format=mesh` sets `signerRevoked: true` when the key that signed the
-   newest version is revoked. The clients then ask the owner to confirm the connection again. `GET
-   /device-keys/{id}/revoke-preview` lists `connections`: `[{machineId, name}]`, the machines whose newest rules a key of
-   the revocation signed (with `alsoRemoveApproved`, those of the approved devices too), so the owner can sign them with
-   another key first.
+   its ID in `passkeyKeyIds` and in the trust anchors, so the chain stays bound to the member. A removed root that is not
+   revoked is not listed. A new chain root clears it.
+6. **Chains sent to Portal** (`mesh-signer`, `mesh-approval`, `mesh-group-approval`). Connect sends the shortest prefix of
+   the current chain that contains the signer's link and reaches the revocation position of every revoked key that signed
+   a link in it (`devicechain.ProofLengths`), and no links for a root that signs itself. `keyId` names a link at any
+   position. Portal is deployed first.
+7. **Signing again.** The mesh draft sets `signerRevoked: true` when the key that signed a personal machine's newest rules
+   is not live, and then also `enrollmentChanged: true`, which released clients already treat as "review everything". No
+   client may sign such a draft without showing the complete rules to a person: they may hold what a stolen key added.
+   `GET /device-keys/{id}/revoke-preview` lists `connections`: `[{machineId, name}]`, the machines whose newest rules a key
+   of the revocation signed. Lab machines are not affected: Portal's receipts attest their signers.
 
 **Not changed.** A machine whose newest rules a revoked key signed stays closed until a live key signs them: a stolen key
-must not keep its last word. New signatures, sessions, certificates and `hsulab.machine-policy/1` acceptance keep their
-rules. No signed document type changes.
+must not keep its last word. No signed document type changes.
+
+### 12.35 A member's new Passkey signs at once (2026-12-25, owner approved)
+
+A Passkey added in Portal could not manage the member's machines until a device of the chain approved it, and with every
+device lost each machine needed `reset-lock`. The owner chose 「新增後立即能用」, told that whoever reads the member's mail
+or compromises Portal can then control the member's personal machines, SSH included. An account with an authenticator
+verifies with a strong method before it adds a Passkey.
+
+1. **Portal-signed link.** A `hsulab.device-link/1` that adds a Passkey may carry exactly one signature of type `portal`,
+   by a Portal member key, instead of a signature by a key of the chain (`pkg/policy/portallink.go`). It cannot add a CLI
+   or MACHINE key and cannot start a chain. The Passkey is then an ordinary member: positions, revocation and 12.34 apply.
+   It works for a chain with no live key left, so nothing needs a chain reset or `reset-lock` for that.
+2. **Member keys.** Dedicated Ed25519 keys that sign nothing else. `GET /connect-bridge/stream-keys` lists them as
+   `memberKeys` (the JWK form of `keys`). A rotated key stays listed for good: links it signed must keep verifying. A
+   STREAM key never signs a link, and a member key never signs a directory or a proof.
+3. **Portal** signs with `POST /api/v1/me/passkeys/{id}/chain-link` `{payload}` → `{signature}`, for a browser session that
+   may add a Passkey now. It parses the payload strictly and signs only when the document is canonical, names the caller,
+   adds exactly this registered signing Passkey, and has no other effect. It is audited. Without a member key: 503
+   `member_key_not_configured`, and the clients use the approval by an existing device.
+4. **Connect** accepts the link on `POST /device-keys` like any other, with the member keys it reads from Portal. A key
+   that was revoked before still cannot join again.
+5. **The dashboard** does this right after a Passkey is added, and for 「開啟簽署」, without another prompt.
+6. **Order.** Daemons released before this refuse a chain that holds such a link. Portal gets its member key only after
+   every machine runs a daemon that knows the rule.
