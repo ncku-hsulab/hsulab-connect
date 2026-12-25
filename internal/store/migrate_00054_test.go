@@ -52,11 +52,35 @@ func TestMigration00054NamesTheMember(t *testing.T) {
 	      VALUES ($1, $2, $3, 'browser', 'sid', $2, '{}', $4, $5, $4, 'user')`, a, policy.KeyIDFor([]byte("browser")), make([]byte, 65), at, at.Add(time.Hour))
 	expired := change("session_key", policy.KeyIDFor([]byte("expired")), nil, at)
 
-	machine, grant := storetest.SeedMachine(t, st, "desk"), uuid.New()
-	exec(`INSERT INTO machine_policy_versions (machine_id, version, head_hash, signer_key_id, uploaded_by_user_id, envelope, issued_at)
-	      VALUES ($1, 1, 'h', $2, $3, '{}', $4)`, machine, policy.KeyIDFor([]byte("signer")), a, at)
-	exec(`INSERT INTO machine_grants (id, machine_id, grantee_user_id, permissions, policy_version, introduced_by_key_id)
-	      VALUES ($1, $2, $3, '{VIEW}', 1, $4)`, grant, machine, b, policy.KeyIDFor([]byte("signer")))
+	// b uploaded every version. The member who has the key signed it; a key of both is the uploader's.
+	machine, version := storetest.SeedMachine(t, st, "desk"), 0
+	grantBy := func(keyID string) uuid.UUID {
+		t.Helper()
+		version++
+		id := uuid.New()
+		exec(`INSERT INTO machine_policy_versions (machine_id, version, head_hash, signer_key_id, uploaded_by_user_id, envelope, issued_at)
+		      VALUES ($1, $2, 'h', $3, $4, '{}', $5)`, machine, version, keyID, b, at)
+		exec(`INSERT INTO machine_grants (id, machine_id, grantee_user_id, permissions, policy_version, introduced_by_key_id)
+		      VALUES ($1, $2, $3, '{VIEW}', $4, $5)`, id, machine, uuid.New(), version, keyID)
+		return id
+	}
+	chainKey := func(user uuid.UUID, kind string, pub byte) string {
+		t.Helper()
+		key := make([]byte, 32)
+		key[0] = pub
+		exec(`INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq, link_envelope, chain_generation)
+		      VALUES ($1, $2, $3, 'k', 0, '{}', $4)`, user, kind, key, int(pub))
+		return policy.KeyIDFor(key)
+	}
+	shared := chainKey(a, "CLI", 11)
+	chainKey(b, "CLI", 11)
+	signers := map[uuid.UUID]uuid.UUID{
+		grantBy(chainKey(a, "CLI", 10)):             a,
+		grantBy(policy.KeyIDFor([]byte("browser"))): a,
+		grantBy(shared):                             b,
+		grantBy(chainKey(a, "MACHINE", 12)):         b,
+		grantBy(policy.KeyIDFor([]byte("unknown"))): b,
+	}
 	finish()
 
 	for id, user := range want {
@@ -69,8 +93,10 @@ func TestMigration00054NamesTheMember(t *testing.T) {
 	if err := st.Pool().QueryRow(t.Context(), "SELECT count(*) FROM access_changes WHERE id = $1", expired).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("the change of a browser key that is gone: %d rows, %v", left, err)
 	}
-	var signer uuid.UUID
-	if err := st.Pool().QueryRow(t.Context(), "SELECT introduced_by_user_id FROM machine_grants WHERE id = $1", grant).Scan(&signer); err != nil || signer != a {
-		t.Fatalf("the grant names %s (%v), want %s", signer, err, a)
+	for grant, user := range signers {
+		var got uuid.UUID
+		if err := st.Pool().QueryRow(t.Context(), "SELECT introduced_by_user_id FROM machine_grants WHERE id = $1", grant).Scan(&got); err != nil || got != user {
+			t.Fatalf("grant %s names %s (%v), want %s", grant, got, err, user)
+		}
 	}
 }
