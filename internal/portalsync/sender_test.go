@@ -27,7 +27,7 @@ type fakePortal struct {
 	paths  []string
 	bodies [][]byte
 	status int
-	// refuse answers 400 to a body that holds it.
+	// refuse answers 413 to a body that holds it.
 	refuse []byte
 	// answer is the response body returned with the status (for a 2xx with refused entries).
 	answer []byte
@@ -37,7 +37,7 @@ func (p *fakePortal) Post(_ context.Context, path string, body []byte) (notifybr
 	p.paths = append(p.paths, path)
 	p.bodies = append(p.bodies, body)
 	if p.refuse != nil && bytes.Contains(body, p.refuse) {
-		return notifybridge.Response{Status: http.StatusBadRequest}, nil
+		return notifybridge.Response{Status: http.StatusRequestEntityTooLarge}, nil
 	}
 	return notifybridge.Response{Status: p.status, Body: p.answer}, nil
 }
@@ -158,10 +158,15 @@ func TestRefusedRevocationHoldsBackNothing(t *testing.T) {
 	}
 	clock := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	portal := &fakePortal{status: http.StatusOK, refuse: []byte("document-1x")}
-	s := portalsync.NewSender(st, portal, quiet, func() time.Time { return clock })
+	var logs bytes.Buffer
+	s := portalsync.NewSender(st, portal, slog.New(slog.NewJSONHandler(&logs, nil)), func() time.Time { return clock })
 
-	if wait := s.Flush(t.Context()); wait <= 0 || wait > time.Minute {
-		t.Fatalf("a refused request is retried soon, got %v", wait)
+	if wait := s.Flush(t.Context()); wait != time.Second {
+		t.Fatalf("a refused request is retried in a second, got %v", wait)
+	}
+	// A body that Portal refuses, for its size too, is an error to look at.
+	if !strings.Contains(logs.String(), `"level":"ERROR"`) || !strings.Contains(logs.String(), `"code":"invalid_request"`) {
+		t.Fatalf("the refusal is not logged as an error: %s", logs.String())
 	}
 	want := []string{portalsync.RevocationPath, portalsync.RevocationPath, portalsync.RevocationPath, portalsync.ChainRootsPath}
 	if !slices.Equal(portal.paths, want) {
@@ -182,5 +187,30 @@ func TestRefusedRevocationHoldsBackNothing(t *testing.T) {
 	clock, portal.refuse, portal.paths = clock.Add(time.Minute), nil, nil
 	if wait := s.Flush(t.Context()); wait != 0 || !slices.Equal(portal.paths, want) {
 		t.Fatalf("the retry: wait %v, posts %v", wait, portal.paths)
+	}
+
+	// After a complete delivery the next failure waits a second again.
+	portal.status = http.StatusInternalServerError
+	if wait := s.Flush(t.Context()); wait != time.Second {
+		t.Fatalf("the first failure after a delivery waits %v", wait)
+	}
+}
+
+// TestUnreadableRevocationsHoldNoRootsBack: one member whose stored chain misses an entry makes all revocations
+// unreadable. The chain roots still arrive, and the revocations are tried again.
+func TestUnreadableRevocationsHoldNoRootsBack(t *testing.T) {
+	st := storetest.Open(t)
+	seedRoot(t, st)
+	if _, err := st.Pool().Exec(t.Context(), `INSERT INTO user_device_keys
+		(user_id, kind, public_key, label, chain_seq, link_envelope, revoked_at, revoked_at_chain_seq)
+		VALUES (gen_random_uuid(), 'CLI', 'key', 'laptop', 0, '{}', now(), 2)`); err != nil {
+		t.Fatal(err)
+	}
+	portal := &fakePortal{status: http.StatusOK}
+	if wait := portalsync.NewSender(st, portal, quiet, nil).Flush(t.Context()); wait != time.Second {
+		t.Fatalf("unreadable revocations are tried again in a second, got %v", wait)
+	}
+	if !slices.Equal(portal.paths, []string{portalsync.ChainRootsPath}) {
+		t.Fatalf("posts %v, want the chain roots", portal.paths)
 	}
 }

@@ -158,6 +158,16 @@ func TestRemovedPasskeySignsNothingNew(t *testing.T) {
 	}
 }
 
+// TestMemberGoneFromTheDirectoryHasNoPasskey: Portal registers no Passkey of a member who leaves the directory while the
+// request is on its way. That is a refusal, not a server error.
+func TestMemberGoneFromTheDirectoryHasNoPasskey(t *testing.T) {
+	sf := newSigningFixture(t)
+	r := sf.callSlowly("owner", "/api/v1/device-keys/link-draft", map[string]any{
+		"kind": "PASSKEY", "label": "Passkey", "publicKey": policy.EncodeBase64URL(sf.passkey.cose), "credentialId": policy.EncodeBase64URL(sf.passkey.credID),
+	}, func() { sf.exec("DELETE FROM directory_users WHERE id = $1", sf.users["owner"].id) })
+	expectProblem(t, r, http.StatusUnprocessableEntity, "passkey_not_registered")
+}
+
 // TestEveryDelegationMustSignNow: the verifier may take any delegation of an envelope, so one by a registered Passkey does
 // not cover for one by a removed Passkey.
 func TestEveryDelegationMustSignNow(t *testing.T) {
