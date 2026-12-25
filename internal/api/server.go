@@ -8,6 +8,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -107,6 +108,8 @@ type Server struct {
 	ssh      SSHSigner
 	limits   *limiter
 	now      func() time.Time
+	// memberKey finds a Portal member key, which may add a member's Passkey to a chain (PROTOCOL.md 12.35). Nil trusts none.
+	memberKey func(id string) (ed25519.PublicKey, bool)
 }
 
 // Deps are the collaborators passed to New.
@@ -117,6 +120,8 @@ type Deps struct {
 	Logger     *slog.Logger
 	Metrics    MetricsSource
 	SSH        SSHSigner
+	// MemberKey is portalkeys.Members.Key.
+	MemberKey func(id string) (ed25519.PublicKey, bool)
 }
 
 // New builds the server.
@@ -131,7 +136,7 @@ func New(cfg Config, d Deps) *Server {
 	}
 	s := &Server{
 		meshSigner: d.MeshSigner, st: d.Store, verifier: d.Verifier, cfg: cfg, log: log, metrics: d.Metrics, ssh: d.SSH,
-		limits: newLimiter(now), now: now,
+		limits: newLimiter(now), now: now, memberKey: d.MemberKey,
 	}
 	return s
 }

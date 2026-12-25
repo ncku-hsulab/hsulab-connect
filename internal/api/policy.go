@@ -26,9 +26,9 @@ import (
 )
 
 // verifier is the WebAuthn expectation of this deployment (RP ID and origins, design 4.2, Q7).
-// Now is Connect's clock, so session-key delegations expire by the same clock as every other check (PROTOCOL.md 12.3).
+// It is the only place that builds one. Now is Connect's clock, so session-key delegations expire by the same clock as every other check (PROTOCOL.md 12.3).
 func (s *Server) policyVerifier() policy.Verifier {
-	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins, Now: s.now}
+	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins, Now: s.now, MemberKey: s.memberKey}
 }
 
 // endedGrantIDs returns the grant IDs of a machine that were revoked or have expired. No later policy of either kind may

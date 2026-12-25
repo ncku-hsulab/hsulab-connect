@@ -503,20 +503,9 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 	if err != nil {
 		return db.UserDeviceKey{}, unprocessable("key_invalid", "the signed link names a key that is not base64url")
 	}
-	signerKeyID := env.Signatures[0].KeyID
-	var signedBy uuid.NullUUID
-	for _, k := range rows {
-		if !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signerKeyID {
-			signedBy = uuid.NullUUID{UUID: k.ID, Valid: true}
-			break
-		}
-	}
-	if !signedBy.Valid {
-		return db.UserDeviceKey{}, unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
-	}
-	sig, err := policy.DecodeBase64URL(env.Signatures[0].Signature)
+	signedBy, sig, err := linkSigner(rows, env)
 	if err != nil {
-		return db.UserDeviceKey{}, unprocessable("signature_encoding", "signature is not base64url")
+		return db.UserDeviceKey{}, err
 	}
 	canonical, err := chainentry.Entry(env)
 	if err != nil {

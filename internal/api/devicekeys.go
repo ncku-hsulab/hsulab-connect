@@ -106,10 +106,11 @@ const passkeyRootLabel = "Passkey"
 // PasskeyRootLinkRequest and ChainRootRequest):
 //   - {passkeyRoot, link}: the first CLI key of a passkey account, linked by the passkey itself (D6).
 //   - {chainRoot}: a signed passkey root document from the dashboard's 簽名裝置 page.
-//   - {kind, label, publicKey, link}: any later link, or a first-use root for an account without a passkey.
+//   - {kind, label, publicKey, link}: any later link, signed by a key of the chain or, for a Passkey, by Portal
+//     (PROTOCOL.md 12.35).
 //
 // The link documents are verified by pkg/policy against the caller's chain; the server only stores what
-// the chain key signed.
+// that key signed.
 func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		Kind         string           `json:"kind"`
@@ -165,8 +166,7 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return err
 		}
-		root := len(rows) == 0
-		if root {
+		if len(rows) == 0 {
 			// Every chain root is a Passkey (PROTOCOL.md 12.1c, M3, user decision 2026-12-09). A CLI key never roots
 			// a chain, with or without a Passkey on the account: the passkey roots the chain (the {passkeyRoot, link}
 			// or {chainRoot} bodies), and an account without one must register a Passkey first.
@@ -182,31 +182,15 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if link.NewKey.PublicKey != body.PublicKey && policy.EncodeBase64URL(pub) != link.NewKey.PublicKey {
 			return unprocessable("key_mismatch", "publicKey differs from the signed link")
 		}
+		if linkKind(link) != body.Kind {
+			return unprocessable("device_key_kind", "the signed link adds a different kind of key")
+		}
 		if link.Label != body.Label {
 			return unprocessable("label_mismatch", "label differs from the signed link")
 		}
-		var signedBy uuid.NullUUID
-		var signature []byte
-		if len(rows) > 0 {
-			signerKeyID := env.Signatures[0].KeyID
-			found := false
-			for _, k := range rows {
-				if !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signerKeyID {
-					signedBy = uuid.NullUUID{UUID: k.ID, Valid: true}
-					found = true
-					break
-				}
-			}
-			if !found {
-				return unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
-			}
-			signature, err = policy.DecodeBase64URL(env.Signatures[0].Signature)
-			if err != nil {
-				signature, err = policy.DecodeBase64URL(env.Signatures[0].Signature)
-				if err != nil {
-					return unprocessable("signature_encoding", "signature is not base64url")
-				}
-			}
+		signedBy, signature, err := linkSigner(rows, env)
+		if err != nil {
+			return err
 		}
 		linkRaw, err := chainentry.Entry(env)
 		if err != nil {
@@ -239,22 +223,11 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 			}
 			return internalErr(err)
 		}
-		if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
-			"userId": p.UserID.String(), "deviceKeyId": key.ID.String(), "keyId": policy.KeyIDFor(key.PublicKey),
-			"kind": key.Kind, "publicKey": policy.EncodeBase64URL(key.PublicKey), "chainSeq": key.ChainSeq, "revoked": false,
-		}); err != nil {
-			return internalErr(err)
-		}
-		if err := s.audit(ctx, q, p.UserID, nil, "device_key.added", key.Kind, map[string]any{"chainSeq": key.ChainSeq}); err != nil {
+		if err := s.recordKeyAdded(ctx, q, p.UserID, key); err != nil {
 			return err
 		}
 		if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
 			return err
-		}
-		if root {
-			if err := s.recordChainCreated(ctx, q, p.UserID, key, "first_use", key.Label); err != nil {
-				return err
-			}
 		}
 		out = deviceKeyJSON(key)
 		return nil
@@ -264,6 +237,35 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// linkKind is the stored kind of the key that a link adds.
+func linkKind(link policy.DeviceLink) string {
+	switch {
+	case link.Kind == policy.KindMachine:
+		return "MACHINE"
+	case link.NewKey.Type == policy.KeyTypeWebAuthn:
+		return "PASSKEY"
+	}
+	return "CLI"
+}
+
+// linkSigner returns the row of the key that signed a link the chain accepted, and its signature. A link that Portal
+// signed has no such row: Portal's key is not in the chain (PROTOCOL.md 12.35).
+func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []byte, error) {
+	sig := env.Signatures[0]
+	signature, err := policy.DecodeBase64URL(sig.Signature)
+	if err != nil {
+		return uuid.NullUUID{}, nil, unprocessable("signature_encoding", "signature is not base64url")
+	}
+	if sig.Type == policy.SignaturePortal {
+		return uuid.NullUUID{}, signature, nil
+	}
+	key, live := devicechain.LiveSigner(rows, sig.KeyID)
+	if !live {
+		return uuid.NullUUID{}, nil, unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
+	}
+	return uuid.NullUUID{UUID: key.ID, Valid: true}, signature, nil
 }
 
 // requirePasskeyRegistered refuses a passkey that Portal does not list as a signing-capable passkey of the

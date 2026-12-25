@@ -67,6 +67,7 @@ func ServeEdge(ctx context.Context, getenv func(string) string, log *slog.Logger
 	endpoint := net.JoinHostPort(host, "443")
 	s := &edgeService{
 		Relay: newServiceCore(cfg, log, feed), kind: kind, addr: addr, portal: portal, key: key,
+		// An edge sees no device chain: Portal's proof names the signer of each card. So it needs no member key (12.35).
 		verifier: policy.Verifier{RPID: get("RP_ID"), Origins: []string{portal}},
 		target:   transport.Target{Host: host, TCPAddr: endpoint, QUICAddr: endpoint, WSURL: "wss://" + host + transport.WebSocketPath},
 	}

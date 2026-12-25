@@ -815,20 +815,9 @@ func (s *Server) storeMachineLink(ctx context.Context, q *db.Queries, owner uuid
 	if link.NewKey.KeyID != policy.KeyIDFor(machinePub) || link.NoiseKey != policy.EncodeBase64URL(noisePub) {
 		return unprocessable("machine_link_mismatch", "the link names another machine key or Noise key")
 	}
-	signerKeyID := env.Signatures[0].KeyID
-	var signedBy uuid.NullUUID
-	for _, k := range rows {
-		if !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signerKeyID {
-			signedBy = uuid.NullUUID{UUID: k.ID, Valid: true}
-			break
-		}
-	}
-	if !signedBy.Valid {
-		return unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
-	}
-	signature, err := policy.DecodeBase64URL(env.Signatures[0].Signature)
+	signedBy, signature, err := linkSigner(rows, env)
 	if err != nil {
-		return unprocessable("signature_encoding", "signature is not base64url")
+		return err
 	}
 	linkRaw, err := chainentry.Entry(env)
 	if err != nil {
