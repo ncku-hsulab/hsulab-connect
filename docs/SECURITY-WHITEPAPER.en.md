@@ -1,6 +1,6 @@
 # HsuLab Security Whitepaper
 
-Version 1.2, 2026-12-25. [繁體中文](SECURITY-WHITEPAPER.md) is the primary version; if the two differ, the Chinese text governs.
+Version 1.3, 2026-12-25. [繁體中文](SECURITY-WHITEPAPER.md) is the primary version; if the two differ, the Chinese text governs.
 
 This document describes how the HsuLab systems protect accounts, machines and data, what they trust, and which risks we accept. It describes the code in the public repositories as of the date above. Where a statement depends on a specific file, the file is named so it can be checked.
 
@@ -113,7 +113,7 @@ The final check is always the target machine's `hsulabd`. Connect and the relay 
 | Attacker | Goal | Main defence |
 |---|---|---|
 | Network observer or man in the middle | Read or change traffic | TLS 1.3, mTLS to the relay, end-to-end encryption (WireGuard, Noise) |
-| Someone with a stolen password, mailbox or social account | Sign in as a member | Passkey-first sign-in, number matching for device approval, sign-in rate limits; administrator rights only in a strong session |
+| Someone with a stolen password, mailbox or social account | Sign in as a member | Passkey-first sign-in, number matching for device approval, sign-in rate limits; an account with an authenticator app needs a strong verification before a Passkey can be added |
 | Someone who controls the relay or Connect | Reach personal machines, read forwards | Increases need the owner's signature, verified on the machine; end-to-end encryption |
 | Someone who controls Portal | Take over a member's personal machine | The owner's chain is rooted in Passkeys; Portal cannot add a signing device or sign a policy |
 | A revoked user | Keep using an existing connection | The target machine cuts live connections, and the relay also cuts those it forwards; SSH certificates last one hour |
@@ -155,7 +155,8 @@ Each session records the factor that verified it. Passkey, an authenticator code
 
 - **Administrators.** The administrator role counts only in a strong session. In a weaker session an administrator acts as a member, and the admin console asks for a step-up in place (Passkey, authenticator code, or a linked account with two-factor) before it opens.
 - **INFRA routes.** Gateway routes in the INFRA zone (hypervisor, backup server, monitoring) require a strong Portal session; a gateway session for such a route is dropped when its Portal session stops being strong.
-- **High-risk actions** need a strong verification within the last 10 minutes (`packages/recent-sign-in.ts`, mirrored in Connect as `auth.RecentSignInWindow` and pinned by a test). Granting or removing an administrator and disabling or deleting accounts always need a strong factor (`apps/api/src/http/context.ts`, `highRiskRefusal`). While an account has no strong factor, general high-risk actions (such as adding the first Passkey) accept an email code or a GitHub or Discord sign-in within 10 minutes. Only an administrator in a strong session can reset a member's factors.
+- **High-risk actions** need a strong verification within the last 10 minutes (`packages/recent-sign-in.ts`, mirrored in Connect as `auth.RecentSignInWindow` and pinned by a test). Granting or removing an administrator and disabling or deleting accounts always need a strong factor (`apps/api/src/http/context.ts`, `highRiskRefusal`). While an account has no strong factor, general high-risk actions accept an email code or a GitHub or Discord sign-in within 10 minutes. Only an administrator in a strong session can reset a member's factors.
+- **Adding a Passkey** needs a sign-in or verification within the last 10 minutes. An email code is enough, also when the account already has a Passkey. An account with an authenticator app needs a strong verification or a recovery-code sign-in first (`apps/api/src/http/context.ts`, `addPasskeyRefusal`). A public key can be registered to one account only.
 - A step-up updates the current session's verification time and method, so it can change whether the session is strong. It never creates, extends or revives a session.
 - Automation test accounts sign in with a key, never count as a person's step-up and can never be administrators.
 - The Connect token Portal issues carries `amr`, the factor behind `auth_time`, so Connect can apply the same rule.
@@ -232,7 +233,7 @@ These **increases** must be signed by the owner's device chain and are verified 
 
 - for connections it forwards, the relay ends the streams the change covers and stops admitting the subject;
 - the target `hsulabd` reapplies authorization after every revocation or policy change, and also every 30 seconds. Packets are checked one by one, and open SSH sessions are re-checked every 0.5 seconds and closed when no longer allowed;
-- revoked keys and grant IDs are kept permanently, so an older policy cannot bring them back.
+- revoked keys and grant IDs are kept permanently, so an older policy cannot bring them back. A key revocation counts only for the member the revocation document names; listing someone else's key in one's own revocation does not affect them.
 
 Removing a service without a signature takes it down and stops its public URL, but does not close a port the connection rules already open. To close it, stop the whole share or sign new connection rules. Owner reductions are folded into the next signed policy. A policy version clears only the reductions that were accepted before it, by feed order rather than by the signer-chosen `issuedAt` (`Policy.feed_seq`). Expired grants become access changes too, so expiry also ends live streams.
 
@@ -279,8 +280,11 @@ Each user has one append-only device chain.
 
 - **The root is a Passkey** (`hsulab.chain-root/1`). An account without a Passkey cannot create a chain, and a CLI key can never be a root.
 - A device is added by an `hsulab.device-link/1` signed by an active key already in the chain. Portal and Connect cannot add a link; they store what the user signed.
+- The root identifies the chain, and still does after it is revoked or removed. Each check looks at whether the key that actually signed is valid.
 - Each link carries a sequence number and the previous link's hash, so links cannot be inserted or forked. A proof has at most 1024 links and a document at most 8 proofs (`pkg/policy/chain.go`).
-- Revoking a Passkey needs a Passkey of the same chain, or an administrator's Passkey. To reset the chain, any Passkey that is registered to the account and was never revoked signs a new chain root within 10 minutes; it need not belong to the old chain. A reset ends every key it does not carry over. Personal machines keep trusting the old root until root on the machine runs `reset-lock`.
+- **Revocation** is a signed document, `hsulab.key-revocation/1`, that records the chain position at which the key was revoked. Connect, the relay and every machine refuse new signatures by a revoked key. Devices it added before that position stay in the chain unless they are revoked with it. A revocation cannot be undone. Revoking a Passkey needs another Passkey of the same chain, or an administrator's Passkey.
+- **Removing a Passkey in Portal** takes effect at once and is never refused. The Passkey can no longer sign in, Connect accepts no new signature by it or by a browser key it delegated, and Portal signs no more proofs for it. What it signed before stays valid, so the member's own machines stay connected. Connections shared with other members need Portal's proof and must be signed again. When another signing Passkey can confirm it, the dashboard revokes the Passkey before removing it (`PROTOCOL.md` §12.35).
+- To reset the chain, any Passkey that is registered to the account and was never revoked signs a new chain root within 10 minutes; it need not belong to the old chain. A reset ends every key it does not carry over. Personal machines keep trusting the old root until root on the machine runs `reset-lock`.
 - If two verified revocations conflict at the same position, the key is refused on every fork (`hsulab-cli/docs/ARCHITECTURE.md`, "Conflicting revocations").
 
 ### 5.3 Signed documents
@@ -319,6 +323,13 @@ Each user has one append-only device chain.
 5. the document is well formed and names this machine's key;
 6. `issuedAt` is no more than 5 minutes ahead of the local clock;
 7. no revoked grant ID returns, and no grant has already expired.
+
+**Connection rules** (`hsulab.machine-policy/2`, `PROTOCOL.md` §12.35): every version holds the complete rules and the hash of the version before it. Only the signature of the newest version is checked, and its key must be valid; older versions are checked as a hash chain.
+
+- When a revoked key signed the newest rules, the machine's Connect connections close until a valid key signs them again. The client first shows the complete rules to a person, because they may hold what a stolen key added.
+- Each machine is judged by itself. A machine whose documents do not verify is left out; the others stay connected.
+- Portal attests the signers of lab machines. Revoking a key of the administrator who enrolled one does not disconnect it.
+- Connect accepts a new version only from the member whose key signed it. A machine that was offline gets the versions it missed in order when it reconnects.
 
 A refused document never enters state; the machine keeps its last valid policy. Connect checks the same rules before storing, and checks the high-risk rule for session-key signatures; `hsulabd` checks it again.
 
@@ -509,7 +520,7 @@ Incidents are handled by the lab's administrators. The tools are:
 | Situation | Action | Effect |
 |---|---|---|
 | Account compromised | Disable the account, or reset its factors | Sessions end; the directory marks the user disabled and machines end their streams |
-| Device or Passkey lost | Revoke the device, or stop signing with the Passkey. If a lost computer is enrolled in Connect, remove that machine too. Reset the chain if every device is lost | The key can no longer sign or log in over SSH; removing the machine ends its Connect network access |
+| Device or Passkey lost | Revoke the device, or stop signing with the Passkey. If a lost computer is enrolled in Connect, remove that machine too. Reset the chain if every device is lost | The key can no longer sign or log in over SSH; machines whose newest rules it signed disconnect until the rules are signed again; removing the machine ends its Connect network access |
 | A site should no longer be accessible | Disable or delete the affected routes and check other entry points | Once applied, the gateway stops forwarding new requests. Signing everyone out ends sessions but leaves anonymous paths accessible |
 | Machine compromised | Remove the machine | Its grants are revoked and its connection is refused |
 | Bad release | Portal, website and Connect: dispatch `release.yml` with an earlier version. Gateway agent and docs site: pin the previous digest in the infra repository | Portal, website and Connect deploy the earlier version after its signature verifies; for the gateway agent and docs site, Flux applies the pinned digest. Databases are not rolled back; restore the release backup if the schema is incompatible |
@@ -531,7 +542,8 @@ Incidents are handled by the lab's administrators. The tools are:
 | SSH outside Connect | Existing keys and passwords are not governed | Kept so nobody is locked out |
 | Fingerprint words not compared | A member may approve the wrong machine | Relies on the member comparing six words |
 | Malicious administrator | Portal administration and the administrator accounts allowed by machine policy | Strong sessions, audit and notifications; not technically prevented |
-| Revoking a device or Passkey that signed connection rules | Connect connections stop on that owner's personal machines until the machines that key signed for are removed and enrolled again | Fails closed |
+| Revoking a device or Passkey that signed connection rules | Personal machines whose newest rules it signed lose their Connect connections until a valid key signs them again; other machines are not affected | Fails closed: rules signed by a stolen key must not stay in force |
+| A Passkey that is removed but not revoked | Only Connect refuses its new signatures; rules it signed before stay valid | Removal does not disconnect the member's own machines. Revoke a lost or stolen Passkey, so that the machines refuse it themselves |
 
 Further detail and per-component accepted risks: `hsulab-cli/docs/AUTHENTICATION.md` ("Accepted risks"), `hsulab-connect/docs/PROTOCOL.md` §12.
 
