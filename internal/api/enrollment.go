@@ -563,8 +563,8 @@ func (s *Server) approveEnrollment(w http.ResponseWriter, r *http.Request, p pri
 		if kind == kindLab && !p.Admin && !enr.JoinTokenID.Valid {
 			return forbidden("admin_required")
 		}
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {

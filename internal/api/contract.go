@@ -846,7 +846,7 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 	}
 	// The same check as insertLink, made before anyone signs. It can fail for a moment after a registration, until
 	// Portal's directory snapshot arrives.
-	if err := requirePasskeyRegistered(p, cose); err != nil {
+	if err := requirePasskeyRegistered(r.Context(), s.st.Queries(), p.UserID, cose); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -901,6 +901,12 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
+		if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
+			return err
+		}
 		// MACHINE links of the old generation are revoked with the chain (T-B2 follow-ups). Their machines
 		// re-pin with sudo hsulab connect machine reset-lock, which creates a new MACHINE link under the new chain.
 		// A key that was ever revoked is refused by every daemon (the global feed keys revocations by key ID), so
@@ -973,7 +979,7 @@ type resetRootKey struct {
 	envelope            []byte
 }
 
-// resetRoot checks the new root of a reset: a passkey-signed chain root, the passkey registered to the caller. Resetting
+// resetRoot checks the new root of a reset: a passkey-signed chain root. resetChain checks its registration. Resetting
 // is high-risk: the person must have proved who they are within auth.RecentSignInWindow (10 minutes, shared with
 // Portal's packages/recent-sign-in.ts). The Passkey assertion on the root is that proof, so its issuedAt must be within
 // the window, and the dashboard asks for no second verification before the one Passkey prompt (signing UX 2026-12-03).
@@ -994,9 +1000,6 @@ func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (res
 		key, cid, err := policy.PasskeyRootKey(doc)
 		if err != nil {
 			return resetRootKey{}, rejectPolicy(err)
-		}
-		if err := requirePasskeyRegistered(p, key.Public); err != nil {
-			return resetRootKey{}, err
 		}
 		issued := doc.IssuedAt.Time
 		if !auth.RecentSignIn(issued, s.now()) {

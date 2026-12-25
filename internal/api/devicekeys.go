@@ -154,8 +154,8 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -229,7 +229,7 @@ func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, row
 	kind := linkKind(link)
 	if kind == "PASSKEY" {
 		// A signature has no end date, a registration has: a signed link may be older than the removal of its Passkey.
-		if err := requirePasskeyRegistered(p, pub); err != nil {
+		if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
 			return db.UserDeviceKey{}, err
 		}
 	}
@@ -283,11 +283,16 @@ func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []
 	return uuid.NullUUID{UUID: key.ID, Valid: true}, signature, nil
 }
 
-// requirePasskeyRegistered refuses a passkey that Portal does not list as a signing-capable passkey of the
-// caller (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). A key ID is sha256: plus the hex SHA-256 of the COSE_Key
-// bytes, as stored. A missing list is empty, so nothing is accepted until Portal sends it.
-func requirePasskeyRegistered(p principal, cose []byte) error {
-	if slices.Contains(p.PasskeyKeyIDs, policy.KeyIDFor(cose)) {
+// requirePasskeyRegistered refuses a passkey that Portal does not list as a signing-capable passkey of userID now
+// (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). A key ID is sha256: plus the hex SHA-256 of the COSE_Key bytes, as
+// stored. A missing list is empty, so nothing is accepted until Portal sends it. Whoever stores the key calls this in
+// the transaction that stores it, after lockOwnChain.
+func requirePasskeyRegistered(ctx context.Context, q *db.Queries, userID uuid.UUID, cose []byte) error {
+	user, err := q.GetDirectoryUser(ctx, userID)
+	if err != nil {
+		return internalErr(err)
+	}
+	if slices.Contains(user.PasskeyKeyIds, policy.KeyIDFor(cose)) {
 		return nil
 	}
 	return unprocessable("passkey_not_registered", "this passkey is not registered to the account for signing")
@@ -322,10 +327,6 @@ func (s *Server) createPasskeyRootLink(w http.ResponseWriter, r *http.Request, p
 		s.fail(w, unprocessable("key_invalid", "passkeyRoot.publicKey must be base64url"))
 		return
 	}
-	if err := requirePasskeyRegistered(p, pub); err != nil {
-		s.fail(w, err)
-		return
-	}
 	rootEnv, err := policy.PasskeyRootDescriptor(p.UserID.String(), cid, pub)
 	if err != nil {
 		s.fail(w, rejectPolicy(err))
@@ -343,8 +344,8 @@ func (s *Server) createPasskeyRootLink(w http.ResponseWriter, r *http.Request, p
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -388,8 +389,8 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -406,7 +407,7 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return unprocessable("key_invalid", "chain root publicKey must be base64url")
 		}
-		if err := requirePasskeyRegistered(p, cose); err != nil {
+		if err := requirePasskeyRegistered(ctx, q, p.UserID, cose); err != nil {
 			return err
 		}
 		issued := doc.IssuedAt.Time
@@ -529,6 +530,10 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		// The lock comes first: a link that the key signs at the same time is either in the plan or refused.
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
 		key, err := q.GetDeviceKey(ctx, id)
 		if err != nil {
 			if noRows(err) {

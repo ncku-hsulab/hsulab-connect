@@ -292,9 +292,6 @@ type principal struct {
 	// HasPasskey is Portal's passkey flag for the caller (users[].hasPasskey). A user with a passkey may
 	// not start a chain by first use (PROTOCOL.md 12.1, 2026-11-30).
 	HasPasskey bool
-	// PasskeyKeyIDs are the signing-capable passkeys of the caller in the latest verified P1 snapshot. A chain root
-	// must be one of them (PROTOCOL.md 12.1a).
-	PasskeyKeyIDs []string
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p principal)
@@ -333,22 +330,9 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 		return principal{}, unauthorized("token_invalid", "Invalid access token")
 	}
 	q := s.st.Queries()
-	revoked, err := q.IsSessionRevoked(r.Context(), claims.SID)
+	du, err := signedInUser(r.Context(), q, sub, claims.SID)
 	if err != nil {
-		return principal{}, internalErr(err)
-	}
-	if revoked {
-		return principal{}, unauthorized("session_revoked", "Session has ended")
-	}
-	du, err := q.GetDirectoryUser(r.Context(), sub)
-	if err != nil {
-		if store.IsNoRows(err) {
-			return principal{}, unauthorized("user_unknown", "Unknown user")
-		}
-		return principal{}, internalErr(err)
-	}
-	if du.Status != "ACTIVE" {
-		return principal{}, &problemError{status: http.StatusForbidden, code: "user_disabled", title: "User is disabled"}
+		return principal{}, err
 	}
 	// Administrator status is the trusted set (internal/adminset), never the token's admin claim: a token can still carry
 	// an old claim. It counts only in a strong session (the token's amr: Passkey, authenticator app, GitHub/Discord with
@@ -360,8 +344,41 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 	}
 	return principal{
 		TokenExpires: claims.Expires, UserID: sub, Username: du.Username, Admin: admins[sub] && claims.StrongSession(), RoleIDs: du.RoleIds, SID: claims.SID, AuthTime: claims.AuthTime, AMR: claims.AMR,
-		HasPasskey: du.HasPasskey, PasskeyKeyIDs: du.PasskeyKeyIds,
+		HasPasskey: du.HasPasskey,
 	}, nil
+}
+
+// signedInUser returns the directory row of an ACTIVE user whose sign-in sid has not ended.
+func signedInUser(ctx context.Context, q *db.Queries, userID uuid.UUID, sid string) (db.DirectoryUser, error) {
+	ended, err := q.IsSessionRevoked(ctx, sid)
+	if err != nil {
+		return db.DirectoryUser{}, internalErr(err)
+	}
+	if ended {
+		return db.DirectoryUser{}, unauthorized("session_revoked", "Session has ended")
+	}
+	user, err := q.GetDirectoryUser(ctx, userID)
+	if err != nil {
+		if store.IsNoRows(err) {
+			return db.DirectoryUser{}, unauthorized("user_unknown", "Unknown user")
+		}
+		return db.DirectoryUser{}, internalErr(err)
+	}
+	if user.Status != "ACTIVE" {
+		return db.DirectoryUser{}, &problemError{status: http.StatusForbidden, code: "user_disabled", title: "User is disabled"}
+	}
+	return user, nil
+}
+
+// lockOwnChain starts a change to the caller's own chain or browser keys: it locks the chain for the transaction and
+// checks the sign-in again. A request may take bodyReadTimeout to send its body, so the sign-in can have ended since
+// authenticate read it.
+func lockOwnChain(ctx context.Context, q *db.Queries, p principal) error {
+	if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
+		return internalErr(err)
+	}
+	_, err := signedInUser(ctx, q, p.UserID, p.SID)
+	return err
 }
 
 // problemError is an error that maps directly to an RFC 9457 response.

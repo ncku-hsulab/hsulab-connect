@@ -85,8 +85,8 @@ func (s *Server) registerTerminalKey(w http.ResponseWriter, r *http.Request, p p
 	}
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		key, err := s.verifyTerminalKey(ctx, q, p, env, now)
 		if err != nil {

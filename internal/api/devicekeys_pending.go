@@ -140,7 +140,7 @@ func (s *Server) createPendingPasskeyLink(w http.ResponseWriter, r *http.Request
 		s.fail(w, unprocessable("device_key_label", "label must be 1..80 characters with no control characters"))
 		return
 	}
-	if err := requirePasskeyRegistered(p, cose); err != nil {
+	if err := requirePasskeyRegistered(r.Context(), s.st.Queries(), p.UserID, cose); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -331,8 +331,8 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		code, ok := normalizeCode(r.PathValue("code"))
 		if !ok {
@@ -464,7 +464,7 @@ func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal,
 // implicit root is rootEnv. It stores the root at chainSeq 0 and the CLI key at chainSeq 1 and queues the chain
 // notice. The caller's transaction holds the chain lock.
 func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p principal, rootEnv policy.Envelope, cid, pub []byte, env policy.Envelope) (db.UserDeviceKey, error) {
-	if err := requirePasskeyRegistered(p, pub); err != nil {
+	if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
 		return db.UserDeviceKey{}, err
 	}
 	rootRaw, err := chainentry.Entry(rootEnv)
