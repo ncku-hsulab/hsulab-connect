@@ -478,8 +478,8 @@ A valid signature proves that our workflow built the artifact from our repositor
 - **Ingress.** The public website and Portal are reachable from the internet only through Cloudflare; the origin accepts those hostnames from outside the lab only from Cloudflare's edge. Connect, the relay and gateway routes are served directly. Internal routes (`*.int.hsulab.net`) are reachable only from the lab network and VPN.
 - **Traefik.** Its RBAC is scoped: cluster-wide it reads only IngressClasses, Nodes and Namespaces, and it reads routes and Secrets only in the namespaces that hold routes.
 - **Pods.** Portal and website pods are configured to meet Pod Security `restricted`: non-root fixed UIDs, read-only root filesystems, no capabilities, seccomp `RuntimeDefault`, resource limits. Release Jobs run non-root with seccomp. Default-deny network policies allow only the needed paths.
-- **Secrets.** Kubernetes Secrets, read only by the containers that need them. The GitHub App key and Cloudflare token used for inventory are in a Secret only the inventory container reads.
-- **Rate limits.** Normal use and the CLI never hit a limit. Strict limits apply only to sign-in, mail and push: at the edge (per client address, IPv6 by /64) and in the application. Too many sign-in requests from one address, or too many wrong codes for one account, block for 15 minutes, then 1 hour, then 1 day for repeats within 24 hours.
+- **Secrets.** Kubernetes Secrets, read only by the containers that need them. The GitHub App private key and Cloudflare token used for inventory are given only to the inventory container.
+- **Rate limits.** Normal use and the CLI never hit a limit. Strict limits apply only to sign-in, mail and push: at the edge (per client address, IPv6 by /64) and in the application. Too many sign-in requests from one address outside the trusted networks, or too many wrong codes for one account, block for 15 minutes, then 1 hour, then 1 day for repeats within 24 hours.
 - **Browser policy.** Frame denial, `base-uri`, `object-src` and `frame-ancestors` restrictions, no referrer, HSTS; the website sends its own nonce-based CSP.
 
 ---
@@ -512,7 +512,7 @@ Incidents are handled by the lab's administrators. The tools are:
 | Device or Passkey lost | Revoke the device, or stop signing with the Passkey. If a lost computer is enrolled in Connect, remove that machine too. Reset the chain if every device is lost | The key can no longer sign or log in over SSH; removing the machine ends its Connect network access |
 | A site should no longer be accessible | Disable or delete the affected routes and check other entry points | Once applied, the gateway stops forwarding new requests. Signing everyone out ends sessions but leaves anonymous paths accessible |
 | Machine compromised | Remove the machine | Its grants are revoked and its connection is refused |
-| Bad release | Portal, website and Connect: dispatch `release.yml` with an earlier version. Gateway agent and docs site: pin the previous digest in the infra repository | The earlier version is deployed after its signature verifies. Databases are not rolled back; restore the release backup if the schema is incompatible |
+| Bad release | Portal, website and Connect: dispatch `release.yml` with an earlier version. Gateway agent and docs site: pin the previous digest in the infra repository | Portal, website and Connect deploy the earlier version after its signature verifies; for the gateway agent and docs site, Flux applies the pinned digest. Databases are not rolled back; restore the release backup if the schema is incompatible |
 | Data loss | Restore from the encrypted backups | Runbook in Portal's `deploy/k8s/README.md` |
 
 ---

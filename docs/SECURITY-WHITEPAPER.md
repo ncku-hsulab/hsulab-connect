@@ -366,7 +366,7 @@ flowchart LR
 
 ### 5.11 機器管理
 
-relay 可以要求機器回報、重新啟動、更新或移除自己。更新只會安裝簽章驗證通過的最新版本（§10）。**沒有遠端執行指令。** 移除會停用 `hsulabd`，刪除它的狀態（包含機器私鑰與政策）和它寫入的 SSH 設定。本機帳號、家目錄、密碼與原有的 SSH 金鑰都保留。
+relay 可以要求機器回報、重新啟動、更新或移除自己。更新只會安裝簽章驗證通過的最新版本（§10）。**沒有遠端執行指令。** 移除會解除安裝 `hsulabd`，刪除它的狀態（包含機器私鑰與政策）和它寫入的 SSH 設定。本機帳號、家目錄、密碼與原有的 SSH 金鑰都保留。
 
 ---
 
@@ -478,8 +478,8 @@ AuthorizedPrincipalsCommandUser nobody
 - **入口。** 公開網站與 Portal 只經 Cloudflare 對網際網路提供；實驗室外連到這兩個主機名稱時，來源只接受 Cloudflare 邊緣。Connect、relay 與閘道路由直接提供。內部路由（`*.int.hsulab.net`）只能從實驗室網路與 VPN 連線。
 - **Traefik。** RBAC 只給需要的權限：叢集層級只讀 IngressClass、Node 與 Namespace；路由與 Secret 只在有路由的 namespace 中讀取。
 - **Pod。** Portal 與網站的 Pod 依 Pod Security `restricted` 設定：固定的非 root UID、唯讀根檔案系統、沒有 capability、seccomp `RuntimeDefault`、資源上限。發行 Job 以非 root 並啟用 seccomp 執行。預設拒絕的網路政策只開放需要的路徑。
-- **機密。** 存在 Kubernetes Secret，只給需要的容器讀取。盤點用的 GitHub App 金鑰與 Cloudflare 權杖放在只有盤點容器能讀的 Secret。
-- **限流。** 一般使用與 CLI 不會碰到限制。嚴格限制只用在登入、寄信與推播：邊緣依用戶端位址（IPv6 以 /64 計），應用程式內另有一層。同一位址的登入請求過多，或同一帳號多次輸錯驗證碼，會封鎖 15 分鐘；24 小時內再犯依序為 1 小時、1 天。
+- **機密。** 存在 Kubernetes Secret，只給需要的容器讀取。盤點用的 GitHub App 私鑰與 Cloudflare 權杖只提供給盤點容器。
+- **限流。** 一般使用與 CLI 不會碰到限制。嚴格限制只用在登入、寄信與推播：邊緣依用戶端位址（IPv6 以 /64 計），應用程式內另有一層。信任網路以外的同一位址登入請求過多，或同一帳號多次輸錯驗證碼，會封鎖 15 分鐘；24 小時內再犯依序為 1 小時、1 天。
 - **瀏覽器政策。** 禁止內嵌，限制 `base-uri`、`object-src` 與 `frame-ancestors`，不送 referrer，HSTS；網站另送自己的 nonce CSP。
 
 ---
@@ -512,7 +512,7 @@ AuthorizedPrincipalsCommandUser nobody
 | 裝置或 Passkey 遺失 | 撤銷裝置，或讓那把 Passkey 停止簽署；遺失的電腦若已加入 Connect，也要移除那台機器；全部遺失時重設鏈 | 那把金鑰不能再簽署或登入 SSH；移除機器會結束它的 Connect 網路存取 |
 | 網址不應再開放 | 停用或刪除相關路由，檢查其他入口 | 設定套用後停止轉送新請求。登出所有人只結束登入，免登入路徑仍可使用 |
 | 機器被入侵 | 移除機器 | 撤銷它的分享，拒絕它的連線 |
-| 發行有問題 | Portal、網站與 Connect：手動執行 `release.yml`，指定先前的版本；閘道代理與說明網站：在 infra repo 釘回上一個摘要 | 驗證簽章後部署先前的版本。資料庫不會自動回復，結構不相容時用發行前備份還原 |
+| 發行有問題 | Portal、網站與 Connect：手動執行 `release.yml`，指定先前的版本；閘道代理與說明網站：在 infra repo 釘回上一個摘要 | Portal、網站與 Connect 驗證簽章後部署先前的版本；閘道代理與說明網站由 Flux 套用釘選的摘要。資料庫不會自動回復，結構不相容時用發行前備份還原 |
 | 資料遺失 | 從加密備份還原 | 步驟見 Portal 的 `deploy/k8s/README.md` |
 
 ---
