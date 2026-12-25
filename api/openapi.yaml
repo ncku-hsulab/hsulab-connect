@@ -1729,7 +1729,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [keyId, approvedDevices, grants, revokedAtChainSeq, revokedAtHeadHash, documents, chains]
+                required: [keyId, approvedDevices, grants, connections, revokedAtChainSeq, revokedAtHeadHash, documents, chains]
                 properties:
                   keyId: {type: string}
                   revokedAtChainSeq: {type: integer, minimum: 0, description: "The chain length the documents must name."}
@@ -1771,6 +1771,15 @@ paths:
                         machineId: {type: string, format: uuid}
                         expiresAt: {type: [string, "null"], format: date-time}
                         introducedByKeyId: {type: string}
+                  connections:
+                    type: array
+                    description: "The caller's machines whose newest connection rules a key of this revocation signed. They close until another key signs the rules, so sign them again first."
+                    items:
+                      type: object
+                      required: [machineId, name]
+                      properties:
+                        machineId: {type: string, format: uuid}
+                        name: {type: string}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
         default: {$ref: "#/components/responses/Error"}
@@ -3135,6 +3144,9 @@ components:
         enrollmentChanged:
           type: boolean
           description: The signed Connect 2 policy names an outdated machine identity. Sign again even with unchanged grants.
+        signerRevoked:
+          type: boolean
+          description: The key that signed the machine's newest Connect 2 rules is revoked, so the machine is closed until another key signs them. Sign again even with unchanged grants.
         address:
           type: string
           description: The machine's current Mesh IPv4. The server assigns it and the machine signs it, so it is not in the payload.

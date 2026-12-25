@@ -3214,10 +3214,13 @@ type PolicyDraft struct {
 	MachineId         openapi_types.UUID `json:"machineId"`
 
 	// Payload base64url of the JCS bytes the client must check and sign.
-	Payload  string        `json:"payload"`
-	PrevHash string        `json:"prevHash"`
-	Signers  []SignerChain `json:"signers"`
-	Version  int           `json:"version"`
+	Payload  string `json:"payload"`
+	PrevHash string `json:"prevHash"`
+
+	// SignerRevoked The key that signed the machine's newest Connect 2 rules is revoked, so the machine is closed until another key signs them. Sign again even with unchanged grants.
+	SignerRevoked *bool         `json:"signerRevoked,omitempty"`
+	Signers       []SignerChain `json:"signers"`
+	Version       int           `json:"version"`
 }
 
 // PolicyHead defines model for PolicyHead.

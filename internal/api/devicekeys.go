@@ -745,13 +745,25 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 			})
 		}
 	}
-	docs, err := s.revocationDocuments(key, rows, r.URL.Query().Get("alsoRemoveApproved") == "true")
+	alsoRemove := r.URL.Query().Get("alsoRemoveApproved") == "true"
+	docs, err := s.revocationDocuments(key, rows, alsoRemove)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	plan, _, _, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: alsoRemove})
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	connections, err := meshConnections(ctx, q, p.UserID, plan)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	out := map[string]any{
 		"keyId": policy.KeyIDFor(key.PublicKey), "approvedDevices": approved, "grants": grants,
+		"connections": connections,
 	}
 	for k, v := range docs {
 		out[k] = v

@@ -654,7 +654,7 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		return
 	}
 	var draft any = doc
-	enrollmentChanged, address := false, ""
+	enrollmentChanged, signerRevoked, address := false, false, ""
 	if r.URL.Query().Get("format") == "mesh" {
 		next, changed, e := s.meshDraft(ctx, s.st.Queries(), a, doc)
 		if e != nil {
@@ -671,6 +671,10 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		}
 		doc.Version, doc.PrevHash = next.Version, next.PrevHash
 		draft, enrollmentChanged = next, changed
+		if signerRevoked, err = meshSignerRevoked(ctx, s.st.Queries(), a.machine); err != nil {
+			s.fail(w, err)
+			return
+		}
 		if address, err = meshAddress(ctx, s.st.Queries(), id); err != nil {
 			s.fail(w, err)
 			return
@@ -692,6 +696,10 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 	if enrollmentChanged {
 		// The signer is asked to confirm the machine's current identity.
 		out["enrollmentChanged"] = true
+	}
+	if signerRevoked {
+		// The machine stays closed until a live key signs its rules.
+		out["signerRevoked"] = true
 	}
 	if address != "" {
 		// Shown next to the draft. It is not part of what the signer approves.

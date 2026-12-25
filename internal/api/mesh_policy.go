@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/netip"
@@ -51,6 +52,64 @@ func meshHead(ctx context.Context, q *db.Queries, id uuid.UUID) (docs.Head, docs
 		return docs.Head{}, doc, internalErr(err)
 	}
 	return docs.Head{Version: doc.Version, Hash: row.HeadHash}, doc, nil
+}
+
+// meshSigner is the key ID that signed stored connection rules. A mesh policy has exactly one signature.
+func meshSigner(envelope []byte) (string, error) {
+	e, err := policy.DecodeEnvelope(envelope)
+	if err != nil {
+		return "", internalErr(err)
+	}
+	if len(e.Signatures) != 1 {
+		return "", internalErr(errors.New("stored mesh policy needs one signature"))
+	}
+	return e.Signatures[0].KeyID, nil
+}
+
+// meshSignerRevoked reports whether the newest rules of a personal machine were signed by a key that is no longer a live
+// key of its owner's chain (PROTOCOL.md 12.34). Portal's receipt vouches for the rules of a lab machine instead.
+func meshSignerRevoked(ctx context.Context, q *db.Queries, m db.Machine) (bool, error) {
+	if m.Kind == kindLab {
+		return false, nil
+	}
+	head, err := q.GetMeshHead(ctx, m.ID)
+	if noRows(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, internalErr(err)
+	}
+	signer, err := meshSigner(head.Envelope)
+	if err != nil {
+		return false, err
+	}
+	keys, err := q.ListDeviceKeysForUser(ctx, m.OwnerUserID)
+	if err != nil {
+		return false, internalErr(err)
+	}
+	return !slices.ContainsFunc(keys, func(k db.UserDeviceKey) bool {
+		return !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signer
+	}), nil
+}
+
+// meshConnections lists the owner's personal machines whose newest rules one of keys signed. Revoking keys closes them
+// until another key signs the rules.
+func meshConnections(ctx context.Context, q *db.Queries, owner uuid.UUID, keys []db.UserDeviceKey) ([]map[string]any, error) {
+	heads, err := q.ListMeshHeadsForOwner(ctx, owner)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	out := []map[string]any{}
+	for _, head := range heads {
+		signer, err := meshSigner(head.Envelope)
+		if err != nil {
+			continue // Rules that cannot be read must not stop a revocation.
+		}
+		if slices.ContainsFunc(keys, func(k db.UserDeviceKey) bool { return policy.KeyIDFor(k.PublicKey) == signer }) {
+			out = append(out, map[string]any{"machineId": head.ID.String(), "name": head.Name})
+		}
+	}
+	return out, nil
 }
 
 // meshEnrollment is what the owner signs: who the machine is, never its
