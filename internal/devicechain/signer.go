@@ -8,10 +8,17 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
-// ErrNoSigner means that a key may not sign for the chain: it is not in it, it is revoked, or it is a MACHINE key.
-var ErrNoSigner = errors.New("the key is not a live signer of the device chain")
-
 var errProofTooLong = errors.New("the signer needs more chain links than one proof may hold")
+
+// Root returns the root of a chain. It names the chain and may be revoked (PROTOCOL.md 12.34, rule 4), so whoever
+// accepts a signature must ask LiveSigner instead.
+func Root(rows []db.UserDeviceKey) (db.UserDeviceKey, bool) {
+	i := slices.IndexFunc(rows, func(k db.UserDeviceKey) bool { return k.ChainSeq == 0 })
+	if i < 0 {
+		return db.UserDeviceKey{}, false
+	}
+	return rows[i], true
+}
 
 // canSign reports whether k may sign now. A MACHINE key never signs for its owner.
 func canSign(k db.UserDeviceKey) bool {
@@ -20,15 +27,20 @@ func canSign(k db.UserDeviceKey) bool {
 
 // LiveSigner returns the key of the chain that has keyID and may sign now.
 func LiveSigner(rows []db.UserDeviceKey, keyID string) (db.UserDeviceKey, bool) {
-	i := liveSignerIndex(rows, keyID)
+	i := slices.IndexFunc(rows, func(k db.UserDeviceKey) bool { return canSign(k) && policy.KeyIDFor(k.PublicKey) == keyID })
 	if i < 0 {
 		return db.UserDeviceKey{}, false
 	}
 	return rows[i], true
 }
 
-func liveSignerIndex(rows []db.UserDeviceKey, keyID string) int {
-	return slices.IndexFunc(rows, func(k db.UserDeviceKey) bool { return canSign(k) && policy.KeyIDFor(k.PublicKey) == keyID })
+// LiveSignerOf returns the live key of the chain that signed env, a document that takes exactly one signature. It reads
+// who signed. The caller verifies the signature.
+func LiveSignerOf(rows []db.UserDeviceKey, env policy.Envelope) (db.UserDeviceKey, bool) {
+	if len(env.Signatures) != 1 {
+		return db.UserDeviceKey{}, false
+	}
+	return LiveSigner(rows, env.Signatures[0].KeyID)
 }
 
 // Links decodes stored chain entries into the links of a chain proof.
@@ -44,22 +56,22 @@ func Links(rows []db.UserDeviceKey) ([]policy.Envelope, error) {
 	return links, nil
 }
 
-// SignerLinks returns the links that prove a live signer to Portal (PROTOCOL.md 12.34, rule 6): the shortest sufficient
-// prefix of the chain, and none for the root, which Portal knows.
-func SignerLinks(rows []db.UserDeviceKey, keyID string) ([]policy.Envelope, error) {
-	i := liveSignerIndex(rows, keyID)
-	if i < 0 {
-		return nil, ErrNoSigner
-	}
-	if rows[i].ChainSeq == 0 {
+// SignerLinks returns the links that prove signer, a live key of the chain, to Portal (PROTOCOL.md 12.34, rule 6): the
+// shortest sufficient prefix of the chain, and none for the root, which Portal knows.
+func SignerLinks(rows []db.UserDeviceKey, signer db.UserDeviceKey) ([]policy.Envelope, error) {
+	if signer.ChainSeq == 0 {
 		return []policy.Envelope{}, nil
 	}
 	lengths, err := ProofLengths(rows)
 	if err != nil {
 		return nil, err
 	}
-	if lengths[i] > policy.MaxChainLinks {
+	seq := int(signer.ChainSeq)
+	if seq >= len(lengths) {
+		return nil, errors.New("the device chain has a gap")
+	}
+	if lengths[seq] > policy.MaxChainLinks {
 		return nil, errProofTooLong
 	}
-	return Links(rows[:lengths[i]])
+	return Links(rows[:lengths[seq]])
 }

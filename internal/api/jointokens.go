@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -70,14 +71,8 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return internalErr(err)
 		}
-		var signerRow *db.UserDeviceKey
-		for i := range keys {
-			k := keys[i]
-			if !k.RevokedAt.Valid && k.Kind == "CLI" && policy.KeyIDFor(k.PublicKey) == env.Signatures[0].KeyID {
-				signerRow = &k
-			}
-		}
-		if signerRow == nil {
+		signerRow, live := devicechain.LiveSignerOf(keys, env)
+		if !live || signerRow.Kind != "CLI" {
 			return forbidden("signer_not_cli_key")
 		}
 		signer, err := policy.NewEd25519Key(signerRow.PublicKey)

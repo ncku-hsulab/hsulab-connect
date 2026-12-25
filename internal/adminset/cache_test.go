@@ -69,6 +69,16 @@ func TestRevokedRootStaysAdministrator(t *testing.T) {
 	if err != nil || len(pins) != 1 || pins[0].RootKeyID != root {
 		t.Fatalf("pins %v %v, want the revoked root", pins, err)
 	}
+	// A chain that an earlier release rooted in a computer gives no administrator, even when Portal lists its key.
+	if _, err := st.Pool().Exec(t.Context(), `UPDATE user_device_keys SET kind = 'CLI'`); err != nil {
+		t.Fatal(err)
+	}
+	if pins, err = adminset.Pins(t.Context(), st.Queries()); err != nil || len(pins) != 0 {
+		t.Fatalf("pins %v %v, want none for a root that is not a Passkey", pins, err)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `UPDATE user_device_keys SET kind = 'PASSKEY'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.Pool().Exec(t.Context(), `UPDATE directory_users SET passkey_key_ids = '{}'`); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package meshsigner
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -80,14 +81,19 @@ func TestSignerOf(t *testing.T) {
 	revoke(0, 6) // The root is only the name of the chain.
 	check("phone", 6)
 	for _, key := range []string{"root", "laptop", "node", "stranger"} {
-		if _, err := SignerOf(chain, signedBy(key)); err == nil {
-			t.Fatalf("%s may not sign", key)
+		if _, err := SignerOf(chain, signedBy(key)); !errors.Is(err, ErrNotSigner) {
+			t.Fatalf("%s may not sign: %v", key, err)
 		}
 	}
 	two := signedBy("phone")
 	two.Signatures = append(two.Signatures, two.Signatures[0])
-	if _, err := SignerOf(chain, two); err == nil {
-		t.Fatal("two signatures")
+	if _, err := SignerOf(chain, two); !errors.Is(err, ErrNotSigner) {
+		t.Fatal("two signatures:", err)
+	}
+	// Portal binds a chain to its member by a Passkey root, so a chain rooted in a computer proves nobody.
+	chain[0].Kind = "CLI"
+	if _, err := SignerOf(chain, signedBy("phone")); !errors.Is(err, ErrNotSigner) {
+		t.Fatal("a chain rooted in a computer:", err)
 	}
 }
 

@@ -29,7 +29,10 @@ func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID,
 			continue
 		}
 		env, err := policy.DecodeEnvelope(row.Envelope)
-		if err != nil || (row.Kind == "PERSONAL" && !signedByLiveKey(env, keys)) {
+		if err != nil {
+			return nil
+		}
+		if _, live := devicechain.LiveSignerOf(keys, env); row.Kind == "PERSONAL" && !live {
 			return nil
 		}
 		proof, err := docs.ExtractCardProof(env)
@@ -44,14 +47,6 @@ func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID,
 		return edgeProofs(ctx, client, doc.Grants)
 	}
 	return nil
-}
-
-func signedByLiveKey(env policy.Envelope, keys []db.UserDeviceKey) bool {
-	if len(env.Signatures) != 1 {
-		return false
-	}
-	_, live := devicechain.LiveSigner(keys, env.Signatures[0].KeyID)
-	return live
 }
 
 func edgeProofs(ctx context.Context, client *meshsigner.Client, grants []docs.Grant) []*controlv1.MeshEdge {

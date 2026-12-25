@@ -149,8 +149,8 @@ func nodesByID(ctx context.Context, q *db.Queries, machines []uuid.UUID) (map[uu
 }
 
 func (n *neighborNode) signerProof(ctx context.Context, client *meshsigner.Client) (meshsigner.Proof, error) {
-	if n.row.Kind == "LAB" && n.row.Version > 0 {
-		return client.LabProof(ctx, n.row.ID.String(), uint64(n.row.Version), n.row.HeadHash)
+	if n.row.Kind == "LAB" {
+		return client.LabProof(ctx, n.row.ID.String(), uint64(n.row.Version), n.row.HeadHash) //nolint:gosec // neighborFromHead refuses versions below 1
 	}
 	return client.Proof(ctx, n.signer)
 }

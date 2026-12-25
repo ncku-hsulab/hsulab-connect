@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -51,23 +52,17 @@ func Pins(ctx context.Context, q *db.Queries) ([]policy.SignerChain, error) {
 		if err != nil {
 			return nil, err
 		}
-		root, kind, ok := chainRoot(rows)
-		if !ok || kind != "PASSKEY" || !slices.Contains(u.PasskeyKeyIds, root) {
+		root, ok := devicechain.Root(rows)
+		if !ok || root.Kind != "PASSKEY" {
 			continue
 		}
-		pins = append(pins, policy.SignerChain{UserID: u.ID.String(), RootKeyID: root})
+		rootKeyID := policy.KeyIDFor(root.PublicKey)
+		if !slices.Contains(u.PasskeyKeyIds, rootKeyID) {
+			continue
+		}
+		pins = append(pins, policy.SignerChain{UserID: u.ID.String(), RootKeyID: rootKeyID})
 	}
 	return pins, nil
-}
-
-// chainRoot returns the key ID and kind of the chain root in a user's rows.
-func chainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
-	for _, k := range rows {
-		if k.ChainSeq == 0 {
-			return policy.KeyIDFor(k.PublicKey), k.Kind, true
-		}
-	}
-	return "", "", false
 }
 
 // Cache keeps the administrator set for one inputs version: the newest access_view hint (PROTOCOL.md 12.17), which
