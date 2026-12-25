@@ -3805,14 +3805,19 @@ root names the chain; it need not stay a live key.
    proofs, requester proofs, browser terminals, trust anchors, SSH certificates and logins, and account creation. Each of
    these checks the revocation of the key that signed or asks. A chain link signed by a revoked key counts when its
    position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
-5. **Removing a Passkey** in Portal ends its sign-in at once and is never refused. It does not end its signing: that takes
-   a revocation, which the dashboard makes first whenever another key can sign it. A Passkey that signs but is no longer
-   in Portal stays listed on the Passkey page, with the action that stops it. When the removed Passkey is the chain root,
-   Portal keeps its public key with the root (`ConnectChainRoot.retiredPublicKey`) and keeps listing its ID in
-   `passkeyKeyIds` and in the trust anchors, revoked or not, so the chain stays bound to the member. A new chain root
-   clears it. Portal attests no signer proof made by a Passkey that is not registered.
+5. **Removing a Passkey** in Portal is never refused. It ends the Passkey's sign-in at once, and from then on Connect
+   accepts nothing new it signs: no device link, rules, delegation, join token or revocation, and Portal attests no proof
+   by it. What it signed before stands, so machines stay connected, until the key is revoked. The dashboard revokes it
+   first whenever another Passkey can confirm that; otherwise the Passkey page keeps listing it, with the action that stops
+   it. When the removed Passkey is the chain root, Portal keeps its public key with the root
+   (`ConnectChainRoot.retiredPublicKey`) and keeps listing its ID in `passkeyKeyIds` and in the trust anchors, revoked or
+   not, so the chain stays bound to the member. The directory names it in `users[].retiredRootKeyId` (additive): it is
+   bound, but not registered. A new chain root clears it. Portal counts the links of any other removed Passkey only once it
+   is revoked.
    **A revocation counts only for the member whose chain it names**, in Portal, Connect, the relay and hsulabd: one
-   computer may use the same key for two accounts, and nobody can revoke another member's key by listing it.
+   computer may use the same key for two accounts, and nobody can revoke another member's key by listing it. Internal
+   `device_key` and `session_key` changes always carry `userId`. A lab machine belongs to no person: revoking or resetting
+   the chain of the administrator who enrolled it does not disconnect it.
 6. **Chains sent to Portal** (`mesh-signer`, `mesh-approval`, `mesh-group-approval`). Connect sends the shortest prefix of
    the current chain that contains the signer's link and reaches the revocation position of every revoked key that signed
    a link in it (`devicechain.ProofLengths`), and no links for a root that signs itself. `keyId` names a link at any
@@ -3822,6 +3827,14 @@ root names the chain; it need not stay a live key.
    client may sign such a draft without showing the complete rules to a person: they may hold what a stolen key added.
    `GET /device-keys/{id}/revoke-preview` lists `connections`: `[{machineId, name}]`, the machines whose newest rules a key
    of the revocation signed. Lab machines are not affected: Portal's receipts attest their signers.
+
+8. **Missed versions.** `hsulab.machine-policy/1` versions are accepted one by one. A daemon that names an older version in
+   `Hello` gets every later version once, in order (`GET /internal/policy-versions?machine=&after=`, 50 at a time). Before,
+   it got only the newest and refused it with `policy_version_gap`.
+9. **Upgrade.** `policy.json` of hsulabd v0.1.42 and earlier names no member in its revocation table. The new daemon does not
+   read that table; the relay sends the signed revocations, which name the member, on every connection. Checked on
+   2026-12-25: the entries in production are keys of chains that were reset, and none is in a current chain of the member
+   who revoked it. A daemon is not downgraded.
 
 **Not changed.** A machine whose newest rules a revoked key signed stays closed until a live key signs them: a stolen key
 must not keep its last word. No signed document type changes.
