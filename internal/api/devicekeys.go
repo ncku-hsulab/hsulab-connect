@@ -682,19 +682,15 @@ func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.
 	return pins, nil
 }
 
-// revocationDocuments is what a client signs to revoke a key (with alsoRemoveApproved, the devices it approved too): one
-// hsulab.key-revocation/1 document per key of the plan, all at the plan's position. Each envelope carries the user's chain
-// as its one chain proof, which the position is checked against (protocol v0.9).
-func (s *Server) revocationDocuments(key db.UserDeviceKey, rows []db.UserDeviceKey, alsoRemove bool) (map[string]any, error) {
-	plan, seq, head, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: alsoRemove})
-	if err != nil {
-		return nil, internalErr(err)
-	}
+// revocationDocuments is what a client signs to revoke the keys of plan (devicechain.Plan): one hsulab.key-revocation/1
+// document per key, all at the plan's position, which is seq and head. rows is the user's whole chain: each envelope
+// carries it as its one chain proof, which the position is checked against (protocol v0.9).
+func (s *Server) revocationDocuments(userID uuid.UUID, rows, plan []db.UserDeviceKey, seq uint64, head string) (map[string]any, error) {
 	issued := policy.NewTimestamp(s.now())
 	docs := make([]map[string]any, 0, len(plan))
 	for _, k := range plan {
 		docs = append(docs, map[string]any{"keyId": policy.KeyIDFor(k.PublicKey), "document": policy.KeyRevocation{
-			Type: policy.TypeKeyRevocation, UserID: key.UserID.String(), KeyID: policy.KeyIDFor(k.PublicKey),
+			Type: policy.TypeKeyRevocation, UserID: userID.String(), KeyID: policy.KeyIDFor(k.PublicKey),
 			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, IssuedAt: issued,
 		}})
 	}
@@ -784,15 +780,15 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 			})
 		}
 	}
-	alsoRemove := r.URL.Query().Get("alsoRemoveApproved") == "true"
-	docs, err := s.revocationDocuments(key, rows, alsoRemove)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	plan, _, _, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: alsoRemove})
+	// The documents and the closing connections come from one plan, so the person signs for what they were shown.
+	plan, seq, head, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: r.URL.Query().Get("alsoRemoveApproved") == "true"})
 	if err != nil {
 		s.fail(w, internalErr(err))
+		return
+	}
+	docs, err := s.revocationDocuments(p.UserID, rows, plan, seq, head)
+	if err != nil {
+		s.fail(w, err)
 		return
 	}
 	connections, err := meshConnections(ctx, q, p.UserID, plan)
