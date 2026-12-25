@@ -3807,8 +3807,9 @@ root names the chain; it need not stay a live key.
    position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
 5. **A removed root Passkey.** When a member removes the Passkey that is their chain root, Portal keeps its public key
    with the chain root (`ConnectChainRoot.retiredPublicKey`). While that key is revoked for signing, Portal keeps listing
-   its ID in `passkeyKeyIds` and in the trust anchors, so the chain stays bound to the member. A removed root that is not
-   revoked is not listed. A new chain root clears it.
+   its ID in `passkeyKeyIds` and in the trust anchors, so the chain stays bound to the member. Portal refuses to remove a
+   root Passkey (409 `signing_not_stopped`) until it holds that revocation. A new chain root clears it. A revocation counts
+   only for the member whose chain it names: Portal stores it by member and key.
 6. **Chains sent to Portal** (`mesh-signer`, `mesh-approval`, `mesh-group-approval`). Connect sends the shortest prefix of
    the current chain that contains the signer's link and reaches the revocation position of every revoked key that signed
    a link in it (`devicechain.ProofLengths`), and no links for a root that signs itself. `keyId` names a link at any
@@ -3831,17 +3832,20 @@ verifies with a strong method before it adds a Passkey.
 
 1. **Portal-signed link.** A `hsulab.device-link/1` that adds a Passkey may carry exactly one signature of type `portal`,
    by a Portal member key, instead of a signature by a key of the chain (`pkg/policy/portallink.go`). It cannot add a CLI
-   or MACHINE key and cannot start a chain. The Passkey is then an ordinary member: positions, revocation and 12.34 apply.
+   or MACHINE key and cannot start a chain; it may follow an implicit root. The Passkey is then an ordinary member: positions, revocation and 12.34 apply.
    It works for a chain with no live key left, so nothing needs a chain reset or `reset-lock` for that.
 2. **Member keys.** Dedicated Ed25519 keys that sign nothing else. `GET /connect-bridge/stream-keys` lists them as
-   `memberKeys` (the JWK form of `keys`). A rotated key stays listed for good: links it signed must keep verifying. A
-   STREAM key never signs a link, and a member key never signs a directory or a proof.
+   `memberKeys` (the JWK form of `keys`). Portal is configured with the listed public keys and, apart from that, the one
+   private key that signs. A key is listed at least two hours before it signs, longer than any verifier keeps a key set,
+   and stays listed for good: links it signed must keep verifying. A STREAM key never signs a link, and a member key never signs a directory or a proof.
 3. **Portal** signs with `POST /api/v1/me/passkeys/{id}/chain-link` `{payload}` → `{signature}`, for a browser session that
    may add a Passkey now. It parses the payload strictly and signs only when the document is canonical, names the caller,
    adds exactly this registered signing Passkey, and has no other effect. It is audited. Without a member key: 503
    `member_key_not_configured`, and the clients use the approval by an existing device.
-4. **Connect** accepts the link on `POST /device-keys` like any other, with the member keys it reads from Portal. A key
-   that was revoked before still cannot join again.
-5. **The dashboard** does this right after a Passkey is added, and for 「開啟簽署」, without another prompt.
+4. **Connect** accepts the link on `POST /device-keys` like any other, with the member keys it reads from Portal, and only
+   while Portal's directory lists the Passkey for that member: a signature has no end date, a registration has. A key that
+   was revoked before still cannot join again.
+5. **The dashboard** does this right after a Passkey is added, wherever it is added, and for 「開啟簽署」, without another
+   prompt.
 6. **Order.** Daemons released before this refuse a chain that holds such a link. Portal gets its member key only after
    every machine runs a daemon that knows the rule.
