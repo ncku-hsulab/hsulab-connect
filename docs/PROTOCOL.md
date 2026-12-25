@@ -3783,7 +3783,7 @@ over control when the old one ended, but without the catch-up: the machine showe
 
 No message format, signed document or migration changes.
 
-### 12.34 Revoking a signer keeps the machines connected (2026-12-25, owner approved)
+### 12.35 Revoking a signer keeps the machines connected (2026-12-25, owner approved)
 
 Revoking a device or Passkey stopped Connect on all of its owner's personal machines, and signing again did not help.
 The owner: 「修成你覺得最好的方式」.
@@ -3805,11 +3805,14 @@ root names the chain; it need not stay a live key.
    proofs, requester proofs, browser terminals, trust anchors, SSH certificates and logins, and account creation. Each of
    these checks the revocation of the key that signed or asks. A chain link signed by a revoked key counts when its
    position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
-5. **A removed root Passkey.** When a member removes the Passkey that is their chain root, Portal keeps its public key
-   with the chain root (`ConnectChainRoot.retiredPublicKey`). While that key is revoked for signing, Portal keeps listing
-   its ID in `passkeyKeyIds` and in the trust anchors, so the chain stays bound to the member. Portal refuses to remove a
-   root Passkey (409 `signing_not_stopped`) until it holds that revocation. A new chain root clears it. A revocation counts
-   only for the member whose chain it names: Portal stores it by member and key.
+5. **Removing a Passkey** in Portal ends its sign-in at once and is never refused. It does not end its signing: that takes
+   a revocation, which the dashboard makes first whenever another key can sign it. A Passkey that signs but is no longer
+   in Portal stays listed on the Passkey page, with the action that stops it. When the removed Passkey is the chain root,
+   Portal keeps its public key with the root (`ConnectChainRoot.retiredPublicKey`) and keeps listing its ID in
+   `passkeyKeyIds` and in the trust anchors, revoked or not, so the chain stays bound to the member. A new chain root
+   clears it. Portal attests no signer proof made by a Passkey that is not registered.
+   **A revocation counts only for the member whose chain it names**, in Portal, Connect, the relay and hsulabd: one
+   computer may use the same key for two accounts, and nobody can revoke another member's key by listing it.
 6. **Chains sent to Portal** (`mesh-signer`, `mesh-approval`, `mesh-group-approval`). Connect sends the shortest prefix of
    the current chain that contains the signer's link and reaches the revocation position of every revoked key that signed
    a link in it (`devicechain.ProofLengths`), and no links for a root that signs itself. `keyId` names a link at any
@@ -3823,7 +3826,7 @@ root names the chain; it need not stay a live key.
 **Not changed.** A machine whose newest rules a revoked key signed stays closed until a live key signs them: a stolen key
 must not keep its last word. No signed document type changes.
 
-### 12.35 A member's new Passkey signs at once (2026-12-25, owner approved)
+### 12.36 A member's new Passkey signs at once (2026-12-25, owner approved)
 
 A Passkey added in Portal could not manage the member's machines until a device of the chain approved it, and with every
 device lost each machine needed `reset-lock`. The owner chose 「新增後立即能用」, told that whoever reads the member's mail
@@ -3832,7 +3835,7 @@ verifies with a strong method before it adds a Passkey.
 
 1. **Portal-signed link.** A `hsulab.device-link/1` that adds a Passkey may carry exactly one signature of type `portal`,
    by a Portal member key, instead of a signature by a key of the chain (`pkg/policy/portallink.go`). It cannot add a CLI
-   or MACHINE key and cannot start a chain; it may follow an implicit root. The Passkey is then an ordinary member: positions, revocation and 12.34 apply.
+   or MACHINE key and cannot start a chain; it may follow an implicit root. The Passkey is then an ordinary member: positions, revocation and 12.35 apply.
    It works for a chain with no live key left, so nothing needs a chain reset or `reset-lock` for that.
 2. **Member keys.** Dedicated Ed25519 keys that sign nothing else. `GET /connect-bridge/stream-keys` lists them as
    `memberKeys` (the JWK form of `keys`). Portal is configured with the listed public keys and, apart from that, the one

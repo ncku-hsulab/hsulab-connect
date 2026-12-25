@@ -815,7 +815,7 @@ func (s *Server) deviceKeyGrants(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // passkeyLinkDraft handles POST /device-keys/link-draft. It returns the unsigned device-link document that
-// adds a passkey to the caller's chain. A chain key signs it, or Portal does (PROTOCOL.md 12.35).
+// adds a passkey to the caller's chain. A chain key signs it, or Portal does (PROTOCOL.md 12.36).
 func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		Kind         string `json:"kind"`

@@ -10,7 +10,7 @@ import (
 
 var errProofTooLong = errors.New("the signer needs more chain links than one proof may hold")
 
-// Root returns the root of a chain. It names the chain and may be revoked (PROTOCOL.md 12.34, rule 4), so whoever
+// Root returns the root of a chain. It names the chain and may be revoked (PROTOCOL.md 12.35, rule 4), so whoever
 // accepts a signature must ask LiveSigner instead.
 func Root(rows []db.UserDeviceKey) (db.UserDeviceKey, bool) {
 	i := slices.IndexFunc(rows, func(k db.UserDeviceKey) bool { return k.ChainSeq == 0 })
@@ -56,7 +56,7 @@ func Links(rows []db.UserDeviceKey) ([]policy.Envelope, error) {
 	return links, nil
 }
 
-// SignerLinks returns the links that prove signer, a live key of the chain, to Portal (PROTOCOL.md 12.34, rule 6): the
+// SignerLinks returns the links that prove signer, a live key of the chain, to Portal (PROTOCOL.md 12.35, rule 6): the
 // shortest sufficient prefix of the chain, and none for the root, which Portal knows.
 func SignerLinks(rows []db.UserDeviceKey, signer db.UserDeviceKey) ([]policy.Envelope, error) {
 	if signer.ChainSeq == 0 {

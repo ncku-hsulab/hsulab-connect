@@ -3252,7 +3252,7 @@ type PolicyHistoryItem struct {
 // PolicyHistoryItemSource local_reset: the version is signed by the machine's own key (chain reset-lock, I4 follow-ups).
 type PolicyHistoryItemSource string
 
-// PortalSignature A Portal member key's Ed25519 signature. Valid only on the device link that adds a passkey (PROTOCOL.md 12.35).
+// PortalSignature A Portal member key's Ed25519 signature. Valid only on the device link that adds a passkey (PROTOCOL.md 12.36).
 type PortalSignature struct {
 	KeyId string `json:"keyId"`
 

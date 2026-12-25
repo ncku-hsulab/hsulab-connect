@@ -157,7 +157,7 @@ func TestRevokeRefusals(t *testing.T) {
 	}
 }
 
-// TestRevokedKeySignsNoRevocation: a revoked root still names its chain (PROTOCOL.md 12.34, rule 4), so the key that signed
+// TestRevokedKeySignsNoRevocation: a revoked root still names its chain (PROTOCOL.md 12.35, rule 4), so the key that signed
 // the document is checked on its own, for the member and for an administrator.
 func TestRevokedKeySignsNoRevocation(t *testing.T) {
 	f, owner, phoneID, preview, template := phoneRevocation(t)

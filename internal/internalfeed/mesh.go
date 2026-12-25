@@ -98,7 +98,7 @@ func fittingMeshView(rows []db.MeshOwnerViewRow, chain []db.UserDeviceKey, encod
 }
 
 // currentProofs gives the newest rules of each personal machine the owner's whole current chain as their proof, so that
-// it reaches the position of every revocation (PROTOCOL.md 12.34, rule 3). The signature covers the payload only.
+// it reaches the position of every revocation (PROTOCOL.md 12.35, rule 3). The signature covers the payload only.
 func currentProofs(rows []db.MeshOwnerViewRow, chain []db.UserDeviceKey) ([]db.MeshOwnerViewRow, error) {
 	if len(chain) == 0 || len(chain) > policy.MaxChainLinks {
 		return nil, errMeshView

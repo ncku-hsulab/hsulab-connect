@@ -242,7 +242,7 @@ WHERE k.user_id=ANY($1::uuid[])
 ORDER BY k.user_id,k.chain_seq
 `
 
-// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34).
+// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.35).
 func (q *Queries) MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]UserDeviceKey, error) {
 	rows, err := q.db.Query(ctx, meshNeighborKeys, userIds)
 	if err != nil {

@@ -1,6 +1,6 @@
 // Package portalkeys reads the Ed25519 keys that Portal publishes at GET /api/v1/connect-bridge/stream-keys. STREAM keys
 // sign directories and proofs. Member keys sign one thing: the link that adds a member's Passkey to the member's chain
-// (PROTOCOL.md 12.35). The two sets are never mixed.
+// (PROTOCOL.md 12.36). The two sets are never mixed.
 package portalkeys
 
 import (

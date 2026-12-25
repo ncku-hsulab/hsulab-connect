@@ -107,7 +107,7 @@ const passkeyRootLabel = "Passkey"
 //   - {passkeyRoot, link}: the first CLI key of a passkey account, linked by the passkey itself (D6).
 //   - {chainRoot}: a signed passkey root document from the dashboard's 簽名裝置 page.
 //   - {kind, label, publicKey, link}: any later link, signed by a key of the chain or, for a Passkey, by Portal
-//     (PROTOCOL.md 12.35).
+//     (PROTOCOL.md 12.36).
 //
 // The link documents are verified by pkg/policy against the caller's chain; the server only stores what
 // that key signed.
@@ -266,7 +266,7 @@ func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, row
 }
 
 // linkSigner returns the row of the key that signed a link the chain accepted, and its signature. A link that Portal
-// signed has no such row: Portal's key is not in the chain (PROTOCOL.md 12.35).
+// signed has no such row: Portal's key is not in the chain (PROTOCOL.md 12.36).
 func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []byte, error) {
 	sig := env.Signatures[0]
 	signature, err := policy.DecodeBase64URL(sig.Signature)

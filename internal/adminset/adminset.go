@@ -2,7 +2,7 @@
 // (directory_users.admin, stored as admin AND ACTIVE). Automation accounts are never administrators. An administrator
 // counts only when the chain root of the user is a Passkey that Portal lists: only then may the user sign an
 // administrator-path revocation (protocol v0.14.0, VerifyKeyRevocation) or hold an AccessView admin entry. The root only
-// names the chain, so it may be revoked (PROTOCOL.md 12.34, rule 4). Whoever accepts a signature checks its key.
+// names the chain, so it may be revoked (PROTOCOL.md 12.35, rule 4). Whoever accepts a signature checks its key.
 package adminset
 
 import (

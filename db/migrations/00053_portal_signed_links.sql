@@ -1,5 +1,5 @@
 -- +goose Up
--- Portal may add a member's Passkey to the member's chain (PROTOCOL.md 12.35). Its key is not a chain entry, so such a
+-- Portal may add a member's Passkey to the member's chain (PROTOCOL.md 12.36). Its key is not a chain entry, so such a
 -- row has a signature and no signer. Every other entry after the root still names its signer.
 ALTER TABLE user_device_keys DROP CONSTRAINT user_device_keys_check;
 ALTER TABLE user_device_keys ADD CONSTRAINT user_device_keys_signer CHECK (

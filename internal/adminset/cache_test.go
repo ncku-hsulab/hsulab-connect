@@ -49,7 +49,7 @@ func TestCacheFollowsInputsVersion(t *testing.T) {
 	}
 }
 
-// A revoked root still names its administrator's chain, for as long as Portal lists it (PROTOCOL.md 12.34, rules 4 and 5).
+// A revoked root still names its administrator's chain, for as long as Portal lists it (PROTOCOL.md 12.35, rules 4 and 5).
 func TestRevokedRootStaysAdministrator(t *testing.T) {
 	st := storetest.Open(t)
 	admin, pub := uuid.New(), bytes.Repeat([]byte{7}, 32)

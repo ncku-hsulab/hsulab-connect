@@ -52,7 +52,7 @@ func chainHead(t *testing.T, f *fixture, user uuid.UUID) (uint64, []byte) {
 	return uint64(len(rows)), payload
 }
 
-// TestRevokedSignerHistory follows PROTOCOL.md 12.34 with real signatures. Revoking the key that signed a machine's
+// TestRevokedSignerHistory follows PROTOCOL.md 12.35 with real signatures. Revoking the key that signed a machine's
 // newest rules closes that machine only, signing again with a live key brings it back, and a revoked chain root or a
 // revoked key inside the chain stops nothing.
 func TestRevokedSignerHistory(t *testing.T) {

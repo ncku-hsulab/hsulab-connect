@@ -108,7 +108,7 @@ type Server struct {
 	ssh      SSHSigner
 	limits   *limiter
 	now      func() time.Time
-	// memberKey finds a Portal member key, which may add a member's Passkey to a chain (PROTOCOL.md 12.35). Nil trusts none.
+	// memberKey finds a Portal member key, which may add a member's Passkey to a chain (PROTOCOL.md 12.36). Nil trusts none.
 	memberKey func(id string) (ed25519.PublicKey, bool)
 }
 

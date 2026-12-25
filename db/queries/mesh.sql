@@ -94,7 +94,7 @@ WHERE m.id=ANY(@machine_ids::uuid[]) AND (m.kind='LAB' OR (m.kind='PERSONAL' AND
 ORDER BY m.id;
 
 -- name: MeshNeighborKeys :many
--- Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34).
+-- Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.35).
 SELECT k.*
 FROM user_device_keys k
 WHERE k.user_id=ANY(@user_ids::uuid[])

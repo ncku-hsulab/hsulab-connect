@@ -114,7 +114,7 @@ func (f *portalLinkFixture) count(query string, args ...any) (n int) {
 	return n
 }
 
-// TestPortalAddsPasskey follows PROTOCOL.md 12.35: a Passkey that Portal added signs at once, also for a chain whose keys
+// TestPortalAddsPasskey follows PROTOCOL.md 12.36: a Passkey that Portal added signs at once, also for a chain whose keys
 // are all revoked, and it is recorded like any new signer. A revoked key does not come back this way.
 func TestPortalAddsPasskey(t *testing.T) {
 	f := newPortalLinkFixture(t)

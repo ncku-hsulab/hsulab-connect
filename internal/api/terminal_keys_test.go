@@ -130,7 +130,7 @@ func TestTerminalKeys(t *testing.T) {
 }
 
 // A revoked chain root ends no terminal of another Passkey. A chain that holds only its implicit root has no other signer,
-// so revoking that root ends it (PROTOCOL.md 12.34, rule 4).
+// so revoking that root ends it (PROTOCOL.md 12.35, rule 4).
 func TestTerminalKeyUnderRevokedRoot(t *testing.T) {
 	sf := newSigningFixture(t)
 	owner := sf.users["owner"]

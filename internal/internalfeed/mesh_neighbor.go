@@ -31,7 +31,7 @@ type neighborNode struct {
 }
 
 // chain is the owner's current chain. A live key of it must have signed the newest rules of a personal machine. Its
-// root only names the chain, so it may be revoked (PROTOCOL.md 12.34).
+// root only names the chain, so it may be revoked (PROTOCOL.md 12.35).
 func neighborFromHead(row db.MeshNeighborNodesRow, chain []db.UserDeviceKey) *neighborNode {
 	env, err := policy.DecodeEnvelope(row.Envelope)
 	if err != nil || len(env.Signatures) != 1 || len(row.PublicKey) != ed25519.PublicKeySize {

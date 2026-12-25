@@ -28,7 +28,7 @@ type Signer struct {
 var ErrNotSigner = errors.New("the document is not signed by a live key of a Passkey-rooted chain")
 
 // SignerOf finds who signed env in the signer's current chain. The caller has verified the signature. Every request to
-// Portal takes its links from here, so they always reach the revocations that Portal checks (PROTOCOL.md 12.34, rule 6).
+// Portal takes its links from here, so they always reach the revocations that Portal checks (PROTOCOL.md 12.35, rule 6).
 func SignerOf(chain []db.UserDeviceKey, env policy.Envelope) (Signer, error) {
 	root, ok := devicechain.Root(chain)
 	if !ok || root.Kind != "PASSKEY" {
