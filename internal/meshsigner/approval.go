@@ -12,7 +12,7 @@ import (
 const ApprovalPath = "/api/v1/connect-bridge/mesh-approval"
 
 type approval struct {
-	request
+	Signer
 	Commitment docs.Commitment  `json:"commitment"`
 	Signature  policy.Signature `json:"signature"`
 }
@@ -45,16 +45,15 @@ func (r approvalRequest) accept(p Proof, now time.Time) bool {
 
 // ApproveLab runs only after signature, lease, grant and head validation.
 // Every write must reach Portal for a live administrator check, even on retry.
-func (c *Client) ApproveLab(ctx context.Context, pin policy.SignerChain, env policy.Envelope, doc docs.Policy) error {
+func (c *Client) ApproveLab(ctx context.Context, signer Signer, env policy.Envelope, doc docs.Policy) error {
 	if c == nil || c.bridge == nil || c.bridge.HTTP == nil || c.bridge.Token == "" || len(env.Signatures) != 1 || doc.Enrollment == nil || doc.Enrollment.Kind != "LAB" {
 		return errUnavailable
 	}
-	req, ok := selectSigner(pin, env)
 	commitment, err := docs.CommitmentFor(doc)
-	if !ok || err != nil {
+	if err != nil {
 		return errUnavailable
 	}
-	input := approvalRequest{versionRef: versionRef{doc.Machine, doc.Version, commitment.PolicyHash}, Approval: &approval{req, commitment, env.Signatures[0]}}
+	input := approvalRequest{versionRef: versionRef{doc.Machine, doc.Version, commitment.PolicyHash}, Approval: &approval{signer, commitment, env.Signatures[0]}}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	p, _ := c.fetch(ctx, input)

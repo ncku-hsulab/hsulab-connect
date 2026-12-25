@@ -670,11 +670,13 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 			doc.Signers = []policy.SignerChain{pin}
 		}
 		doc.Version, doc.PrevHash = next.Version, next.PrevHash
-		draft, enrollmentChanged = next, changed
 		if signerRevoked, err = meshSignerRevoked(ctx, s.st.Queries(), a.machine); err != nil {
 			s.fail(w, err)
 			return
 		}
+		// Released clients know only enrollmentChanged as "show a person everything". These rules may hold what a
+		// stolen key added, so they need the same review (PROTOCOL.md 12.34, rule 7).
+		draft, enrollmentChanged = next, changed || signerRevoked
 		if address, err = meshAddress(ctx, s.st.Queries(), id); err != nil {
 			s.fail(w, err)
 			return
@@ -753,24 +755,11 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 		return policy.ChainProof{}, false, unprocessable("chain_too_long",
 			fmt.Sprintf("a device chain proof holds at most %d links; this one needs %d", policy.MaxChainLinks, n))
 	}
-	links, err := chainLinks(rows[:n])
+	links, err := devicechain.Links(rows[:n])
 	if err != nil {
-		return policy.ChainProof{}, false, err
+		return policy.ChainProof{}, false, internalErr(err)
 	}
 	return policy.ChainProof{Links: links}, true, nil
-}
-
-// chainLinks decodes stored chain entries.
-func chainLinks(rows []db.UserDeviceKey) ([]policy.Envelope, error) {
-	links := make([]policy.Envelope, 0, len(rows))
-	for _, k := range rows {
-		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		links = append(links, env)
-	}
-	return links, nil
 }
 
 // checkResetSigners requires every signer of a reset-lock version to be the owner of the machine (PERSONAL), or an

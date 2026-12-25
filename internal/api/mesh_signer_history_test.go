@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -17,9 +18,39 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/api"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
+	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
+
+// chainHead is the position of a user's next link and the signed payload it must name.
+func chainHead(t *testing.T, f *fixture, user uuid.UUID) (uint64, []byte) {
+	t.Helper()
+	rows, err := f.st.Queries().ListDeviceKeysForUser(t.Context(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := policy.DecodeEnvelope(rows[len(rows)-1].LinkEnvelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := policy.DecodeBase64URL(entry.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A machine's entry is an approval bundle. Only its inner link is the head.
+	var bundle struct {
+		MachineLink json.RawMessage `json:"machineLink"`
+	}
+	mustJSON(t, payload, &bundle)
+	if bundle.MachineLink != nil {
+		payload = bundle.MachineLink
+	}
+	return uint64(len(rows)), payload
+}
 
 // TestRevokedSignerHistory follows PROTOCOL.md 12.34 with real signatures. Revoking the key that signed a machine's
 // newest rules closes that machine only, signing again with a live key brings it back, and a revoked chain root or a
@@ -34,6 +65,8 @@ func TestRevokedSignerHistory(t *testing.T) {
 		Payload       string              `json:"payload"`
 		Chains        []policy.ChainProof `json:"chains"`
 		SignerRevoked bool                `json:"signerRevoked"`
+		// EnrollmentChanged is what released clients know as "show a person everything".
+		EnrollmentChanged bool `json:"enrollmentChanged"`
 	}
 	read := func(id uuid.UUID) draft {
 		t.Helper()
@@ -41,6 +74,9 @@ func TestRevokedSignerHistory(t *testing.T) {
 		f.expect(r, http.StatusOK, "mesh draft")
 		var d draft
 		mustJSON(t, r.body, &d)
+		if d.EnrollmentChanged != d.SignerRevoked {
+			t.Fatalf("enrollmentChanged %v, signerRevoked %v: a released client would sign without a review", d.EnrollmentChanged, d.SignerRevoked)
+		}
 		return d
 	}
 	sign := func(id uuid.UUID, pub ed25519.PublicKey, priv ed25519.PrivateKey) response {
@@ -132,24 +168,8 @@ func TestRevokedSignerHistory(t *testing.T) {
 	}
 
 	desk, gpu := f.enrollMachine("owner", "desk", "PERSONAL"), f.enrollCLI("owner", "gpu")
-	rows, err := q.ListDeviceKeysForUser(ctx, owner.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := policy.DecodeEnvelope(rows[len(rows)-1].LinkEnvelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bundle, err := policy.DecodeBase64URL(entry.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var last struct {
-		MachineLink json.RawMessage `json:"machineLink"`
-	}
-	mustJSON(t, bundle, &last)
-	seq := uint64(len(rows))
-	laptopID, laptop, laptopKey, laptopLink := linkDevice(t, f, owner, owner.pub, owner.priv, seq, last.MachineLink, "laptop-2")
+	seq, head := chainHead(t, f, owner.id)
+	laptopID, laptop, laptopKey, laptopLink := linkDevice(t, f, owner, owner.pub, owner.priv, seq, head, "laptop-2")
 	_, phone, phoneKey, _ := linkDevice(t, f, owner, laptop, laptopKey, seq+1, laptopLink, "phone")
 	if read(desk).SignerRevoked {
 		t.Fatal("unsigned rules have no revoked signer")
@@ -217,5 +237,128 @@ func TestRevokedSignerHistory(t *testing.T) {
 	}
 	if snapshot, err = verify(view(gpu), gpu); err != nil || len(snapshot.Machines) != 2 || len(snapshot.Refused) != 0 {
 		t.Fatalf("machines did not come back: %v %v", err, snapshot.Refused)
+	}
+}
+
+// Portal gets the same links for lab rules and machine groups as for a signer proof: they reach the revocation of the
+// key that approved the administrator's device, so that device can still sign.
+func TestLabSignerApprovedByRevokedKey(t *testing.T) {
+	var (
+		revoked map[string]policy.RevokedKey
+		phone   ed25519.PublicKey
+		sent    []int
+	)
+	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			MachineID, PolicyHash, GroupID, GroupHash string
+			Version                                   uint64
+			Approval                                  struct {
+				UserID, RootKeyID, KeyID string
+				Links                    []policy.Envelope
+				Commitment               json.RawMessage
+				Signature                policy.Signature
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		a := req.Approval
+		sent = append(sent, len(a.Links))
+		commitment, err := jcs.Canonicalize(a.Commitment)
+		if err != nil {
+			t.Error(err)
+		}
+		env := policy.NewEnvelope(commitment, a.Signature)
+		env.Chains = []policy.ChainProof{{Links: a.Links}}
+		if _, err := (policy.Verifier{}).VerifySigners(env, []policy.SignerChain{{UserID: a.UserID, RootKeyID: a.RootKeyID}}, revoked); err != nil {
+			t.Error("Portal refuses the signer:", err)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		receipt := map[string]any{
+			"type": "hsulab.mesh-approval/1", "machineId": req.MachineID, "version": req.Version, "policyHash": req.PolicyHash,
+			"userId": a.UserID, "rootKeyId": a.RootKeyID, "keyId": a.KeyID, "publicKey": policy.EncodeBase64URL(phone),
+			"issuedAt": now.Format(time.RFC3339), "expiresAt": now.Add(10 * time.Minute).Format(time.RFC3339),
+		}
+		if r.URL.Path == meshsigner.GroupApprovalPath {
+			delete(receipt, "machineId")
+			delete(receipt, "policyHash")
+			receipt["type"], receipt["groupId"], receipt["groupHash"] = "hsulab.mesh-group-approval/1", req.GroupID, req.GroupHash
+		}
+		body, err := jcs.Marshal(receipt)
+		if err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(meshsigner.Proof{Kid: "stream", Body: string(body), Signature: policy.EncodeBase64URL(make([]byte, 64))})
+	}))
+	defer portal.Close()
+	f := newFixtureDeps(t, api.Deps{Store: storetest.Open(t), MeshSigner: meshsigner.New(notifybridge.NewBridge(portal.URL, "test"))}, nil)
+	admin := f.users["admin"]
+	machine := f.enrollMachine("admin", "lab-gpu", "LAB")
+	seq, head := chainHead(t, f, admin.id)
+	_, laptop, laptopKey, laptopLink := linkDevice(t, f, admin, admin.pub, admin.priv, seq, head, "laptop-2")
+	_, pub, phoneKey, phoneLink := linkDevice(t, f, admin, laptop, laptopKey, seq+1, laptopLink, "phone")
+	phone = pub
+	linkDevice(t, f, admin, admin.pub, admin.priv, seq+2, phoneLink, "later")
+	revokeUnsigned(t, f.st, admin.id, policy.KeyIDFor(laptop), "directory")
+	rows, err := f.st.Queries().ListDeviceKeysForUser(t.Context(), admin.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := devicechain.HeadAtChainSeq(rows, int32(len(rows)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked = map[string]policy.RevokedKey{policy.KeyIDFor(laptop): {ChainSeq: uint64(len(rows)), HeadHash: at}}
+	sign := func(payload []byte) policy.Signature {
+		t.Helper()
+		sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(phone), Type: policy.KeyTypeEd25519, Public: phone}, phoneKey, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+
+	r := f.call(http.MethodGet, "/api/v1/machines/"+machine.String()+"/policy/draft?format=mesh", "admin", nil)
+	f.expect(r, http.StatusOK, "lab draft")
+	var draft struct {
+		Payload string              `json:"payload"`
+		Chains  []policy.ChainProof `json:"chains"`
+	}
+	mustJSON(t, r.body, &draft)
+	raw, err := policy.DecodeBase64URL(draft.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc docs.Policy
+	mustJSON(t, raw, &doc)
+	prepareMeshDraft(t, &doc)
+	commitment, payload := meshSigningInput(t, doc)
+	input, err := jcs.Marshal(commitment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := policy.NewEnvelope(payload, sign(input))
+	env.Chains = draft.Chains
+	f.expect(f.call(http.MethodPost, "/api/v1/machines/"+machine.String()+"/policy", "admin", env), http.StatusCreated, "lab rules")
+
+	group := docs.Group{Type: docs.GroupType, GroupID: uuid.NewString(), Name: "GPU", Version: 1, Members: []string{machine.String()}, Signers: []string{policy.KeyIDFor(phone)}}
+	salts, err := docs.NewGroupSalts(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupCommitment, err := docs.GroupCommitmentFor(group, salts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input, err = jcs.Marshal(groupCommitment); err != nil {
+		t.Fatal(err)
+	}
+	env = policy.NewEnvelope(input, sign(input))
+	env.Chains = draft.Chains
+	f.expect(f.call(http.MethodPost, "/api/v1/mesh-groups", "admin", meshsigner.GroupDocument{Group: group, Salts: salts, Envelope: env}), http.StatusCreated, "group")
+	if !slices.Equal(sent, []int{len(rows), len(rows)}) {
+		t.Fatalf("links sent %v, want the prefix that reaches the revocation (%d)", sent, len(rows))
 	}
 }

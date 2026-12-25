@@ -76,7 +76,7 @@ func TestMeshOwnerScope(t *testing.T) {
 	}
 }
 
-// The owner's chain replaces the stored proof only when it can prove the rules and the frame still fits.
+// The owner's current chain replaces the stored proof, unless it does not fit.
 func TestMeshViewKeepsStoredProof(t *testing.T) {
 	st := storetest.Open(t)
 	h := internalfeed.Handler(st, nil)
@@ -131,6 +131,9 @@ func TestMeshViewKeepsStoredProof(t *testing.T) {
 	expect(rules(key, current), "current chain")
 	exec("UPDATE user_device_keys SET link_envelope=$2 WHERE user_id=$1", owner, canonical(policy.NewEnvelope(make([]byte, 13<<20))))
 	expect(rules(key, old), "chain larger than the frame")
-	exec("UPDATE user_device_keys SET link_envelope=$2,public_key='another key' WHERE user_id=$1", owner, canonical(current))
-	expect(rules(key, old), "signer outside the chain")
+	exec("UPDATE user_device_keys SET link_envelope=$2 WHERE user_id=$1", owner, canonical(current))
+	exec(`INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq,link_envelope,signed_by_id,signature)
+	SELECT $1,'MACHINE',decode(lpad(to_hex(g),64,'0'),'hex'),'node',g,$2,(SELECT id FROM user_device_keys WHERE user_id=$1),'x' FROM generate_series(1,$3::int) g`,
+		owner, canonical(current), policy.MaxChainLinks)
+	expect(rules(key, old), "chain over the protocol limit")
 }

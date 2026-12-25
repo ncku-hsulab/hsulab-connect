@@ -102,7 +102,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 			}
 		}
 	}
-	var fullChain atomic.Int32 // links expected once a key is revoked
+	var links atomic.Int32 // links expected for a signer that is not the root
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == meshsigner.GroupApprovalPath {
 			testGroupReceipt(w, r)
@@ -116,7 +116,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 			UserID, RootKeyID, KeyID string
 			Links                    []policy.Envelope
 		}
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Links == nil || (len(in.Links) != 0 || in.KeyID != in.RootKeyID) && len(in.Links) != int(fullChain.Load()) {
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Links == nil || (len(in.Links) != 0 || in.KeyID != in.RootKeyID) && len(in.Links) != int(links.Load()) {
 			t.Error("root disclosed a chain")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -265,11 +265,15 @@ func TestMeshNeighborProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			env, err := policy.NewEnvelope(raw).Canonical()
+			env := policy.NewEnvelope(raw)
+			if seq > 0 {
+				env.Signatures = []policy.Signature{{Type: policy.KeyTypeWebAuthn, KeyID: b.root}}
+			}
+			stored, err := env.Canonical()
 			if err != nil {
 				t.Fatal(err)
 			}
-			return env
+			return stored
 		}
 		keys, err := q.ListDeviceKeysForUser(ctx, b.m.OwnerUserID)
 		if err != nil || len(keys) != 1 {
@@ -308,7 +312,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 		put(b, share, term)
 		check(true, "live root")
 		exec("UPDATE user_device_keys SET revoked_at=now(),revoked_at_chain_seq=3 WHERE id=$1", keys[0].ID)
-		fullChain.Store(3)
+		links.Store(3) // The root approved the device, so its proof reaches the revocation.
 		check(false, "newest rules by the revoked root")
 		b.signer = policy.KeyIDFor(cli)
 		put(b, share, term)

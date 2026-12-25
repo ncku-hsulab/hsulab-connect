@@ -36,7 +36,7 @@ func NetworkHeads(ctx context.Context, q *db.Queries, ids []uuid.UUID, now time.
 		if n == nil {
 			continue
 		}
-		head := NetworkHead{Address: n.address, DeviceKey: policy.KeyIDFor(n.row.PublicKey), Root: n.pin.RootKeyID, Roles: n.row.RoleIds}
+		head := NetworkHead{Address: n.address, DeviceKey: policy.KeyIDFor(n.row.PublicKey), Root: n.signer.RootKeyID, Roles: n.row.RoleIds}
 		for _, g := range n.grants {
 			if g.Grantee.Type == "gateway" || g.Grantee.Type == "web-terminal" || now.Before(g.StartsAt.Time) || !policy.GrantActive(g.ExpiresAt, now) {
 				continue

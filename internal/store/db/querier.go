@@ -316,9 +316,8 @@ type Querier interface {
 	// Lookup starts at either the caller's grants or the caller's directory
 	// principal. Never expand policies to search for a user or a role.
 	MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]MeshNeighborEdgesRow, error)
-	// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34). The links are
-	// read only for a chain with a revoked key, whose proof needs all of them.
-	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error)
+	// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34).
+	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]UserDeviceKey, error)
 	MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID) ([]MeshNeighborNodesRow, error)
 	MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error)
 	MeshScopeChanged(ctx context.Context, machineID uuid.UUID) (bool, error)

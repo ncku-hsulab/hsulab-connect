@@ -25,17 +25,14 @@ import (
 type neighborNode struct {
 	row     db.MeshNeighborNodesRow
 	address string
-	pin     policy.SignerChain
-	signer  []byte
-	keys    []db.MeshNeighborKeysRow // the owner's current chain
-	env     policy.Envelope
+	signer  meshsigner.Signer // unset for a LAB machine, whose approval receipt names it
 	card    []byte
 	grants  map[string]docs.Grant
 }
 
-// The chain root counts even when it is revoked, because it only names the chain. The key that signed the newest rules
-// must not be revoked (PROTOCOL.md 12.34).
-func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow) *neighborNode {
+// chain is the owner's current chain. A live key of it must have signed the newest rules of a personal machine. Its
+// root only names the chain, so it may be revoked (PROTOCOL.md 12.34).
+func neighborFromHead(row db.MeshNeighborNodesRow, chain []db.UserDeviceKey) *neighborNode {
 	env, err := policy.DecodeEnvelope(row.Envelope)
 	if err != nil || len(env.Signatures) != 1 || len(row.PublicKey) != ed25519.PublicKeySize {
 		return nil
@@ -58,24 +55,14 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 	if err != nil || json.Unmarshal(raw, &doc) != nil || row.Version <= 0 || doc.Version != uint64(row.Version) {
 		return nil
 	}
-	n := &neighborNode{row: row, address: lease.IPv4.String(), env: env, keys: keys, grants: make(map[string]docs.Grant)}
-	n.pin.UserID = row.OwnerUserID.String()
-	for _, k := range keys {
-		if k.UserID != row.OwnerUserID {
-			continue
+	n := &neighborNode{row: row, address: lease.IPv4.String(), grants: make(map[string]docs.Grant)}
+	switch row.Kind {
+	case "LAB":
+	case "PERSONAL":
+		if n.signer, err = meshsigner.SignerOf(chain, env); err != nil {
+			return nil
 		}
-		id := policy.KeyIDFor(k.PublicKey)
-		if k.ChainSeq == 0 && k.Kind == "PASSKEY" {
-			n.pin.RootKeyID = id
-		}
-		if !k.Revoked && k.Kind != "MACHINE" && id == env.Signatures[0].KeyID {
-			n.signer = k.PublicKey
-		}
-	}
-	if row.Kind == "LAB" {
-		n.pin = policy.SignerChain{}
-		n.signer = nil
-	} else if row.Kind != "PERSONAL" || n.pin.RootKeyID == "" || len(n.signer) == 0 {
+	default:
 		return nil
 	}
 	for _, g := range doc.Grants {
@@ -105,7 +92,7 @@ func (target *neighborNode) allows(source *neighborNode, edge db.MeshNeighborEdg
 	}
 	switch g.Grantee.Type {
 	case "user":
-		return g.Grantee.ID == source.pin.UserID && g.Grantee.ChainRootKeyID == source.pin.RootKeyID
+		return g.Grantee.ID == source.signer.UserID && g.Grantee.ChainRootKeyID == source.signer.RootKeyID
 	case "role":
 		role, err := uuid.Parse(g.Grantee.ID)
 		return err == nil && slices.Contains(source.row.RoleIds, role)
@@ -150,7 +137,7 @@ func nodesByID(ctx context.Context, q *db.Queries, machines []uuid.UUID) (map[uu
 	if err != nil {
 		return nil, err
 	}
-	byUser := make(map[uuid.UUID][]db.MeshNeighborKeysRow)
+	byUser := make(map[uuid.UUID][]db.UserDeviceKey)
 	for _, k := range keys {
 		byUser[k.UserID] = append(byUser[k.UserID], k)
 	}
@@ -165,23 +152,7 @@ func (n *neighborNode) signerProof(ctx context.Context, client *meshsigner.Clien
 	if n.row.Kind == "LAB" && n.row.Version > 0 {
 		return client.LabProof(ctx, n.row.ID.String(), uint64(n.row.Version), n.row.HeadHash)
 	}
-	return client.Proof(ctx, n.pin, n.env, n.fullChain())
-}
-
-// fullChain is the owner's chain when one of its keys is revoked, else nil: the proof stored with the rules is then enough.
-func (n *neighborNode) fullChain() []policy.Envelope {
-	if !slices.ContainsFunc(n.keys, func(k db.MeshNeighborKeysRow) bool { return k.Revoked }) {
-		return nil
-	}
-	links := make([]policy.Envelope, 0, len(n.keys))
-	for _, k := range n.keys {
-		link, err := policy.DecodeEnvelope(k.LinkEnvelope)
-		if err != nil {
-			return nil
-		}
-		links = append(links, link)
-	}
-	return links
+	return client.Proof(ctx, n.signer)
 }
 
 func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, grant string, dial bool) (*controlv1.MeshNeighbor, error) {
@@ -195,7 +166,7 @@ func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, 
 	}
 	return &controlv1.MeshNeighbor{
 		CardProof: n.card, PublicKey: n.row.PublicKey,
-		SignerProof: proof, SignerPublicKey: n.signer, RootKeyId: n.pin.RootKeyID,
+		SignerProof: proof, SignerPublicKey: n.signer.PublicKey, RootKeyId: n.signer.RootKeyID,
 		GrantId: grant, Dial: dial, Address: n.address,
 	}, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -72,52 +73,55 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		}
 		return jcs.Marshal(proof)
 	}
-	body, err := encodeMeshView(id, currentProofs(rows, keys), peers, edges, approval)
-	if err != nil && len(keys) > 0 {
-		// A long chain repeated for many machines may not fit the frame. The proofs as signed are shorter.
-		body, err = encodeMeshView(id, rows, peers, edges, approval)
-	}
+	body, err := fittingMeshView(rows, keys, func(rows []db.MeshOwnerViewRow) ([]byte, error) {
+		return encodeMeshView(id, rows, peers, edges, approval)
+	})
 	if err != nil {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	_, _ = w.Write(body) //nolint:gosec // protobuf with its own content type, for the relay
 }
 
-// currentProofs gives the newest rules of each personal machine the owner's full current chain as their proof, so that
-// it reaches the position of every revocation (PROTOCOL.md 12.34). The signature covers the payload only. Rules that
-// the chain cannot prove (their signer is not in it, or it is over the protocol limit) keep the proof they were signed with.
-func currentProofs(rows []db.MeshOwnerViewRow, keys []db.UserDeviceKey) []db.MeshOwnerViewRow {
-	if len(keys) == 0 || len(keys) > policy.MaxChainLinks {
-		return rows
-	}
-	members := make(map[string]bool, len(keys))
-	links := make([]policy.Envelope, 0, len(keys))
-	for _, k := range keys {
-		link, err := policy.DecodeEnvelope(k.LinkEnvelope)
-		if err != nil {
-			return rows
+// fittingMeshView encodes the view with the owner's current chain as proof. When that does not fit (the chain is over the
+// protocol limit, or the frame is too small to repeat it for every machine), it keeps the shorter proofs the rules were
+// signed with, so a long chain closes at most the machines whose proof stops before a revocation.
+func fittingMeshView(rows []db.MeshOwnerViewRow, chain []db.UserDeviceKey, encode func([]db.MeshOwnerViewRow) ([]byte, error)) ([]byte, error) {
+	if current, err := currentProofs(rows, chain); err == nil {
+		if body, err := encode(current); err == nil {
+			return body, nil
 		}
-		links = append(links, link)
-		members[policy.KeyIDFor(k.PublicKey)] = true
+	}
+	return encode(rows)
+}
+
+// currentProofs gives the newest rules of each personal machine the owner's whole current chain as their proof, so that
+// it reaches the position of every revocation (PROTOCOL.md 12.34, rule 3). The signature covers the payload only.
+func currentProofs(rows []db.MeshOwnerViewRow, chain []db.UserDeviceKey) ([]db.MeshOwnerViewRow, error) {
+	if len(chain) == 0 || len(chain) > policy.MaxChainLinks {
+		return nil, errMeshView
+	}
+	links, err := devicechain.Links(chain)
+	if err != nil {
+		return nil, err
 	}
 	out := slices.Clone(rows)
-	for i, row := range rows {
-		if row.Kind != "PERSONAL" || (i+1 < len(rows) && rows[i+1].ID == row.ID) {
+	for i := range out {
+		if newest := i+1 == len(out) || out[i+1].ID != out[i].ID; !newest {
 			continue
 		}
-		env, err := policy.DecodeEnvelope(row.Envelope)
-		if err != nil || len(env.Signatures) != 1 || !members[env.Signatures[0].KeyID] {
-			continue
+		env, err := policy.DecodeEnvelope(out[i].Envelope)
+		if err != nil {
+			return nil, err
 		}
 		env.Chains = []policy.ChainProof{{Links: links}}
-		if raw, err := env.Canonical(); err == nil {
-			out[i].Envelope = raw
+		if out[i].Envelope, err = env.Canonical(); err != nil {
+			return nil, err
 		}
 	}
-	return out
+	return out, nil
 }
 
 // A zero-length protobuf means withdrawal. A partial chain must never be

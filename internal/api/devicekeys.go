@@ -659,9 +659,9 @@ func (s *Server) revocationDocuments(key db.UserDeviceKey, rows []db.UserDeviceK
 			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, IssuedAt: issued,
 		}})
 	}
-	links, err := chainLinks(rows)
+	links, err := devicechain.Links(rows)
 	if err != nil {
-		return nil, err
+		return nil, internalErr(err)
 	}
 	return map[string]any{
 		"revokedAtChainSeq": seq, "revokedAtHeadHash": head,

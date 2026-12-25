@@ -235,41 +235,40 @@ func (q *Queries) MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]Me
 }
 
 const meshNeighborKeys = `-- name: MeshNeighborKeys :many
-SELECT k.user_id,k.public_key,k.kind,k.chain_seq,(k.revoked_at IS NOT NULL)::bool AS revoked,
-  (CASE WHEN bool_or(k.revoked_at IS NOT NULL) OVER (PARTITION BY k.user_id) THEN k.link_envelope END)::bytea AS link_envelope
+SELECT k.id, k.user_id, k.kind, k.public_key, k.credential_id, k.label, k.signed_by_id, k.signature, k.chain_seq, k.revoked_at, k.created_at, k.link_envelope, k.revoked_at_chain_seq, k.chain_generation, k.carried_over, k.revocation_envelope
 FROM user_device_keys k
 WHERE k.user_id=ANY($1::uuid[])
   AND k.chain_generation=(SELECT max(h.chain_generation) FROM user_device_keys h WHERE h.user_id=k.user_id)
 ORDER BY k.user_id,k.chain_seq
 `
 
-type MeshNeighborKeysRow struct {
-	UserID       uuid.UUID
-	PublicKey    []byte
-	Kind         string
-	ChainSeq     int32
-	Revoked      bool
-	LinkEnvelope []byte
-}
-
-// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34). The links are
-// read only for a chain with a revoked key, whose proof needs all of them.
-func (q *Queries) MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error) {
+// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34).
+func (q *Queries) MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]UserDeviceKey, error) {
 	rows, err := q.db.Query(ctx, meshNeighborKeys, userIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []MeshNeighborKeysRow{}
+	items := []UserDeviceKey{}
 	for rows.Next() {
-		var i MeshNeighborKeysRow
+		var i UserDeviceKey
 		if err := rows.Scan(
+			&i.ID,
 			&i.UserID,
-			&i.PublicKey,
 			&i.Kind,
+			&i.PublicKey,
+			&i.CredentialID,
+			&i.Label,
+			&i.SignedByID,
+			&i.Signature,
 			&i.ChainSeq,
-			&i.Revoked,
+			&i.RevokedAt,
+			&i.CreatedAt,
 			&i.LinkEnvelope,
+			&i.RevokedAtChainSeq,
+			&i.ChainGeneration,
+			&i.CarriedOver,
+			&i.RevocationEnvelope,
 		); err != nil {
 			return nil, err
 		}

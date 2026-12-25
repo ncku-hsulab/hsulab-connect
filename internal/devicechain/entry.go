@@ -48,7 +48,7 @@ func SignerProofLength(rows []db.UserDeviceKey) (int, error) {
 	}
 	n := 0
 	for i, r := range rows {
-		if !r.RevokedAt.Valid && r.Kind != "MACHINE" {
+		if canSign(r) {
 			n = max(n, lengths[i])
 		}
 	}

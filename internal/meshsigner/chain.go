@@ -3,9 +3,9 @@
 package meshsigner
 
 import (
-	"encoding/json"
-
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
 type subject struct {
@@ -14,84 +14,29 @@ type subject struct {
 	KeyID     string `json:"keyId"`
 }
 
-type request struct {
+// Signer is the live key that signed a document, and the links that prove it to Portal.
+type Signer struct {
 	subject
 	Links []policy.Envelope `json:"links"`
+	// PublicKey is not sent: Portal reads it from the links.
+	PublicKey []byte `json:"-"`
 }
 
-// selectSigner projects an already verified envelope. It does not establish
-// trust. Only the pinned user's prefix through the signer is needed. A root
-// signature needs no chain, even if the upload included other proofs.
-func selectSigner(pin policy.SignerChain, env policy.Envelope) (request, bool) {
-	if pin.Validate() != nil || len(env.Chains) > policy.MaxChainProofs {
-		return request{}, false
+// SignerOf finds who signed env in the signer's current chain. The caller has verified the signature. Every request to
+// Portal takes its links from here, so they always reach the revocations that Portal checks (PROTOCOL.md 12.34, rule 6).
+func SignerOf(chain []db.UserDeviceKey, env policy.Envelope) (Signer, error) {
+	if len(chain) == 0 || chain[0].ChainSeq != 0 || chain[0].Kind != "PASSKEY" || len(env.Signatures) != 1 {
+		return Signer{}, errUnavailable
 	}
-	signed := make(map[string]bool)
-	for _, s := range env.Signatures {
-		if s.Type != policy.KeyTypeEd25519 && s.Type != policy.KeyTypeWebAuthn {
-			return request{}, false
-		}
-		signed[s.KeyID] = true
+	key, ok := devicechain.LiveSigner(chain, env.Signatures[0].KeyID)
+	if !ok {
+		return Signer{}, devicechain.ErrNoSigner
 	}
-	who := subject{UserID: pin.UserID, RootKeyID: pin.RootKeyID, KeyID: pin.RootKeyID}
-	if signed[pin.RootKeyID] {
-		return request{who, []policy.Envelope{}}, true
+	keyID := policy.KeyIDFor(key.PublicKey)
+	links, err := devicechain.SignerLinks(chain, keyID)
+	if err != nil {
+		return Signer{}, err
 	}
-	var shortest []policy.Envelope
-	for _, proof := range env.Chains {
-		links := proof.Links
-		if proof.Delegation != nil || len(links) < 2 || len(links) > policy.MaxChainLinks || !matchesRoot(pin, links[0]) {
-			continue
-		}
-		for i := 1; i < len(links) && (shortest == nil || i+1 < len(shortest)); i++ {
-			raw, err := policy.DecodeBase64URL(links[i].Payload)
-			if err != nil {
-				break
-			}
-			if policy.IsApprovalPayload(raw) {
-				continue // An enrollment occupies a chain position but cannot sign.
-			}
-			var link policy.DeviceLink
-			if json.Unmarshal(raw, &link) != nil || link.Type != policy.TypeDeviceLink || link.UserID != pin.UserID || link.ChainSeq != uint64(i) {
-				break
-			}
-			if link.Kind == policy.KindDevice && signed[link.NewKey.KeyID] {
-				who.KeyID, shortest = link.NewKey.KeyID, links[:i+1]
-				break
-			}
-		}
-	}
-	if shortest == nil {
-		return request{}, false
-	}
-	return request{who, flatLinks(shortest)}, true
-}
-
-// flatLinks never forwards nested proofs, unrelated chains, or a delegation.
-func flatLinks(links []policy.Envelope) []policy.Envelope {
-	out := make([]policy.Envelope, len(links))
-	for i, link := range links {
-		out[i] = policy.Envelope{Payload: link.Payload, Signatures: link.Signatures}
-	}
-	return out
-}
-
-func matchesRoot(pin policy.SignerChain, link policy.Envelope) bool {
-	raw, err := policy.DecodeBase64URL(link.Payload)
-	var first policy.DeviceLink
-	if err != nil || json.Unmarshal(raw, &first) != nil || first.UserID != pin.UserID {
-		return false
-	}
-	switch first.Type {
-	case policy.TypeDeviceLink:
-		return first.ChainSeq == 0 && first.Kind == policy.KindDevice && first.NewKey.KeyID == pin.RootKeyID
-	case policy.TypeChainRoot:
-		var root policy.ChainRootDoc
-		if json.Unmarshal(raw, &root) != nil {
-			return false
-		}
-		key, _, err := policy.PasskeyRootKey(root)
-		return err == nil && key.ID == pin.RootKeyID
-	}
-	return false
+	who := subject{UserID: key.UserID.String(), RootKeyID: policy.KeyIDFor(chain[0].PublicKey), KeyID: keyID}
+	return Signer{subject: who, Links: links, PublicKey: key.PublicKey}, nil
 }

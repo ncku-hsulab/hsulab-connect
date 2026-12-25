@@ -94,10 +94,8 @@ WHERE m.id=ANY(@machine_ids::uuid[]) AND (m.kind='LAB' OR (m.kind='PERSONAL' AND
 ORDER BY m.id;
 
 -- name: MeshNeighborKeys :many
--- Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34). The links are
--- read only for a chain with a revoked key, whose proof needs all of them.
-SELECT k.user_id,k.public_key,k.kind,k.chain_seq,(k.revoked_at IS NOT NULL)::bool AS revoked,
-  (CASE WHEN bool_or(k.revoked_at IS NOT NULL) OVER (PARTITION BY k.user_id) THEN k.link_envelope END)::bytea AS link_envelope
+-- Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34).
+SELECT k.*
 FROM user_device_keys k
 WHERE k.user_id=ANY(@user_ids::uuid[])
   AND k.chain_generation=(SELECT max(h.chain_generation) FROM user_device_keys h WHERE h.user_id=k.user_id)

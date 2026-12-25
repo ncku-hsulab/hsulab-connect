@@ -13,6 +13,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -46,9 +47,11 @@ func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID,
 }
 
 func signedByLiveKey(env policy.Envelope, keys []db.UserDeviceKey) bool {
-	return len(env.Signatures) == 1 && slices.ContainsFunc(keys, func(k db.UserDeviceKey) bool {
-		return !k.RevokedAt.Valid && k.Kind != "MACHINE" && policy.KeyIDFor(k.PublicKey) == env.Signatures[0].KeyID
-	})
+	if len(env.Signatures) != 1 {
+		return false
+	}
+	_, live := devicechain.LiveSigner(keys, env.Signatures[0].KeyID)
+	return live
 }
 
 func edgeProofs(ctx context.Context, client *meshsigner.Client, grants []docs.Grant) []*controlv1.MeshEdge {

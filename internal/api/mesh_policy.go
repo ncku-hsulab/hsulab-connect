@@ -17,7 +17,9 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/identity"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -66,6 +68,19 @@ func meshSigner(envelope []byte) (string, error) {
 	return e.Signatures[0].KeyID, nil
 }
 
+// meshSignerOf is the administrator's key that signed env, as Portal must be shown it.
+func meshSignerOf(ctx context.Context, q *db.Queries, admin uuid.UUID, env policy.Envelope) (meshsigner.Signer, error) {
+	chain, err := q.ListDeviceKeysForUser(ctx, admin)
+	if err != nil {
+		return meshsigner.Signer{}, internalErr(err)
+	}
+	signer, err := meshsigner.SignerOf(chain, env)
+	if err != nil {
+		return meshsigner.Signer{}, forbidden("not_a_signer")
+	}
+	return signer, nil
+}
+
 // meshSignerRevoked reports whether the newest rules of a personal machine were signed by a key that is no longer a live
 // key of its owner's chain (PROTOCOL.md 12.34). Portal's receipt vouches for the rules of a lab machine instead.
 func meshSignerRevoked(ctx context.Context, q *db.Queries, m db.Machine) (bool, error) {
@@ -87,9 +102,8 @@ func meshSignerRevoked(ctx context.Context, q *db.Queries, m db.Machine) (bool, 
 	if err != nil {
 		return false, internalErr(err)
 	}
-	return !slices.ContainsFunc(keys, func(k db.UserDeviceKey) bool {
-		return !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signer
-	}), nil
+	_, live := devicechain.LiveSigner(keys, signer)
+	return !live, nil
 }
 
 // meshConnections lists the owner's personal machines whose newest rules one of keys signed. Revoking keys closes them
@@ -418,7 +432,11 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 			return err
 		}
 		if m.Kind == kindLab {
-			if err := s.meshSigner.ApproveLab(ctx, pins[0], env, proposal); err != nil {
+			signer, err := meshSignerOf(ctx, q, p.UserID, env)
+			if err != nil {
+				return err
+			}
+			if err := s.meshSigner.ApproveLab(ctx, signer, env, proposal); err != nil {
 				return &problemError{status: http.StatusServiceUnavailable, code: "mesh_approval_unavailable", title: "Portal could not confirm the lab policy"}
 			}
 		}
