@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +59,13 @@ func (f *fixture) callSlowly(path string, body any, between func()) response {
 	return response{status: resp.StatusCode, body: answer, header: resp.Header}
 }
 
+// inChain has Portal add p to the owner's chain and returns the chain's links.
+func (f *portalLinkFixture) inChain(p *testPasskey) []policy.Envelope {
+	f.t.Helper()
+	f.expect(f.add(p), http.StatusCreated, "Passkey in the chain")
+	return (&signingFixture{fixture: f.fixture}).ownerChain()
+}
+
 // TestSlowBodyStoresNoKey: a request may send its body long after it was admitted. A Passkey that was removed, or a
 // sign-in that ended, in between adds no key on any route.
 func TestSlowBodyStoresNoKey(t *testing.T) {
@@ -92,14 +101,67 @@ func TestSlowBodyStoresNoKey(t *testing.T) {
 				"passkeyRoot": map[string]any{"credentialId": policy.EncodeBase64URL(p.credID), "publicKey": policy.EncodeBase64URL(p.cose)},
 			}
 		},
+		"terminal key": func(f *portalLinkFixture, p *testPasskey) (string, any) {
+			sf := &signingFixture{fixture: f.fixture, offset: &atomic.Int64{}}
+			machine := f.enrollMachine("owner", "desk", "PERSONAL")
+			f.inChain(p)
+			f.expect(f.uploadPolicy("owner", machine, "owner", func(d *policy.MachinePolicy) {
+				d.SSH.Enabled, d.SSH.PortalCert = true, true
+			}), http.StatusCreated, "enable portal cert")
+			payload, _ := sf.terminalDoc(machine.String(), time.Now())
+			return "/api/v1/terminal-keys", map[string]any{"envelope": policy.NewEnvelope(payload, p.assert(f.t, payload, 0, "", ""))}
+		},
+		"enrollment approval": func(f *portalLinkFixture, p *testPasskey) (string, any) {
+			links := f.inChain(p)
+			owner := f.users["owner"]
+			_, pub := machineKey(f.t)
+			noise := policy.EncodeBase64URL(make([]byte, 32))
+			r := f.call(http.MethodPost, "/api/v1/enrollments", "owner", map[string]any{"name": "desk", "kind": "PERSONAL", "publicKey": pub, "noiseKey": noise})
+			f.expect(r, http.StatusCreated, "create enrollment")
+			var enr struct{ ID, MachineID, DeviceCode string }
+			mustJSON(f.t, r.body, &enr)
+			return "/api/v1/enrollments/" + enr.ID + "/approve", map[string]any{
+				"deviceCode": enr.DeviceCode,
+				"approval": signedBy(f.t, p, policy.EnrollmentApproval{
+					Type: policy.TypeEnrollmentApproval, MachineLink: f.machineLinkDoc("owner", pub, noise, "desk"),
+					Genesis: policy.MachinePolicy{
+						Type: policy.TypeMachinePolicy, MachineID: enr.MachineID, MachineKeyID: keyIDOfB64(f.t, pub), NoiseKeyID: testNoiseKeyID,
+						OwnerUserID: owner.id.String(), Version: 1, Kind: "PERSONAL", Signers: []policy.SignerChain{chainOf(owner)},
+						AdminsAllowed: policy.AdminsAllowed{SSHAccounts: []string{}},
+						SSH:           policy.SSHPolicy{AccountMap: []policy.AccountMap{}, SharedServer: policy.SharedServer{Groups: []string{}}},
+						Services:      []policy.Service{}, Grants: []policy.Grant{}, IssuedAt: policy.NewTimestamp(time.Now()),
+					},
+				}, links),
+			}
+		},
+		"machine link": func(f *portalLinkFixture, p *testPasskey) (string, any) {
+			// A new chain has no entry for a machine of the old one.
+			machine, key := f.enrollMachineKey("owner", "desk", "PERSONAL")
+			f.emptyOwnerChain()
+			f.users["owner"].rootLink = policy.Envelope{}
+			f.registerChainRoot("owner")
+			f.inChain(p)
+			pub := policy.EncodeBase64URL(key.Public().(ed25519.PublicKey))
+			env := signedBy(f.t, p, f.machineLinkDoc("owner", pub, policy.EncodeBase64URL(make([]byte, 32)), "desk"), nil)
+			env.Chains = nil
+			return "/api/v1/machines/" + machine.String() + "/machine-links", env
+		},
+		"computer waiting for approval": func(f *portalLinkFixture, p *testPasskey) (string, any) {
+			f.inChain(p)
+			code, payload := f.waitingComputer()
+			return "/api/v1/device-keys/pending/" + code + "/link", map[string]any{
+				"link": policy.NewEnvelope(payload, p.assert(f.t, payload, 0, "", "")),
+			}
+		},
 	}
+	const stored = "SELECT (SELECT count(*) FROM user_device_keys) + (SELECT count(*) FROM session_keys) + (SELECT count(*) FROM terminal_keys)"
 	for name, route := range routes {
 		t.Run(name, func(t *testing.T) {
 			f := newPortalLinkFixture(t)
 			passkey := newTestPasskey(t)
 			f.listPasskeys(passkey)
 			path, body := route(f, passkey)
-			keys := f.count("SELECT count(*) FROM user_device_keys")
+			keys := f.count(stored)
 			expectProblem(t, f.callSlowly(path, body, func() { f.listPasskeys() }), http.StatusUnprocessableEntity, "passkey_not_registered")
 			f.listPasskeys(passkey)
 			expectProblem(t, f.callSlowly(path, body, func() {
@@ -109,7 +171,7 @@ func TestSlowBodyStoresNoKey(t *testing.T) {
 					t.Error(err)
 				}
 			}), http.StatusUnauthorized, "session_revoked")
-			if n := f.count("SELECT count(*) FROM user_device_keys"); n != keys {
+			if n := f.count(stored); n != keys {
 				t.Fatalf("%d keys, want %d: a refused request stored one", n, keys)
 			}
 			// The same request is good while the Passkey is listed and the sign-in lasts.

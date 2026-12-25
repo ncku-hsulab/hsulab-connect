@@ -106,6 +106,33 @@ func (f *portalLinkFixture) startWithImplicitRoot(root *testPasskey) {
 	}
 }
 
+// waitingComputer asks for a code for a new CLI key of the owner and returns it with the link to sign.
+func (f *portalLinkFixture) waitingComputer() (code string, payload []byte) {
+	f.t.Helper()
+	r := f.call(http.MethodPost, "/api/v1/device-keys/pending", "owner", map[string]any{
+		"publicKey": policy.EncodeBase64URL(newCLIKey(f.t).pub), "noiseKey": policy.EncodeBase64URL(make([]byte, 32)), "label": "laptop",
+	})
+	f.expect(r, http.StatusCreated, "ask for a code")
+	var request struct {
+		Code string `json:"code"`
+	}
+	mustJSON(f.t, r.body, &request)
+	r = f.call(http.MethodGet, "/api/v1/device-link-requests/"+request.Code, "owner", nil)
+	f.expect(r, http.StatusOK, "read the draft")
+	var pending struct {
+		Draft struct {
+			Payload    string `json:"payload"`
+			EmptyChain bool   `json:"emptyChain"`
+		} `json:"draft"`
+	}
+	mustJSON(f.t, r.body, &pending)
+	payload, err := policy.DecodeBase64URL(pending.Draft.Payload)
+	if err != nil || pending.Draft.EmptyChain {
+		f.t.Fatalf("draft %s: %v", r.body, err)
+	}
+	return request.Code, payload
+}
+
 func (f *portalLinkFixture) count(query string, args ...any) (n int) {
 	f.t.Helper()
 	if err := f.st.Pool().QueryRow(f.t.Context(), query, args...).Scan(&n); err != nil {
@@ -246,34 +273,13 @@ func TestFirstLinkAfterImplicitRoot(t *testing.T) {
 	})
 	t.Run("computer waiting for approval", func(t *testing.T) {
 		f, root, _ := start(t)
-		cli := newCLIKey(t)
-		r := f.call(http.MethodPost, "/api/v1/device-keys/pending", "owner", map[string]any{
-			"publicKey": policy.EncodeBase64URL(cli.pub), "noiseKey": policy.EncodeBase64URL(make([]byte, 32)), "label": "laptop",
-		})
-		f.expect(r, http.StatusCreated, "ask for a code")
-		var request struct {
-			Code string `json:"code"`
+		code, payload := f.waitingComputer()
+		var draft policy.DeviceLink
+		mustJSON(t, payload, &draft)
+		if draft.PrevHash != "" || draft.ChainSeq != 1 {
+			t.Fatalf("draft %+v", draft)
 		}
-		mustJSON(t, r.body, &request)
-		r = f.call(http.MethodGet, "/api/v1/device-link-requests/"+request.Code, "owner", nil)
-		f.expect(r, http.StatusOK, "read the draft")
-		var pending struct {
-			Draft struct {
-				Payload    string `json:"payload"`
-				PrevHash   string `json:"prevHash"`
-				ChainSeq   int    `json:"chainSeq"`
-				EmptyChain bool   `json:"emptyChain"`
-			} `json:"draft"`
-		}
-		mustJSON(t, r.body, &pending)
-		if d := pending.Draft; d.PrevHash != "" || d.ChainSeq != 1 || d.EmptyChain {
-			t.Fatalf("draft %+v", d)
-		}
-		payload, err := policy.DecodeBase64URL(pending.Draft.Payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r = f.call(http.MethodPost, "/api/v1/device-keys/pending/"+request.Code+"/link", "owner", map[string]any{
+		r := f.call(http.MethodPost, "/api/v1/device-keys/pending/"+code+"/link", "owner", map[string]any{
 			"link": policy.NewEnvelope(payload, root.assert(t, payload, 0, "", "")),
 		})
 		f.expect(r, http.StatusCreated, "the root approves the computer")
