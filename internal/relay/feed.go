@@ -261,11 +261,7 @@ func (r *Relay) applyPolicy(head feedHead, raw []byte) []func() {
 		return nil
 	}
 	machineID := head.MachineID
-	return []func(){func() {
-		_ = r.hub.sendToMachine(machineID, &controlv1.Envelope{Body: &controlv1.Envelope_Policy{
-			Policy: &controlv1.Policy{Envelope: rec.envelope, FeedSeq: rec.feedSeq},
-		}})
-	}}
+	return []func(){func() { r.sendNewestPolicy(machineID) }}
 }
 
 // parsePolicy reads the services of a canonical machine-policy envelope. The relay does not

@@ -64,6 +64,7 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 		return
 	}
 	c.hello = hello
+	c.policySent = hello.GetPolicyVersion()
 	switch hello.GetKind() {
 	case controlv1.ClientKind_CLIENT_KIND_DAEMON:
 		c.client = clientDaemon
@@ -170,7 +171,7 @@ func (r *Relay) welcome(c *carrier) {
 
 // catchUp sends the state a newly active daemon needs, on every Welcome including a resume: the full
 // revocation list (it does not depend on Hello.revocations_seen, so feed retention cannot lose it),
-// the current policy when it differs, routes, the owner's access view, pending commands and the
+// every policy version the machine does not have, routes, the owner's access view, pending commands and the
 // metrics mode, then ReplayComplete.
 func (r *Relay) catchUp(c *carrier) {
 	id := c.machineID
@@ -194,11 +195,12 @@ func (r *Relay) catchUp(c *carrier) {
 		}}})
 	}
 	if pol, ok := r.dir.currentPolicy(id); ok {
-		h := c.hello
-		if h.GetPolicyVersion() < pol.version || (h.GetPolicyVersion() == pol.version && h.GetPolicyHeadHash() != pol.headHash) {
-			_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_Policy{Policy: &controlv1.Policy{Envelope: pol.envelope, FeedSeq: pol.feedSeq}}})
+		// The same version with another head is refused, and the daemon's PolicyResult says so.
+		if h := c.hello; h.GetPolicyVersion() == pol.version && h.GetPolicyHeadHash() != pol.headHash {
+			_ = c.send(policyMessage(pol))
 		}
 	}
+	r.sendPolicies(c)
 	_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_MachineSettings{MachineSettings: &controlv1.MachineSettings{
 		AutoUpdate: r.dir.autoUpdateOf(id),
 	}}})

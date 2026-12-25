@@ -276,6 +276,8 @@ type Querier interface {
 	// One person's rows of a kind in any state, newest first.
 	ListPendingDecisionsOf(ctx context.Context, arg ListPendingDecisionsOfParams) ([]PendingDecision, error)
 	ListPolicyVersions(ctx context.Context, arg ListPolicyVersionsParams) ([]MachinePolicyVersion, error)
+	// The versions a machine missed while it was offline, oldest first (GET /internal/policy-versions).
+	ListPolicyVersionsAfter(ctx context.Context, arg ListPolicyVersionsAfterParams) ([]ListPolicyVersionsAfterRow, error)
 	// Snapshot: the feed item of every removal still queued and inside its window (PROTOCOL.md 12.1a, T-B3
 	// follow-ups). The item carries the signed envelope, so a relay restart rebuilds the queue from current state.
 	ListQueuedAccountRemovalFeedItems(ctx context.Context) ([]ListQueuedAccountRemovalFeedItemsRow, error)

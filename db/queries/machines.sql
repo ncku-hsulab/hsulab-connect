@@ -162,6 +162,13 @@ WHERE machine_id = @machine_id AND (@before::bigint = 0 OR version < @before::bi
 ORDER BY version DESC
 LIMIT @max_rows;
 
+-- name: ListPolicyVersionsAfter :many
+-- The versions a machine missed while it was offline, oldest first (GET /internal/policy-versions).
+SELECT version, envelope FROM machine_policy_versions
+WHERE machine_id = @machine_id AND version > @after
+ORDER BY version
+LIMIT @max_rows;
+
 -- name: InsertAccountRemovalDocument :execrows
 -- A removal is single use, by its payload hash and by its removalId: zero rows means it was already accepted.
 INSERT INTO machine_account_removals (document_hash, machine_id, uploaded_by_user_id, removal_id, expires_at)

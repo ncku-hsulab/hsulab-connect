@@ -1059,6 +1059,45 @@ func (q *Queries) ListPolicyVersions(ctx context.Context, arg ListPolicyVersions
 	return items, nil
 }
 
+const listPolicyVersionsAfter = `-- name: ListPolicyVersionsAfter :many
+SELECT version, envelope FROM machine_policy_versions
+WHERE machine_id = $1 AND version > $2
+ORDER BY version
+LIMIT $3
+`
+
+type ListPolicyVersionsAfterParams struct {
+	MachineID uuid.UUID
+	After     int64
+	MaxRows   int32
+}
+
+type ListPolicyVersionsAfterRow struct {
+	Version  int64
+	Envelope []byte
+}
+
+// The versions a machine missed while it was offline, oldest first (GET /internal/policy-versions).
+func (q *Queries) ListPolicyVersionsAfter(ctx context.Context, arg ListPolicyVersionsAfterParams) ([]ListPolicyVersionsAfterRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyVersionsAfter, arg.MachineID, arg.After, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPolicyVersionsAfterRow{}
+	for rows.Next() {
+		var i ListPolicyVersionsAfterRow
+		if err := rows.Scan(&i.Version, &i.Envelope); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listQueuedAccountRemovalFeedItems = `-- name: ListQueuedAccountRemovalFeedItems :many
 SELECT f.machine_id, f.payload
 FROM feed_items f
