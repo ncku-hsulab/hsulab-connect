@@ -50,8 +50,9 @@ import (
 // LeaderLockKey is the advisory lock key (hashtext of this name).
 const LeaderLockKey = "hsulab-connect-directory"
 
-// maxBody bounds one snapshot response. Portal sends the whole directory each time.
-const maxBody = 8 << 20
+// maxBody bounds one snapshot response. Portal sends the whole directory each time, with every signed revocation and its
+// signer's chain. It is the relay's limit for the same snapshot (proofMaxBytes in internal/relay/proof.go).
+const maxBody = 32 << 20
 
 // credentialRetry is the wait after Portal rejects the bridge credential (401/403). The credential
 // needs an operator; retrying faster only adds failed requests to Portal's audit.

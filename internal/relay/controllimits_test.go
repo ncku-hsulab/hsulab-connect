@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 )
 
 // TestControlBucket: a flood of control messages is cut to the burst, then to the rate (audit F5).
@@ -94,5 +97,33 @@ func TestDirectoryProofCoalesced(t *testing.T) {
 	}
 	if n := hits.Load(); n != 1 {
 		t.Fatalf("%d connect-api requests for 51 proof requests, want 1", n)
+	}
+}
+
+// TestDirectoryProofLimits: a snapshot with many revocations by long chains reaches the daemons, up to one control frame.
+func TestDirectoryProofLimits(t *testing.T) {
+	size := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Every character is escaped, so the answer is twice as large as the body.
+		_ = json.NewEncoder(w).Encode(directoryProofDoc{
+			Body: strings.Repeat(`"`, size), Signature: strings.Repeat("A", 86), KID: "k", JWKS: json.RawMessage(`{"keys":[]}`),
+		})
+	}))
+	defer srv.Close()
+	r := &Relay{cfg: Config{FeedURL: srv.URL}, feedHTTP: srv.Client()}
+
+	size = proofMaxBody
+	b, err := r.fetchDirectoryProof(t.Context())
+	if err != nil {
+		t.Fatalf("the largest snapshot: %v", err)
+	}
+	if err := writeFrame(io.Discard, &controlv1.Envelope{Body: &controlv1.Envelope_DirectoryProof{DirectoryProof: &controlv1.DirectoryProof{
+		Body: b.body, Signature: b.signature, Kid: b.kid,
+	}}}); err != nil {
+		t.Fatalf("the largest snapshot does not fit a frame: %v", err)
+	}
+	size++
+	if _, err := r.fetchDirectoryProof(t.Context()); err == nil {
+		t.Fatal("a snapshot that fits no frame was taken")
 	}
 }
