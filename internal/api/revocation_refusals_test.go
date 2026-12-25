@@ -157,6 +157,36 @@ func TestRevokeRefusals(t *testing.T) {
 	}
 }
 
+// TestRevokedKeySignsNoRevocation: a revoked root still names its chain (PROTOCOL.md 12.34, rule 4), so the key that signed
+// the document is checked on its own, for the member and for an administrator.
+func TestRevokedKeySignsNoRevocation(t *testing.T) {
+	f, owner, phoneID, preview, template := phoneRevocation(t)
+	admin, adminRoot := addMeshSigner(t, f, "revoked-admin", true)
+	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE directory_users SET admin = true WHERE id = $1", admin.id); err != nil {
+		t.Fatal(err)
+	}
+	revokeUnsigned(t, f.st, admin.id, policy.KeyIDFor(admin.passkey.cose), "directory")
+	revokeUnsigned(t, f.st, owner.id, policy.KeyIDFor(owner.pub), "directory")
+	post := func(document json.RawMessage) response {
+		return f.call("POST", "/api/v1/device-keys/"+phoneID+"/revoke", "owner", map[string]any{"documents": []json.RawMessage{document}})
+	}
+	template.IssuedAt = policy.NewTimestamp(time.Now())
+	chains := chainsOf(t, preview)
+	expectProblem(t, post(signedEnvelope(t, owner, template, chains)), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+
+	payload, err := jcs.Marshal(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := policy.NewEnvelope(payload, admin.passkey.assert(t, payload, 0, "", ""))
+	env.Chains = slices.Concat(chains, []policy.ChainProof{{Links: []policy.Envelope{adminRoot}}})
+	raw, err := env.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectProblem(t, post(raw), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+}
+
 // TestOrdinaryKeyRevocationNotifiesNoAdministrator: a device key of a user who is not a trusted administrator notifies no
 // administrator. (A key of a trusted administrator notifies each trusted administrator once; see internal/adminnotify.)
 func TestOrdinaryKeyRevocationNotifiesNoAdministrator(t *testing.T) {

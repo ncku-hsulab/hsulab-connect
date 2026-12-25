@@ -1,7 +1,8 @@
 // Package adminset is the administrator set Connect trusts. Portal's signed directory snapshot marks an administrator
 // (directory_users.admin, stored as admin AND ACTIVE). Automation accounts are never administrators. An administrator
-// counts only when the active chain root of the user is a Passkey that Portal lists: only then may the user sign an
-// administrator-path revocation (protocol v0.14.0, VerifyKeyRevocation) or hold an AccessView admin entry.
+// counts only when the chain root of the user is a Passkey that Portal lists: only then may the user sign an
+// administrator-path revocation (protocol v0.14.0, VerifyKeyRevocation) or hold an AccessView admin entry. The root only
+// names the chain, so it may be revoked (PROTOCOL.md 12.34, rule 4). Whoever accepts a signature checks its key.
 package adminset
 
 import (
@@ -37,7 +38,7 @@ func trustedOf(pins []policy.SignerChain) (map[uuid.UUID]bool, error) {
 	return out, nil
 }
 
-// Pins returns the signer chains of the trusted administrators: each one's active chain root, a Passkey listed in Portal's
+// Pins returns the signer chains of the trusted administrators: each one's chain root, a Passkey listed in Portal's
 // directory. These are the userPins of the administrator path of VerifyKeyRevocation.
 func Pins(ctx context.Context, q *db.Queries) ([]policy.SignerChain, error) {
 	users, err := q.ListAdminUsers(ctx)
@@ -50,7 +51,7 @@ func Pins(ctx context.Context, q *db.Queries) ([]policy.SignerChain, error) {
 		if err != nil {
 			return nil, err
 		}
-		root, kind, ok := activeChainRoot(rows)
+		root, kind, ok := chainRoot(rows)
 		if !ok || kind != "PASSKEY" || !slices.Contains(u.PasskeyKeyIds, root) {
 			continue
 		}
@@ -59,13 +60,10 @@ func Pins(ctx context.Context, q *db.Queries) ([]policy.SignerChain, error) {
 	return pins, nil
 }
 
-// activeChainRoot returns the chain root of a user's rows (its key ID and kind) when it is not revoked.
-func activeChainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
+// chainRoot returns the key ID and kind of the chain root in a user's rows.
+func chainRoot(rows []db.UserDeviceKey) (keyID, kind string, ok bool) {
 	for _, k := range rows {
 		if k.ChainSeq == 0 {
-			if k.RevokedAt.Valid {
-				return "", "", false
-			}
 			return policy.KeyIDFor(k.PublicKey), k.Kind, true
 		}
 	}

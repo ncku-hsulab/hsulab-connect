@@ -581,6 +581,10 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	if err != nil {
 		return nil, err
 	}
+	revoked, err := revokedSignerKeys(ctx, q, pins)
+	if err != nil {
+		return nil, err
+	}
 	want := map[string]bool{}
 	for _, k := range plan {
 		want[policy.KeyIDFor(k.PublicKey)] = true
@@ -594,6 +598,9 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		doc, err := s.policyVerifier().VerifyKeyRevocation(env, adminUserIDs(admins), pins)
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", err.Error())
+		}
+		if signedByRevokedKey(env, revoked) {
+			return nil, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked")
 		}
 		if doc.UserID != userID.String() {
 			return nil, unprocessable("revocation_document_invalid", "the document is for another user")
@@ -622,6 +629,21 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		}
 	}
 	return out, nil
+}
+
+// signedByRevokedKey reports whether a revoked key signed env, or delegated to a session key for it. VerifyKeyRevocation
+// leaves this to its caller.
+func signedByRevokedKey(env policy.Envelope, revoked map[string]policy.RevokedKey) bool {
+	signatures := env.Signatures
+	for _, proof := range env.Chains {
+		if proof.Delegation != nil {
+			signatures = slices.Concat(signatures, proof.Delegation.Signatures)
+		}
+	}
+	return slices.ContainsFunc(signatures, func(sig policy.Signature) bool {
+		_, bad := revoked[sig.KeyID]
+		return bad
+	})
 }
 
 // revocationPins are the chains a revocation document may be signed by (VerifyKeyRevocation's userPins): the user's own

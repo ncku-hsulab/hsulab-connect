@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -150,9 +151,6 @@ func (s *Server) verifyTerminalKey(ctx context.Context, q *db.Queries, p princip
 	if err != nil {
 		return policy.TerminalKey{}, err
 	}
-	if chain.HasPendingRoot() && rows[0].RevokedAt.Valid {
-		return policy.TerminalKey{}, unprocessable("passkey_not_in_chain", "the Passkey that roots your chain was removed")
-	}
 	if len(env.Signatures) != 1 {
 		return policy.TerminalKey{}, unprocessable(policy.CodeTerminalKeyInvalid, "a terminal key has exactly one signature")
 	}
@@ -177,6 +175,13 @@ func (s *Server) verifyTerminalKey(ctx context.Context, q *db.Queries, p princip
 	key, err := s.policyVerifier().VerifyTerminalKey(env, chain, delegation, now)
 	if err != nil {
 		return policy.TerminalKey{}, rejectPolicy(err)
+	}
+	passkey := key.SignerKeyID
+	if key.DelegationKeyID != "" {
+		passkey = key.DelegationKeyID
+	}
+	if _, live := devicechain.LiveSigner(rows, passkey); !live {
+		return policy.TerminalKey{}, unprocessable("passkey_not_in_chain", "the Passkey that signed was revoked")
 	}
 	return key, nil
 }

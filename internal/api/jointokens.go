@@ -133,7 +133,7 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // validateAdminSigners checks that every signer of a join token is a current administrator whose
-// pinned chain root is that user's chain root and is not revoked (PROTOCOL.md 12.1, "Lab genesis").
+// pinned chain root is that user's chain root (PROTOCOL.md 12.1, "Lab genesis").
 func (s *Server) validateAdminSigners(ctx context.Context, q *db.Queries, signers []policy.SignerChain) error {
 	trusted, err := s.trustedPins(ctx, q)
 	if err != nil {
