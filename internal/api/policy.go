@@ -266,6 +266,10 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if len(env.Signatures) == 0 {
 		return acceptedPolicy{}, unprocessable("no_signature", "envelope has no signatures")
 	}
+	// The chain lock comes before the machine lock, as in every transaction that takes both.
+	if err := lockOwnChain(ctx, q, p); err != nil {
+		return acceptedPolicy{}, err
+	}
 	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
 	if err != nil {
 		return acceptedPolicy{}, err
@@ -305,10 +309,15 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if err != nil {
 		return acceptedPolicy{}, internalErr(err)
 	}
-	if st.SignedByMachineKey(env) {
-		if err := s.checkResetSigners(ctx, q, doc.Kind, ownerID, doc.Signers); err != nil {
-			return acceptedPolicy{}, err
-		}
+	// Every other version is signed by the member who uploads it, so what it introduces is recorded under one member.
+	byMachineKey := len(env.Signatures) == 1 && st.SignedByMachineKey(env)
+	if byMachineKey {
+		err = s.checkResetSigners(ctx, q, doc.Kind, ownerID, doc.Signers)
+	} else {
+		_, err = requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer"))
+	}
+	if err != nil {
+		return acceptedPolicy{}, err
 	}
 	// A protective limit, not a quota: Portal takes at most 64 services per machine (P5 services_changed).
 	if len(doc.Services) > machineevents.MaxServicesPerEvent {
@@ -338,7 +347,7 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	}
 	return acceptedPolicy{
 		env: env, canonical: canonical, doc: doc, next: next, prev: st, machine: m, grants: grants, ownerID: ownerID,
-		sessions: sessions, byMachineKey: st.SignedByMachineKey(env),
+		sessions: sessions, byMachineKey: byMachineKey,
 	}, nil
 }
 
@@ -429,8 +438,8 @@ func (s *Server) applyPolicyEffects(ctx context.Context, q *db.Queries, p princi
 
 // mirrorPolicy copies services and grants of an accepted document into the mirror tables. Grants
 // that disappear from the document are revoked on the server and reported on the feed.
-// signedBy is the key ID of the signer that introduced this version, and actor the member who uploaded it. Grants new in
-// it record both.
+// signedBy is the key ID of the signer that introduced this version, and actor the member who signed and uploaded it (or
+// only uploaded it, for a reset by the machine key). Grants new in it record both.
 // replaced are the signers a local reset-lock version replaced; they are notified of grants it adds.
 func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machineID uuid.UUID, doc policy.MachinePolicy, before []db.MachineGrant, requestGrants map[string]uuid.UUID, version uint64, signedBy string, replaced []policy.SignerChain) error {
 	if err := q.DeleteMachineServices(ctx, machineID); err != nil {

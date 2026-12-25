@@ -569,11 +569,14 @@ paths:
     post:
       tags: [policy]
       operationId: uploadMachinePolicy
-      summary: "Upload the next signed policy version (signed by any current signer)."
+      summary: "Upload the next policy version, signed by the caller as a current signer."
       description: |
         The server checks the envelope against the chain rules (`version == current+1`,
         `prevHash`, signer in the previous signer set, no resurrection of revoked grant IDs) and
-        stores it. A version conflict returns 409 with the current head.
+        stores it. A version conflict returns 409 with the current head. The caller must be the signer: a version by a key
+        that is not a live key of the caller's chain, or a browser key it delegated, is refused with 403 `not_a_signer`,
+        and one by a Passkey that the caller removed in Portal with 422 `passkey_not_registered`. Only a local reset is
+        signed by the machine key instead.
       security:
         - bearerAuth: []
       parameters:
@@ -1405,7 +1408,7 @@ paths:
       summary: "Add a device or passkey to the caller's chain. Requires a link signed by an existing chain key (for a passkey, Portal may sign it instead), or a passkey root on an empty chain."
       description: |
         Three bodies share this route (PROTOCOL.md 12.1a, "Passkey-rooted chain creation"):
-        - `{kind, label, publicKey, link}` (CreateDeviceKeyRequest): a link signed by an existing chain key. The link of a passkey may be signed by a Portal member key instead (PROTOCOL.md 12.36), also when no key of the chain is live any more. An empty chain is refused with 403 `passkey_root_required`, a key that was revoked before with 409 `device_key_revoked`, and a Portal signature on any other link with 422 `portal_link_invalid`. A passkey that Portal does not list for the caller is refused with 422 `passkey_not_registered`, whoever signed its link. Right after a registration this can be temporary, until Connect has Portal's new directory: ask again for a few seconds.
+        - `{kind, label, publicKey, link}` (CreateDeviceKeyRequest): a link signed by an existing chain key. The link of a passkey may be signed by a Portal member key instead (PROTOCOL.md 12.36), also when no key of the chain is live any more. An empty chain is refused with 403 `passkey_root_required`, a key that was revoked before with 409 `device_key_revoked`, and a Portal signature on any other link with 422 `portal_link_invalid`. A passkey that Portal does not list for the caller is refused with 422 `passkey_not_registered`, whoever signed its link. Right after a registration this can be temporary, until Connect has Portal's new directory: ask again for a few seconds. A chain whose Passkey root Portal does not bind to the caller is refused with 409 `chain_root_unbound`: no machine trusts it, so start a new chain with `POST /device-keys/reset`. A link by a Passkey that the caller removed in Portal is refused with 422 `passkey_not_registered` too.
         - `{passkeyRoot, link}` (PasskeyRootLinkRequest): on an empty chain of an account with a passkey, the first CLI key. `link` is the D6 device link at chainSeq 1 with an empty prevHash, signed by the passkey itself (WebAuthn, UV). Connect stores the passkey as the implicit root at chainSeq 0 and the link in one transaction.
         - `{chainRoot}` (ChainRootRequest): the dashboard's 簽名裝置 page creates a passkey root alone, from a signed `hsulab.chain-root/1` document.
         The passkey root bodies are refused with 422 `passkey_not_registered` when the account has no passkey. Any body on a non-empty chain other than a normal link is refused with 409 `chain_exists`.
@@ -1559,7 +1562,8 @@ paths:
         `link` is an envelope with one signature over the draft payload: a passkey assertion (WebAuthn, UP and UV),
         or an Ed25519 signature by an active CLI key of the chain. An empty chain also needs `passkeyRoot`
         (the passkey that signed the link, from GET /api/v1/me/passkeys). The request is single-use:
-        a second link answers 409 `request_used`; an expired code answers 410 `request_expired`.
+        a second link answers 409 `request_used`; an expired code answers 410 `request_expired`. A chain whose Passkey
+        root Portal does not bind to the caller answers 409 `chain_root_unbound` (see `POST /device-keys`).
       security:
         - bearerAuth: []
       parameters:
@@ -1610,6 +1614,9 @@ paths:
 
         A passkey that Portal does not list for the caller answers 422 `passkey_not_registered`. Right after a
         registration this can be temporary, until Connect has Portal's new directory: ask again for a few seconds.
+
+        A chain whose Passkey root Portal does not bind to the caller (`passkeyKeyIds`) answers 409 `chain_root_unbound`.
+        No machine trusts such a chain: start a new one with `POST /device-keys/reset`.
       security:
         - bearerAuth: []
       requestBody:
@@ -1625,6 +1632,7 @@ paths:
               schema: {$ref: "#/components/schemas/PasskeyLinkDraft"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
         default: {$ref: "#/components/responses/Error"}
 

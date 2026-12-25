@@ -11,7 +11,6 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
-	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/pending"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
@@ -137,14 +136,18 @@ func (s *Server) registerSessionKey(w http.ResponseWriter, r *http.Request, p pr
 				return err
 			}
 		} else {
-			// The replay checks the stored chain; LiveSigner decides who may sign, the implicit root included
+			// The replay checks the stored chain; requireNewSigner decides who may sign, the implicit root included
 			// (PROTOCOL.md 12.3.4: the delegation completes a chain that holds only that root).
 			if _, err := s.chainOf(ctx, rows, p.UserID.String()); err != nil {
 				return err
 			}
-			signer, live := devicechain.LiveSigner(rows, delegator)
-			if !live || signer.Kind != "PASSKEY" {
-				return unprocessable("passkey_not_in_chain", "the Passkey that signed is not an active member of your chain")
+			notInChain := unprocessable("passkey_not_in_chain", "the Passkey that signed is not an active member of your chain")
+			signer, err := requireNewSigner(ctx, q, p.UserID, delegator, notInChain)
+			if err != nil {
+				return err
+			}
+			if signer.Kind != "PASSKEY" {
+				return notInChain
 			}
 			passkey, err := policy.NewWebAuthnKey(signer.PublicKey)
 			if err != nil {

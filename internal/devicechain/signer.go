@@ -20,12 +20,14 @@ func Root(rows []db.UserDeviceKey) (db.UserDeviceKey, bool) {
 	return rows[i], true
 }
 
-// canSign reports whether k may sign now. A MACHINE key never signs for its owner.
+// canSign reports whether k is a live signer. A MACHINE key never signs for its owner.
 func canSign(k db.UserDeviceKey) bool {
 	return !k.RevokedAt.Valid && k.Kind != "MACHINE"
 }
 
-// LiveSigner returns the key of the chain that has keyID and may sign now.
+// LiveSigner returns the key of the chain that has keyID and is not revoked: what it signed stands. It does not say that
+// the key may sign something new, because it does not know whether Portal still lists a Passkey (PROTOCOL.md 12.35, rule
+// 5). internal/api/newsignature.go decides that.
 func LiveSigner(rows []db.UserDeviceKey, keyID string) (db.UserDeviceKey, bool) {
 	i := slices.IndexFunc(rows, func(k db.UserDeviceKey) bool { return canSign(k) && policy.KeyIDFor(k.PublicKey) == keyID })
 	if i < 0 {

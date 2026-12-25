@@ -92,6 +92,9 @@ func (s *Server) saveMeshGroup(w http.ResponseWriter, r *http.Request, p princip
 	ctx := r.Context()
 	var next docs.Head
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if e := lockOwnChain(ctx, q, p); e != nil {
+			return e
+		}
 		pin, e := s.meshAdmin(ctx, q, p)
 		if e != nil {
 			return e
@@ -117,6 +120,9 @@ func (s *Server) saveMeshGroup(w http.ResponseWriter, r *http.Request, p princip
 		verified, e := docs.VerifyGroupCommitment(g, input.Salts, env, identity.Authority{Verifier: s.policyVerifier(), Chains: pins, Revoked: revoked}, id.String(), last)
 		if e != nil {
 			return invalid
+		}
+		if _, e = requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer")); e != nil {
+			return e
 		}
 		next = verified.Head()
 		body, e := jcs.Marshal(doc)

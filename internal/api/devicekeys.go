@@ -226,6 +226,9 @@ func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, row
 	if err != nil {
 		return db.UserDeviceKey{}, unprocessable("key_invalid", "the signed link names a key that is not base64url")
 	}
+	if err := requireBoundRoot(ctx, q, p.UserID, rows); err != nil {
+		return db.UserDeviceKey{}, err
+	}
 	kind := linkKind(link)
 	if kind == "PASSKEY" {
 		// A signature has no end date, a registration has: a signed link may be older than the removal of its Passkey.
@@ -233,7 +236,7 @@ func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, row
 			return db.UserDeviceKey{}, err
 		}
 	}
-	signedBy, signature, err := linkSigner(rows, env)
+	signedBy, signature, err := linkSigner(ctx, q, p.UserID, env)
 	if err != nil {
 		return db.UserDeviceKey{}, err
 	}
@@ -265,9 +268,9 @@ func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, row
 	return key, nil
 }
 
-// linkSigner returns the row of the key that signed a link the chain accepted, and its signature. A link that Portal
+// linkSigner returns the row of the key that signed a link member's chain accepted, and its signature. A link that Portal
 // signed has no such row: Portal's key is not in the chain (PROTOCOL.md 12.36).
-func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []byte, error) {
+func linkSigner(ctx context.Context, q *db.Queries, member uuid.UUID, env policy.Envelope) (uuid.NullUUID, []byte, error) {
 	sig := env.Signatures[0]
 	signature, err := policy.DecodeBase64URL(sig.Signature)
 	if err != nil {
@@ -276,26 +279,11 @@ func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []
 	if sig.Type == policy.SignaturePortal {
 		return uuid.NullUUID{}, signature, nil
 	}
-	key, live := devicechain.LiveSignerOf(rows, env)
-	if !live {
-		return uuid.NullUUID{}, nil, unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
+	key, err := requireNewSignature(ctx, q, member, env, unprocessable("signer_not_in_chain", "the signing key is not an active chain key"))
+	if err != nil {
+		return uuid.NullUUID{}, nil, err
 	}
 	return uuid.NullUUID{UUID: key.ID, Valid: true}, signature, nil
-}
-
-// requirePasskeyRegistered refuses a passkey that Portal does not list as a signing-capable passkey of userID now
-// (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). A key ID is sha256: plus the hex SHA-256 of the COSE_Key bytes, as
-// stored. A missing list is empty, so nothing is accepted until Portal sends it. Whoever stores the key calls this in
-// the transaction that stores it, after lockOwnChain.
-func requirePasskeyRegistered(ctx context.Context, q *db.Queries, userID uuid.UUID, cose []byte) error {
-	user, err := q.GetDirectoryUser(ctx, userID)
-	if err != nil {
-		return internalErr(err)
-	}
-	if slices.Contains(user.PasskeyKeyIds, policy.KeyIDFor(cose)) {
-		return nil
-	}
-	return unprocessable("passkey_not_registered", "this passkey is not registered to the account for signing")
 }
 
 // present reports whether a raw JSON member is set (absent and null both count as not set).
@@ -595,19 +583,10 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	if len(raw) == 0 {
 		return nil, unprocessable("revocation_documents_required", "every revoked key needs a signed hsulab.key-revocation/1 document (GET revoke-preview lists them)")
 	}
-	admins, err := s.trustedAdmins(ctx, q)
+	own, admins, err := s.revocationPins(ctx, q, userID, rows)
 	if err != nil {
 		return nil, err
 	}
-	own, others, err := s.revocationPins(ctx, q, userID, rows)
-	if err != nil {
-		return nil, err
-	}
-	revoked, err := revokedSignerKeys(ctx, q, slices.Concat(own, others))
-	if err != nil {
-		return nil, err
-	}
-	verifier, adminIDs := s.policyVerifier(), adminUserIDs(admins)
 	want := map[string]bool{}
 	for _, k := range plan {
 		want[policy.KeyIDFor(k.PublicKey)] = true
@@ -618,19 +597,9 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", "document: "+err.Error())
 		}
-		// The self path first, then the administrator path, as VerifyKeyRevocation orders them. One key may be in the
-		// chains of both, so the pins of the path that took the signature also decide whether its signer is revoked.
-		pins := own
-		doc, err := verifier.VerifyKeyRevocation(env, nil, own)
+		doc, err := s.verifyRevocationDocument(ctx, q, env, own, admins)
 		if err != nil {
-			pins = others
-			doc, err = verifier.VerifyKeyRevocation(env, adminIDs, others)
-		}
-		if err != nil {
-			return nil, unprocessable("revocation_document_invalid", err.Error())
-		}
-		if _, err := verifier.VerifySigners(env, pins, revoked); err != nil {
-			return nil, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked: "+err.Error())
+			return nil, err
 		}
 		if doc.UserID != userID.String() {
 			return nil, unprocessable("revocation_document_invalid", "the document is for another user")
@@ -661,22 +630,48 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	return out, nil
 }
 
+// verifyRevocationDocument verifies one revocation document and that its signer may sign now. One key may be in several
+// chains, so the first chain that proves the signature, the user's own before the administrators', names the member whose
+// revocations and Passkeys decide.
+func (s *Server) verifyRevocationDocument(ctx context.Context, q *db.Queries, env policy.Envelope, own, admins []policy.SignerChain) (policy.KeyRevocation, error) {
+	verifier := s.policyVerifier()
+	reason := unprocessable("revocation_document_invalid", "no chain can sign this revocation")
+	for i, pin := range slices.Concat(own, admins) {
+		pins, signer := []policy.SignerChain{pin}, uuid.MustParse(pin.UserID)
+		doc, err := verifier.VerifyKeyRevocation(env, map[string]bool{pin.UserID: i >= len(own)}, pins)
+		if err != nil {
+			reason = unprocessable("revocation_document_invalid", err.Error())
+			continue
+		}
+		revoked, err := revokedSignerKeys(ctx, q, pins)
+		if err != nil {
+			return policy.KeyRevocation{}, err
+		}
+		if _, err := verifier.VerifySigners(env, pins, revoked); err != nil {
+			return policy.KeyRevocation{}, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked: "+err.Error())
+		}
+		_, err = requireNewSignature(ctx, q, signer, env, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked"))
+		return doc, err
+	}
+	return policy.KeyRevocation{}, reason
+}
+
 // revocationPins are the chains a revocation document may be signed by: own is the user's chain root (the self path), and
-// others are the Passkey chains of the other trusted administrators (the administrator path).
-func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) (own, others []policy.SignerChain, err error) {
+// admins are the Passkey chains of the other trusted administrators (the administrator path).
+func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) (own, admins []policy.SignerChain, err error) {
 	if root, ok := chainRootKeyID(rows); ok {
 		own = append(own, policy.SignerChain{UserID: userID.String(), RootKeyID: root})
 	}
-	admins, err := s.trustedPins(ctx, q)
+	pins, err := s.trustedPins(ctx, q)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, p := range admins {
+	for _, p := range pins {
 		if p.UserID != userID.String() {
-			others = append(others, p)
+			admins = append(admins, p)
 		}
 	}
-	return own, others, nil
+	return own, admins, nil
 }
 
 // revocationDocuments is what a client signs to revoke the keys of plan (devicechain.Plan): one hsulab.key-revocation/1
@@ -840,13 +835,4 @@ func (s *Server) checkIssuedAtRecent(issued time.Time) error {
 		return unprocessable("issued_at_not_recent", "the document's issuedAt must be at most 2 minutes old and at most 30 seconds ahead of Connect's clock")
 	}
 	return nil
-}
-
-// adminUserIDs returns the trusted administrator set as the user IDs VerifyKeyRevocation takes.
-func adminUserIDs(admins map[uuid.UUID]bool) map[string]bool {
-	out := make(map[string]bool, len(admins))
-	for id := range admins {
-		out[id.String()] = true
-	}
-	return out
 }

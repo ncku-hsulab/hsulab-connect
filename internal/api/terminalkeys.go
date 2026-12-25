@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
-	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
@@ -180,8 +179,8 @@ func (s *Server) verifyTerminalKey(ctx context.Context, q *db.Queries, p princip
 	if key.DelegationKeyID != "" {
 		passkey = key.DelegationKeyID
 	}
-	if _, live := devicechain.LiveSigner(rows, passkey); !live {
-		return policy.TerminalKey{}, unprocessable("passkey_not_in_chain", "the Passkey that signed was revoked")
+	if _, err := requireNewSigner(ctx, q, p.UserID, passkey, unprocessable("passkey_not_in_chain", "the Passkey that signed was revoked")); err != nil {
+		return policy.TerminalKey{}, err
 	}
 	return key, nil
 }

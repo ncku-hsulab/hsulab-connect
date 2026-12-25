@@ -815,7 +815,7 @@ func (s *Server) storeMachineLink(ctx context.Context, q *db.Queries, owner uuid
 	if link.NewKey.KeyID != policy.KeyIDFor(machinePub) || link.NoiseKey != policy.EncodeBase64URL(noisePub) {
 		return unprocessable("machine_link_mismatch", "the link names another machine key or Noise key")
 	}
-	signedBy, signature, err := linkSigner(rows, env)
+	signedBy, signature, err := linkSigner(ctx, q, owner, env)
 	if err != nil {
 		return err
 	}

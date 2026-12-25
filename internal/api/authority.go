@@ -562,6 +562,9 @@ func (s *Server) acceptAuthorityChange(w http.ResponseWriter, r *http.Request, p
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
 		row, err := loadChange(ctx, q, mid, cid)
 		if err != nil {
 			return err
@@ -641,6 +644,9 @@ func (s *Server) verifyAcceptance(ctx context.Context, q *db.Queries, p principa
 	payload, err := s.policyVerifier().VerifySigners(env, pins, revoked)
 	if err != nil {
 		return nil, unprocessable(acceptanceCode(err), "the acceptance is not signed by the target's chain: "+err.Error())
+	}
+	if _, err := requireNewSignature(ctx, q, p.UserID, env, unprocessable("signer_not_in_chain", "the acceptance is not signed by the target's chain")); err != nil {
+		return nil, err
 	}
 	var acc policy.AuthorityAccept
 	dec := json.NewDecoder(strings.NewReader(string(payload)))

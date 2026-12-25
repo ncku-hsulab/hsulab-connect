@@ -260,6 +260,9 @@ func (s *Server) signSigningRequest(w http.ResponseWriter, r *http.Request, p pr
 	now := s.now()
 	var out map[string]any
 	err := s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
 		req, err := loadSigningRequest(ctx, q, r, p)
 		if err != nil {
 			return err
@@ -344,7 +347,8 @@ func (s *Server) verifyOwnSignature(ctx context.Context, q *db.Queries, p princi
 	if _, err := s.policyVerifier().VerifySigners(env, pins, revoked); err != nil {
 		return rejectPolicy(err)
 	}
-	return nil
+	_, err = requireNewSignature(ctx, q, p.UserID, env, unprocessable("signer_not_in_chain", "the signing key is not an active key of your chain"))
+	return err
 }
 
 // denySigningRequest handles POST /signing-requests/{id}/deny. Any session of the person may close it, the

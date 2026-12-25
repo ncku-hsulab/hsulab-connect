@@ -330,6 +330,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 	ctx := r.Context()
 	var next docs.Head
 	err := s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
 		if _, err := q.LockMachine(ctx, id); err != nil {
 			return internalErr(err)
 		}
@@ -384,6 +387,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		v, err := docs.VerifyPolicy(env, identity.Authority{Verifier: s.policyVerifier(), Chains: pins, Revoked: revoked}, id.String(), head)
 		if err != nil {
 			return unprocessable("mesh_policy_invalid", "invalid signed mesh policy")
+		}
+		if _, err := requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer")); err != nil {
+			return err
 		}
 		// New documents never name an address, not even the current one.
 		b := meshEnrollment(m)

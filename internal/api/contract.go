@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,46 +583,41 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	ctx := r.Context()
-	q := s.st.Queries()
-	grants, err := q.ListGrantsForMachine(ctx, id)
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	state, _, err := s.currentState(ctx, q, a.machine, grants)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	doc, err := policy.AcceptAccountRemoval(env, state, s.policyVerifier(), s.now())
-	if err != nil {
-		s.fail(w, rejectPolicy(err))
-		return
-	}
-	removalID, err := uuid.Parse(doc.RemovalID)
-	if err != nil {
-		s.fail(w, unprocessable("account_removal_invalid", "removalId"))
-		return
-	}
-	payload, err := policy.DecodeBase64URL(env.Payload)
-	if err != nil {
-		s.fail(w, unprocessable("document_invalid", "payload is not base64url"))
-		return
-	}
-	sum := sha256.Sum256(payload)
-	docHash := hex.EncodeToString(sum[:])
-	envRaw, err := env.Canonical()
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	expires := doc.IssuedAt.Add(policy.MaxAccountRemovalAge)
+	var doc policy.AccountRemoval
+	var docHash string
+	var expires time.Time
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
+		grants, err := q.ListGrantsForMachine(ctx, id)
+		if err != nil {
+			return internalErr(err)
+		}
+		state, _, err := s.currentState(ctx, q, a.machine, grants)
+		if err != nil {
+			return err
+		}
+		sessions, err := s.checkSessionSignatures(ctx, q, p, env)
+		if err != nil {
+			return err
+		}
+		if doc, err = policy.AcceptAccountRemoval(env, state, s.policyVerifier(), s.now()); err != nil {
+			return rejectPolicy(err)
+		}
+		if _, err := requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer")); err != nil {
+			return err
+		}
+		removalID, err := uuid.Parse(doc.RemovalID)
+		if err != nil {
+			return unprocessable("account_removal_invalid", "removalId")
+		}
+		docHash = hexSHA256(mustPayload(env))
+		envRaw, err := env.Canonical()
+		if err != nil {
+			return internalErr(err)
+		}
+		expires = doc.IssuedAt.Add(policy.MaxAccountRemovalAge)
 		n, err := q.InsertAccountRemovalDocument(ctx, db.InsertAccountRemovalDocumentParams{
 			DocumentHash: docHash, MachineID: id, UploadedByUserID: p.UserID, RemovalID: removalID,
 			ExpiresAt: pgtype.Timestamptz{Time: expires, Valid: true},
@@ -653,7 +646,7 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"documentHash": docHash, "removalId": removalID.String(), "status": "queued",
+		"documentHash": docHash, "removalId": doc.RemovalID, "status": "queued",
 		"queuedAt": s.now().UTC().Format(time.RFC3339), "expiresAt": expires.UTC().Format(time.RFC3339),
 		"online": a.machine.Online,
 	})
@@ -859,6 +852,10 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 	}
 	if len(rows) == 0 {
 		s.fail(w, unprocessable("no_signer_chain", "the caller has no chain root"))
+		return
+	}
+	if err := requireBoundRoot(ctx, s.st.Queries(), p.UserID, rows); err != nil {
+		s.fail(w, err)
 		return
 	}
 	chain, err := s.chainOf(ctx, rows, p.UserID.String())
