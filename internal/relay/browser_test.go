@@ -239,6 +239,42 @@ func TestBrowserStreamSplices(t *testing.T) {
 	})
 }
 
+// TestBrowserSendsALongProof: the browser sends its requester proof as one message, and a proof of the largest size the
+// protocol allows reaches the target whole.
+func TestBrowserSendsALongProof(t *testing.T) {
+	r := startBrowserRelay(t, nil)
+	mid := uuidOf(99)
+	dm := setupMachine(t, r, newClientIdentity(t, 0xa5, r.pki.roots), mid, ownerA, []byte("path-browser-006"))
+	acceptTargetStreams(t, dm.sess, func(_ *controlv1.StreamHeader, s transport.Stream) {
+		defer s.Close()
+		if p, err := clientstream.ReadRequesterProof(s); err == nil {
+			_, _ = fmt.Fprintf(s, "%d", len(p.Links[0].Payload))
+		}
+	})
+	k := newTerminalKey(0xa6)
+	liveTerminalKey(t, r, k, ownerA, mid)
+
+	proof := func(payload int) policy.RequesterProof {
+		return policy.RequesterProof{Links: []policy.Envelope{{Payload: strings.Repeat("A", payload)}}}
+	}
+	empty, err := policy.MarshalRequesterProof(proof(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	largest := clientstream.MaxProof - len(empty)
+	for _, size := range []int{40 << 10, largest} {
+		c := dialBrowser(t, r, testPortalOrigin)
+		sendHello(t, c, k.keyID, k.priv, sshHeader(mid))
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		if err := clientstream.WriteRequesterProof(c, proof(size)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(c); err != nil || string(got) != fmt.Sprint(size) {
+			t.Fatalf("a proof with %d bytes of links: the target read %q, %v", size, got, err)
+		}
+	}
+}
+
 // TestBrowserRefusals checks every refusal before the splice and one after it, each delivered as close code
 // 4403 with the code as reason, and that no refused stream reaches the target.
 func TestBrowserRefusals(t *testing.T) {
