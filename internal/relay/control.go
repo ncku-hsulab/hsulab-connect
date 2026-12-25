@@ -87,6 +87,7 @@ func (r *Relay) serveCarrier(ctx context.Context, sess transport.Session) {
 	}
 	defer r.hub.detach(c)
 	r.welcome(c)
+	close(c.welcomedCh)
 	if c.client == clientEdge {
 		if !r.welcomeEdge(c) {
 			return
@@ -219,6 +220,18 @@ func (r *Relay) catchUp(c *carrier) {
 	}}}); err == nil {
 		r.startMeshView(c)
 	}
+}
+
+// catchUpPromoted catches up a carrier that took over control because the active one ended. It was admitted as an
+// additional carrier, so its daemon still waits for the replay (PROTOCOL.md 12.34). The active one can end while the
+// Welcome of c is still being written; the mesh view starts only after it.
+func (r *Relay) catchUpPromoted(c *carrier) {
+	select {
+	case <-c.welcomedCh:
+	case <-c.sess.Done():
+		return
+	}
+	r.catchUp(c)
 }
 
 // The watchdog serializes transitions for a carrier. Reading both subscriptions

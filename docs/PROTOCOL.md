@@ -798,7 +798,7 @@ to grants bound to that key.
   - Lifecycle: portal `docs/CONNECT-BRIDGE.md`.
   - Until G1 lands, P5 validates only (422 on a bad `directCandidate`) and answers 501 for changes; Connect treats 501 as retryable-later and keeps the event queued.
 - **S3 follow-ups (main agent, 2026-11-29).**
-  - **Re-probe versus "newest replaces older".** A daemon's carriers share a `pathId` (random 128-bit, created per daemon run) sent in `Hello`.
+  - **Re-probe versus "newest replaces older".** The carriers of one daemon session share a `pathId` (random 128-bit, created per connection since 12.34) sent in `Hello`.
     - A new session with the same `pathId` is an additional carrier, not a replacement.
     - Control stream 0 migrates: the daemon opens a new control stream on the new carrier with `Hello{pathId, resume:true}`, the relay switches control to it and acks with `Welcome`, and the old carrier drains.
     - Replacement applies only when the `pathId` differs, for example after a daemon restart or on a second host using a copied key, which is also flagged in audit.
@@ -1542,7 +1542,7 @@ Implemented in this repository, with tests (`mise run check`; the database tests
 Harness: `mise run e2e-local` (`deploy/local/scripts/e2e.sh`). The product fixes below are small and stay within the approved design. Nothing is committed.
 
 - **`GET /machines/by-name` returns MachineDetail.** It was the short Machine view, so `hsulab connect ssh` got no `machineKey`, `machineKeyId` or `grantId` and failed with `machine_key_unknown`. The response is now the same body as `GET /machines/{id}` plus `redirectedFrom`, and the OpenAPI schema says so. The test `enroll_rename_test.go` asserts the keys.
-- **The daemon sends a `pathId` in Hello.** It was empty, so every daemon run shared one path. A restarted daemon on a new carrier was treated as an additional carrier, was not activated, and got no catch-up (AccessView). The daemon now draws a random 128-bit `pathId` once per run (`internal/daemon/core/daemon.go`).
+- **The daemon sends a `pathId` in Hello.** It was empty, so every daemon run shared one path. A restarted daemon on a new carrier was treated as an additional carrier, was not activated, and got no catch-up (AccessView). The daemon now draws a random 128-bit `pathId` (`internal/daemon/core/daemon.go`), one per connection since 12.34.
 - **Mounts can listen on an alternate port.** `hsulab connect service mount <svc> --port <p>` stores `localPorts[<machine>/<service>]` in `forwards.json`. The service's own port stays the forward target. A listen failure with EADDRINUSE while a local wildcard listener holds the port reports `port_in_use_by_local_wildcard`. Linux only, from `/proc/net/tcp{,6}`.
 - **Access view log.** A failed mount no longer reads as "access view refused", because the view is stored. It logs "access view applied with mount problems".
 - **Open: `disable_ssh` cut latency.** The target cuts the open session about 1 s after Connect accepts the reduction. The laptop's `ssh` exits about 2.4 s later, so the total is about 3.3 s against the 2 s target. The cut itself is immediate. The gap is between the target's cut and the laptop side (relay pipe close or proxy exit). Not yet traced.
@@ -3767,3 +3767,18 @@ The lab NAS is shared with every member once, for good. The owner, on its 30-day
 
 Released daemons already treat an omitted `idleExpiry` as none. No document format, relay frame, daemon rule or
 migration changes.
+
+### 12.34 A reconnect gets the full catch-up (2026-12-25, owner approved)
+
+After a network change a daemon reconnects while the relay still holds its previous carrier, which ends only at a
+transport or idle timeout. Both carriers had the same `pathId`, so the new one became an additional carrier. It took
+over control when the old one ended, but without the catch-up: the machine showed as connected and had no Mesh.
+
+- **Daemon.** It draws a new `pathId` for every connection, not one per run. The relay therefore replaces the previous
+  carrier at once (`Goodbye{replaced}`) and sends the catch-up of 12.25. `relay_session_replacements_total` and the
+  `session.replaced` audit entry now also count these reconnects.
+- **Relay.** When the active carrier of a path ends and another carrier takes over, the relay sends that carrier the
+  full catch-up, ending with `ReplayComplete`, and starts its Mesh view. This covers daemons released before this
+  change, after the old carrier times out (`TestPromotedCarrierCatchesUp`).
+
+No message format, signed document or migration changes.
