@@ -1,6 +1,6 @@
 # HsuLab 安全白皮書
 
-版本 1.0，2026-12-09。[English](SECURITY-WHITEPAPER.en.md)。兩份內容相同，有出入時以本中文版為準。
+版本 1.2，2026-12-25。[English](SECURITY-WHITEPAPER.en.md)。兩份內容相同，有出入時以本中文版為準。
 
 本文說明 HsuLab 各系統如何保護帳號、機器與資料，信任哪些根源，以及我們接受哪些風險。內容對應上列日期時公開 repo 的程式；依賴特定檔案的敘述會寫出檔名，方便查核。
 
@@ -40,8 +40,8 @@
 ### 設計原則
 
 1. **擴大存取要有機器自己驗證的簽章。** 個人機器上，只有擁有者以 Passkey 為根的裝置鏈能授予存取；任何伺服器都不能。
-2. **縮小存取立即生效，不需簽章。** 由伺服器下發，並切斷進行中的連線。
-3. **伺服器看不到轉送內容。** 轉送與 SSH 在使用者裝置與機器之間端對端加密。
+2. **多數縮小存取的操作不需簽署。** 伺服器下發變更，接收端重新檢查並關閉失去授權的連線。
+3. **機器之間的連線與 SSH 採端對端加密。** 對外網址經過閘道，TLS 在閘道終止。
 4. **管理員是集中的角色**，以強 session、即時重新驗證與稽核保護。這是 Tailscale 與 Teleport 的模型；我們不宣稱管理員權限能抵抗 Portal 被入侵。
 
 ---
@@ -55,17 +55,19 @@ flowchart LR
   subgraph User["使用者裝置"]
     B["瀏覽器<br/>Passkey、不可匯出的 session 金鑰<br/>網頁終端機（WASM）"]
     C["hsulab CLI<br/>裝置金鑰（作業系統金鑰圈）"]
+    L["本機 hsulabd<br/>這台電腦的機器金鑰"]
   end
   subgraph Cluster["實驗室叢集"]
     P["Portal<br/>帳號、角色、目錄簽章金鑰"]
     G["閘道代理<br/>記憶體中的存取狀態"]
     A["Connect API<br/>公開金鑰、簽章文件<br/>加密保存的 SSH CA"]
+    E["Connect 入口服務<br/>對外網址、網頁終端機"]
     R["relay<br/>只轉送密文"]
     DB[("PostgreSQL")]
   end
-  subgraph Machine["機器"]
+  subgraph Machine["目標機器"]
     D["hsulabd（root）<br/>機器金鑰、已驗證的政策<br/>最終判斷"]
-    S["系統 sshd"]
+    S["OpenSSH"]
   end
   B -- "HTTPS、session cookie" --> P
   C -- "HTTPS、OAuth 權杖" --> P
@@ -73,9 +75,13 @@ flowchart LR
   P -- "簽章的目錄快照" --> A
   A -- "文件、存取變更" --> R
   D == "mTLS：QUIC／TCP／WebSocket" ==> R
-  C == "Noise 端對端" ==> D
-  B == "WASM 內的 Noise＋SSH，端對端" ==> D
-  D -- "loopback" --> S
+  L == "mTLS" ==> R
+  C -- "本機" --> L
+  L == "WireGuard 端對端<br/>優先直連，否則經 relay" ==> D
+  B == "WASM 內的 Noise＋SSH<br/>一路加密到目標機器" ==> E
+  G -- "檢查通過的請求" --> E
+  E == "WireGuard，經 relay" ==> D
+  D --> S
   P -- "推送存取狀態" --> G
   P & A --> DB
 ```
@@ -83,7 +89,7 @@ flowchart LR
 | 元件 | 持有 | 不持有、不做 |
 |---|---|---|
 | `hsulabd` | 機器私鑰、已驗證的政策鏈、撤銷表、新鮮的目錄快照 | 其他機器的金鑰 |
-| CLI | 使用者裝置私鑰（Ed25519 簽章、X25519 用於 Noise） | Passkey 私鑰；它留在驗證器裡 |
+| CLI | 使用者裝置私鑰（Ed25519 與 X25519） | Passkey 私鑰；它留在驗證器裡 |
 | Connect API | 公開金鑰、簽章文件、分享、稽核、加密保存的 SSH CA 私鑰 | 個人機器的任何政策、分享或裝置連結簽章；機器私鑰 |
 | relay | 線上狀態、記憶體中 24 小時的指標、路由狀態 | 轉送與 SSH 的明文；粗略檢查以外的授權 |
 | Portal | 帳號、角色、session、Passkey 公開金鑰、目錄與閘道簽章金鑰 | 裝置鏈私鑰；轉送內容 |
@@ -105,9 +111,9 @@ flowchart LR
 
 | 攻擊者 | 目標 | 主要防線 |
 |---|---|---|
-| 網路旁觀者或中間人 | 讀取或竄改流量 | TLS 1.3、對 relay 的 mTLS、Noise 端對端 |
+| 網路旁觀者或中間人 | 讀取或竄改流量 | TLS 1.3、對 relay 的 mTLS、端對端加密（WireGuard、Noise） |
 | 偷到密碼、信箱或社群帳號的人 | 以成員身分登入 | Passkey 優先、裝置核准的數字配對、登入限流；管理員權限只在強 session 生效 |
-| 控制 relay 或 Connect 的人 | 連進個人機器、讀取轉送內容 | 擴大存取需擁有者簽章，由機器驗證；Noise 端對端 |
+| 控制 relay 或 Connect 的人 | 連進個人機器、讀取轉送內容 | 擴大存取需擁有者簽章，由機器驗證；端對端加密 |
 | 控制 Portal 的人 | 接管成員的個人機器 | 擁有者的鏈以 Passkey 為根；Portal 不能新增簽章裝置，也不能簽署政策 |
 | 被撤銷的使用者 | 繼續使用既有連線 | 存取變更在 relay 與目標機器兩端切斷進行中的資料流；SSH 憑證 1 小時 |
 | 目標機器上的其他本機使用者 | 冒用別人的 SSH 憑證 | 憑證只在憑證所指裝置開的通道上有效 |
@@ -115,7 +121,7 @@ flowchart LR
 
 ### 2.4 不防的情況
 
-- Portal 被完全入侵。攻擊者取得帳號與網站資料，並能把自己設為管理員，進而取得實驗室機器的 root（§4.3）。個人機器仍需擁有者簽章。
+- Portal 被完全入侵。攻擊者取得帳號與網站資料，並能把自己設為管理員，進而在允許管理員以 root 登入的實驗室機器上取得 root 權限（§4.3）。個人機器仍需擁有者簽章。
 - 發行流程或 GitHub 組織被入侵：惡意版本會由我們自己的 workflow 簽章（§10）。
 - 使用者裝置或機器被入侵，以及惡意的管理員。這些以撤銷、稽核與通知限制，無法事前阻止。
 
@@ -155,7 +161,7 @@ flowchart LR
 
 ### 3.3 在其他裝置核准
 
-- 可核准的裝置：成員已開啟推播、且 7 天內上線過的裝置。
+- 可核准的裝置：7 天內用過且已開啟推播的裝置，以及正開著 Portal 的裝置。
 - 新裝置顯示一個兩位數；核准端從三個選項中選出相同的數字，再用 Passkey 確認。
 - 請求 2 分鐘內有效、只能用一次、綁定發出請求的瀏覽器。核准端只看到請求者的 IP，不做地理定位。
 - 沒有可核准的裝置時，改用 Email 驗證碼。
@@ -175,6 +181,7 @@ flowchart LR
 - 授權文件 `hsulab.session-key/1` 由 Passkey 簽署，最長 30 天；登出或撤銷即失效。
 - **高風險**文件（授予 SSH 或管理員存取、變更擁有者、新增簽署裝置）只有在授權它的 Passkey 驗證後 10 分鐘內，才能由 session 金鑰簽署；之後由 Passkey 簽署，或在其他裝置核准。
 - 由 session 金鑰簽署的文件，`issuedAt` 必須在 Connect 時鐘的 2 分鐘內、且不超前 30 秒，避免以倒填時間延長高風險視窗（`PROTOCOL.md` §12.11）。
+- 加入機器、開放連接埠、移交機器與變更機器群組，不能用 session 金鑰簽署，要由 Passkey 或已授權的 CLI 裝置直接簽署。
 - 沒有 Passkey 的裝置不會得到 session 金鑰，改用其他裝置核准（終端機也可用 `hsulab approve`）。
 
 ---
@@ -187,7 +194,7 @@ flowchart LR
 
 ### 4.2 管理員
 
-管理員是 Portal 的一個角色。原本簽章的管理員名單（`hsulab.admin-roster/1`）已在協定 v0.14.0 移除（`PROTOCOL.md` §3.5.6、§12.13）。
+管理員是 Portal 的一個角色。
 
 - 授予或移除這個角色需要 10 分鐘內的強驗證，寫入稽核，並通知當事人。
 - 機器從目錄快照得知誰是管理員；`hsulabd` 以 Portal 網址提供的金鑰組驗證快照（§5.6）。
@@ -200,30 +207,48 @@ flowchart LR
 | 個人 | 一位成員 | 只有擁有者的裝置鏈 |
 | 實驗室 | 實驗室 | 目前的 Portal 管理員 |
 
-實驗室機器上，目前的管理員可以用 Connect 憑證以 `root` 登入。名單即時跟隨目錄：移除管理員會切斷他進行中的資料流。加入實驗室機器的管理員只被記為加入者。
+實驗室機器由現任管理員管理。加入者沒有永久擁有權。管理員使用 Connect 憑證登入時，機器必須允許 SSH 和該本機帳號。只有政策明列 `root` 且主機接受時，才能以管理員身分登入 root。管理員離任後，目錄更新會收回管理員權限，並撤銷該使用者所有網頁終端機金鑰。仍有其他授權的人可以重新驗證。
 
 機器可以移交給另一位成員或實驗室。移交是一個簽章的政策版本；對象是個人時，對方要先用自己的簽章接受（`PROTOCOL.md` §12.1b、`pkg/policy/handover.go`）。擁有者遺失所有簽署裝置時，機器上的 root 是最後的信任錨點：`hsulab connect machine reset-lock` 以機器自己的金鑰把機器改釘到新的鏈。
 
-### 4.4 個人機器：擴大要簽章，縮小立即生效
+### 4.4 個人機器：授權與撤銷
 
 下列**擴大存取**必須由擁有者的裝置鏈簽署，並由 `hsulabd` 驗證：
 
-- 分享給人或角色（檢視、轉送、SSH），可設期限；
+- 分享給成員、角色或機器群組，可設期限；SSH 只能分享給成員；
 - 核准存取請求；
-- **允許管理員**，以及管理員可用的本機帳號；
+- 允許 Portal 管理員：SSH 與可登入的本機帳號、root、連到已發布服務，三者各是一個欄位（`policy.AdminAccessOf`，`PROTOCOL.md` §12.28）；
 - 開放服務、開啟 SSH。
 
-**縮小存取**（撤銷分享、關閉 SSH、移除服務、不再允許管理員、停用使用者、撤銷裝置、移除機器）是同一個模型：**存取變更**（`internal/accesschange`、`PROTOCOL.md` §12.15）。一筆變更在一個交易內記錄，每次機器重新連線都會重播，並且：
+**分享範圍。** 每筆分享列出對象能使用的服務或連接埠，由目標機器逐一檢查封包。擁有者也可以開放全部連接埠，包含所有 TCP、UDP 與 ping。SSH 要另外列出可登入的本機帳號；分享不含建立對外網址的權限。
+
+- 權限是單向的。要雙向連線，兩台機器都要授權。
+- 給成員與機器群組的連線權限閒置 30 天後停止，要重新授權。給角色的權限預設相同，簽署者可以取消閒置期限。擁有者自己的其他個人機器沒有閒置期限。
+- 個人、角色與群組授權可以並存，撤回一筆後仍可能透過其他授權重連。
+- 機器群組由管理員簽署。加入群組不會開放連接埠，每台機器還要各自授權。群組的證明 10 分鐘內有效；同步中斷時，權限隨證明失效。
+
+**縮小存取**（停止分享、關閉 SSH、移除服務、立即停止所有管理員存取、停用使用者、撤銷裝置、移除機器）是同一個模型：**存取變更**（`internal/accesschange`、`PROTOCOL.md` §12.15）。一筆變更在一個交易內記錄，每次機器重新連線都會重播，並且：
 
 - relay 結束它涵蓋的進行中資料流，並不再接受該對象；
 - 目標 `hsulabd` 在每次撤銷或政策變更後、以及每 5 秒，重新檢查進行中的資料流，關閉不再允許的（`internal/daemon/forward/manager.go`，`Recheck`）；
 - 被撤銷的金鑰與分享 ID 永久保存，舊政策無法讓它們復活。
 
-擁有者的縮小會併入下一個簽章政策。一個政策版本只清除在它之前被接受的縮小，依 feed 順序判斷，而不是簽署者自填的 `issuedAt`（協定 v0.19.0，`Policy.feed_seq`）。分享到期也會成為存取變更，所以到期同樣切斷進行中的連線。
+只寫在連線規則裡的連接埠，要簽署新的政策才會停止。擁有者的縮小會併入下一個簽章政策。一個政策版本只清除在它之前被接受的縮小，依 feed 順序判斷，而不是簽署者自填的 `issuedAt`（`Policy.feed_seq`）。分享到期也會成為存取變更，所以到期同樣切斷進行中的連線。
+
+**個人機器上的管理員**（`PROTOCOL.md` §12.28）
+
+- 四項設定：機器的 SSH 登入、允許 Portal 管理員 SSH（`adminsAllowed.sshAccounts`，不含 root）、允許管理員以 root 登入（清單中的 `root`）、允許管理員連到已發布服務（`adminsAllowed.tunnel`，對應的連接埠也要在分享開放）。
+- 開啟任一項是高風險的簽章版本。關閉也是簽章版本，session 金鑰即可簽署，`hsulabd` 以 `PolicyResult` 確認。未簽章的 `disable_admins` 一次關閉三項；`hsulabd` 不回報縮小，所以用戶端只顯示「已送出」。
+- root 只有在 `hsulabd` 回報 `sshd -T` 的 `permitrootlogin` 允許時才提供；`hsulabd` 不改 sshd 設定。這不是實際登入測試，PAM 或帳號規則仍可能拒絕 root。
+- 管理員登入需要強 session 與新的 Passkey 驗證。每張憑證只帶一個帳號，key ID 記下來源（`admin`）；登入寫入稽核，並列在機器的活動。
+- 每條 SSH 通道都帶著登入帳號（`StreamHeader.ssh_account`）。關閉 root 只結束管理員的 root 通道，關閉管理員 SSH 只結束管理員的通道；個別分享不受影響。
+- 沒有期限（`adminsAllowed` 沒有 `expiresAt`），直到關閉。
 
 ### 4.5 機器金鑰
 
-每台加入的機器會以 MACHINE 金鑰連到擁有者的鏈上。這把金鑰只能轉送到**目標政策宣告的服務**：擁有者其他的個人機器，以及有轉送權限的分享。它永遠拿不到 SSH、管理員存取、任意連接埠，或實驗室機器的擁有者存取（`PROTOCOL.md` §12.22、§12.24）。因此取得一台機器的 root，除了宣告的服務以外，無法跳到擁有者的其他機器。`hsulab connect ssh` 與 `hsulab connect port` 使用本人的裝置金鑰，走自己的通道。
+每台加入的機器會以 MACHINE 金鑰連到擁有者的鏈上。這把金鑰能連到哪些連接埠，由目標機器的簽章政策決定。擁有者可以讓自己的其他個人機器連到指定或全部連接埠；加入機器時預先勾選全部連接埠。這項授權不含 SSH 登入與管理員存取。
+
+取得一台機器的 root 後，可以連到其他機器開放給它的連接埠。機器外洩時要先移除它，再檢查其他機器的授權。`hsulab connect ssh` 經本機 `hsulabd` 連到目標機器的 22 埠，登入時另外檢查本人裝置金鑰的 SSH 憑證。
 
 ---
 
@@ -234,7 +259,7 @@ flowchart LR
 | 金鑰 | 演算法 | 位置 |
 |---|---|---|
 | Passkey | P-256（ES256）或 Ed25519 | 使用者的驗證器 |
-| CLI 裝置金鑰 | Ed25519 簽章、X25519 用於 Noise | 作業系統金鑰圈 |
+| CLI 裝置金鑰 | Ed25519 與 X25519 | 作業系統金鑰圈 |
 | 瀏覽器 session 金鑰 | P-256，不可匯出 | 瀏覽器（WebCrypto） |
 | 網頁終端機金鑰 | Ed25519 與 X25519，不可匯出，只在記憶體 | 一個瀏覽器分頁 |
 | 機器金鑰 | Ed25519 | `/var/lib/hsulabd/machine.key`，權限 0600，root |
@@ -260,6 +285,10 @@ flowchart LR
 | 型別 | 簽署者 | 用途 |
 |---|---|---|
 | `hsulab.machine-policy/1` | 機器目前的簽署者 | 分享、服務、SSH、管理員開關 |
+| `hsulab.machine-policy/2` | Passkey 或 CLI 裝置金鑰 | 連線規則：對象、連接埠、SSH 帳號、對外網址與網頁終端機 |
+| `hsulab.mesh-card/1` | 與連線規則同一次簽署 | 讓其他機器驗證這台機器的身分；不含連線規則 |
+| `hsulab.mesh-key/1` | 機器金鑰 | 機器的位址與 WireGuard 公開金鑰 |
+| `hsulab.machine-group/1` | 管理員的 Passkey 或 CLI 裝置金鑰 | 機器群組的成員 |
 | `hsulab.enrollment-approval/1` | 擁有者 | 核准加入，附帶第一版政策 |
 | `hsulab.chain-root/1` | Passkey 本身 | 鏈根 |
 | `hsulab.device-link/1` | 鏈上現有金鑰 | 新增裝置 |
@@ -270,8 +299,6 @@ flowchart LR
 | `hsulab.join-token/1` | 發行者的裝置金鑰 | 實驗室批次加入（最多 7 天、1000 次） |
 | `hsulab.grant-notice/1` | 機器金鑰 | 通知擁有者的其他機器有新的分享 |
 | `hsulab.host-keys/1` | 機器金鑰 | SSH 主機金鑰；用戶端直接釘選，不靠首次信任 |
-
-已移除的型別：`hsulab.admin-roster/1`（v0.14.0）、`hsulab.machine-report/1`（v0.15.0）、`hsulab.portal-key-pin/1`（v0.19.0）。
 
 ### 5.4 正規化與簽章
 
@@ -301,10 +328,10 @@ flowchart LR
 
 ### 5.7 傳輸
 
-- ALPN `hsulab-connect/1`。機器（或 CLI）先以 UDP 443 試 QUIC，300 毫秒後開始 TLS 1.3 over TCP，再 300 毫秒後開始 WebSocket；3 秒內先連上的勝出。勝出的方式依網路記住；改用備援後每 5 分鐘重試 QUIC（`pkg/transport`）。
+- ALPN `hsulab-connect/1`。機器（或 CLI）先以 UDP 443 試 QUIC，300 毫秒後開始 TLS 1.3 over TCP，之後每隔 300 毫秒依序嘗試 WebSocket 和已設定的 WebSocket 代理通道。各方式從啟動時分別計時，QUIC、TCP 各 3 秒，兩種 WebSocket 各 20 秒，先連上的勝出。勝出的方式依網路記住；改用備援後每 5 分鐘重試 QUIC（`pkg/transport`）。
 - TCP 443 依 SNI 直通，TLS 在 relay 終止。
 - mTLS：用戶端憑證由機器金鑰（或 CLI 裝置金鑰）自簽；relay 從 Connect 取得公開金鑰釘選，只接受有效的金鑰。同一台機器的新連線取代舊連線。
-- **經過會檢查 TLS 的代理時**，用戶端改走 WebSocket 通道（`PROTOCOL.md` §8.1a）：先以一般 HTTPS WebSocket 連到 `connect.hsulab.net/v1/tunnel`，代理可以解開這一層；再於其中與 relay 進行自己的 TLS 1.3，並出示用戶端憑證。內層憑證必須鏈到用戶端內建的通道 CA，絕不採用系統根憑證，因此裝在機器上的代理 CA 無法冒充 relay。代理只看得到目的地、時間與流量大小，看不到內容。內層交握完成前，通道端點不回應任何內容，交握須在 10 秒內完成；升級要求依來源限速並設上限。
+- **經過會檢查 TLS 的代理時**（例如 Codex cloud 這類雲端沙箱），用戶端改走 WebSocket 通道，Portal 顯示為「WebSocket（經代理）」（`PROTOCOL.md` §8.1a）：先以一般 HTTPS WebSocket 連到 `connect.hsulab.net/v1/tunnel`，代理可以解開這一層；再於其中與 relay 進行自己的 TLS 1.3，並出示用戶端憑證。內層憑證必須鏈到用戶端內建的通道 CA，絕不採用系統根憑證，因此裝在機器上的代理 CA 無法冒充 relay。代理只看得到目的地、時間與流量大小，看不到內容。內層交握完成前，通道端點不回應任何內容，交握須在 10 秒內完成；升級要求依來源限速並設上限。
 
 ### 5.8 relay 與 API 的限制
 
@@ -323,14 +350,16 @@ flowchart LR
 
 ### 5.9 端對端加密
 
-- 轉送與 SSH 資料流使用 `Noise_IK_25519_ChaChaPoly_BLAKE2s`（`pkg/noise`）。發起端是使用者的裝置或瀏覽器分頁，回應端是目標機器；雙方的靜態金鑰都由簽章文件釘選。
-- 請求者證明是一個 JSON 物件 `{"links": [...], "delegation"?, "terminal"?}`（協定 v0.16.0）。連到本機服務前，目標機器依它的鏈狀態、已驗證政策中的分享、撤銷表、時鐘，以及（分享有綁定時）請求者的裝置金鑰檢查證明。
-- relay 只轉送密文，無法讀取或竄改。
-- 例外：發佈的 HTTP 路由。TLS 在 Traefik 終止，閘道檢查存取後，把明文請求送到機器。這類流量 relay 看得到。
+- 機器之間的連線使用 WireGuard，優先直連，無法直連時由 relay 轉送密文。每台機器簽署自己的 WireGuard 公開金鑰，對方以簽章的加入資料驗證；relay 不能替換金鑰。
+- 目標機器依來源機器的金鑰、連接埠、授權與期限檢查每個封包。控制端可以更換機器的位址，但不能讓一台機器冒充另一台。
+- 嘗試跨網路直連時，機器會查詢 Cloudflare 的 STUN 服務，Cloudflare 看得到來源 IP。
+- 網頁終端機的資料流使用 `Noise_IK_25519_ChaChaPoly_BLAKE2s`（`pkg/noise`）。發起端是瀏覽器分頁，回應端是目標機器；雙方的靜態金鑰都由簽章文件釘選。連上 `sshd` 前，目標機器依鏈狀態、分享、撤銷表與時鐘檢查請求者證明。
+- 對外網址的 TLS 在 Traefik 終止。閘道檢查存取後，由 Connect 的入口服務經 WireGuard 送到機器。閘道與入口服務看得到明文，relay 只看到密文。
+- 所有成員都能在網路地圖看到機器名稱、擁有者、位址、是否在線、開放的連接埠與對象，以及機器之間的即時流量。內容不會顯示。
 
 ### 5.10 機器回報
 
-硬體資訊、指標、服務狀態與命令結果，以一般 protobuf 訊框經機器的 mTLS 連線送出（協定 v0.15.0）。relay 依已驗證連線的機器歸屬回報，內容無法指定是哪台機器。SSH 主機金鑰與分享通知仍由機器金鑰簽署，Connect 自己驗證，並拒絕較舊的主機金鑰文件。硬體資訊不含序號、UUID、資產標籤或 MAC 位址。
+硬體資訊、指標、服務狀態與命令結果，以一般 protobuf 訊框經機器的 mTLS 連線送出。relay 依已驗證連線的機器歸屬回報，內容無法指定是哪台機器。SSH 主機金鑰與分享通知仍由機器金鑰簽署，Connect 自己驗證，並拒絕較舊的主機金鑰文件。硬體資訊不含序號、UUID、資產標籤或 MAC 位址。
 
 ### 5.11 機器管理
 
@@ -340,18 +369,20 @@ relay 可以要求機器回報、重新啟動、更新或移除自己。更新�
 
 ## 6. SSH
 
-Connect 使用機器自己的 OpenSSH 伺服器。`hsulabd` 只寫一個設定檔 `/etc/ssh/sshd_config.d/50-hsulab.conf`（`internal/daemon/sshd/dropin.go`）：
+Connect 使用機器自己的 OpenSSH 伺服器。`hsulabd` 只寫一個設定檔 `/etc/ssh/sshd_config.d/50-hsulab.conf`，以及它呼叫的 principals 腳本（`internal/daemon/sshd/dropin.go`）：
 
 ```
 TrustedUserCAKeys <Connect SSH CA 公開金鑰>
-AuthorizedPrincipalsCommand <hsulab> ssh principals %u %i %C
+AuthorizedPrincipalsCommand /usr/local/libexec/hsulabd-principals %u %i %C
 AuthorizedPrincipalsCommandUser nobody
 ```
 
-- 憑證有效 **1 小時**。key ID 是 `userId:grantId:<裝置金鑰 ID>`：Connect 只為本人的裝置金鑰簽發（必須帶 `deviceKeyId`），不為 MACHINE 金鑰簽發。
-- `AuthorizedPrincipalsCommand` 以 `nobody` 執行。它用 `%C`（連線兩端的位址與埠）找出承載這次登入的 `hsulabd` 通道；只有當通道由憑證所指的裝置、為憑證所指的使用者、在有效的分享下開啟時，才回傳允許的本機帳號。從區網直接用 Connect 憑證登入，或經別人的通道登入，都會被拒絕。沒有 `%C` 的 helper 拒絕所有憑證登入。
+- CLI 裝置的 SSH 憑證有效 **1 小時**。key ID 是 `userId:grantId:<裝置金鑰 ID>`（管理員登入的 grantId 是 `admin`）：Connect 只為本人的裝置金鑰簽發（必須帶 `deviceKeyId`），不為 MACHINE 金鑰簽發。
+- `AuthorizedPrincipalsCommand` 是 root 擁有的小腳本，執行 `hsulab connect ssh principals`，以 `nobody` 執行。它用 `%C`（連線兩端的位址與埠）找出承載這次登入的 `hsulabd` 通道；只有當通道由憑證所指的裝置、為憑證所指的使用者、在有效的分享下開啟時，才回傳允許的本機帳號。從區網直接用 Connect 憑證登入，或經別人的通道登入，都會被拒絕。沒有 `%C` 的 helper 拒絕所有憑證登入。
+- 經 Connect 的 SSH 由 `hsulabd` 為每條連線啟動一個獨立的 `sshd -i`，只接受憑證登入，不改變機器原有的 SSH 服務。
+- 其他成員與管理員用網頁終端機登入。`hsulab connect ssh` 用於擁有者自己的個人機器，目標機器要列出允許的本機帳號。
 - 帳號索引與通道表的權限是 `0640 root:<nobody 的群組>`。
-- 本機帳號預設與成員的使用者名稱相同，擁有者也可以另外指定；系統與保留名稱不會被自動使用。共用伺服器上，`hsulabd` 可以在本人確認後建立帳號。
+- 本機帳號預設與成員的使用者名稱相同，擁有者也可以另外指定；系統與保留名稱不會被自動使用。共用伺服器須啟用自動建立、明確對應帳號並由本人確認。同名預設只適用於既有帳號。撤回分享不會刪除帳號或家目錄。
 - 撤銷分享、SSH 權限、裝置或使用者，會結束進行中的 SSH session（§4.4）。
 - 主機金鑰從機器簽署的 `hsulab.host-keys/1` 釘選，用戶端不靠首次信任。
 - 機器上原有的金鑰與密碼照常可用。不經 Connect 的 SSH 不受 Connect 管控。
@@ -364,7 +395,7 @@ AuthorizedPrincipalsCommandUser nobody
 
 - Noise 與 SSH 以 WebAssembly 在瀏覽器內執行（協定模組的 `cmd/webterm`）。Portal、Connect 與 relay 只看到密文。
 - 金鑰以 WebCrypto 產生、不可匯出、只存在記憶體；關閉分頁就消失。
-- 終端機金鑰（`hsulab.terminal-key/1`）只能用於一台機器的 SSH，不能轉送。最長 8 小時，只能在簽發後 10 分鐘內開新的連線；之後需要重新驗證。它的憑證帶有 `source-address` 限制。
+- 終端機金鑰（`hsulab.terminal-key/1`）只能用於一台機器的 SSH，不能轉送。最長 8 小時，只能在簽發後 10 分鐘內開新的連線；超過開啟視窗須取得新金鑰，視最近一次驗證時間決定是否再用 Passkey。已連線時不必每 10 分鐘確認。登出、撤銷或到期會提早結束或關閉連線。它的憑證帶有 `source-address` 限制。
 - 連線前，終端機以擁有者的 Passkey 金鑰 ID 驗證機器簽章的加入資料，並釘選簽章的主機金鑰。
 - 頁面帶 `Cross-Origin-Opener-Policy: same-origin` 與嚴格 CSP：`default-src 'none'; script-src 'self' 'wasm-unsafe-eval'`，只能連到 Portal 與 Connect，禁止內嵌與表單（Portal 的 `deploy/dashboard.conf`）。
 - 限制：程式碼由 Portal 提供。Portal 被入侵時可以送出惡意的終端機，端對端加密無法防範（§13）。
@@ -375,8 +406,9 @@ AuthorizedPrincipalsCommandUser nobody
 
 `*.apps.hsulab.net`、`*.int.hsulab.net` 與核准的自訂網域，經 Traefik 與由 Portal 控制的閘道代理。
 
+- **對外網址。** 只有機器擁有者或 Portal 管理員可把 Gateway 路由接到 Connect 機器。機器政策須允許該服務使用對外網址，路由才會轉送。停止私人分享不會下架網站。網站是否免登入由閘道規則決定，原服務的直接連線須另行保護。
 - **簽章設定。** 管理員發佈簽章的路由設定；代理自己驗證上游後，以原子方式替換設定檔。中繼資料端點、loopback、控制端點與自身一律不能當上游。
-- **在記憶體裡判斷。** Portal 推送存取狀態；代理在本機判斷每個請求，不呼叫 Portal 或資料庫。撤銷與角色變更約 1 秒內送達。簽章狀態自簽發起最多可用 300 秒；超過時受保護的路由拒絕存取，公開路由照常運作。
+- **在記憶體裡判斷。** Portal 推送存取狀態；代理在本機判斷每個請求，不呼叫 Portal 或資料庫。撤銷與角色變更送達後，新請求依新狀態判斷。已建立的長連線須另行確認。簽章狀態自簽發起最多可用 300 秒；超過時受保護的路由拒絕存取，公開路由照常運作。
 - **Cookie。** 每條路由有自己的 host-only cookie（`HttpOnly`、`SameSite=Lax`、`Secure`），從不設在 `.hsulab.net`。路由的管理者可以登出所有人。
 - **存取方式。** 免登入；單一登入，可限定角色；外部人員以 Email 驗證碼或 magic link 登入，透過名單、規則、邀請或核准。依規則放行的外部人員，在規則不再符合時失去存取。
 - **身分標頭。** `X-HsuLab-Identity` 是 ES256 JWS，有效 60 秒，`aud` 為路由的主機名稱。應用程式以 Portal 公開的 JWKS 驗證；一般的 `x-auth-request-*` 標頭本身不可信（Portal 的 `docs/GATEWAY-IDENTITY.md`）。
@@ -459,7 +491,7 @@ AuthorizedPrincipalsCommandUser nobody
 ### 12.2 告警與通知
 
 - Prometheus 告警經 Portal 的通知系統送達。只有**嚴重**告警會通知；告警解除時更新原本的通知，不另外發送。
-- IT 通知（告警、背景工作、自動化帳號、管理員安全事件）只送給開啟 **IT／基礎設施人員** 的管理員。預設關閉。
+- 告警、背景工作、自動化帳號與管理員安全事件，只送給開啟 **IT 通知** 的管理員。預設關閉。
 - Portal 的通知預設不寄 Email，成員依類別自己開啟。網站的會議邀請與預約結果預設會寄 Email。
 - 成員與管理員可以在 **通知紀錄** 看到最近 30 天的每則通知，以及每個管道的結果。
 - Grafana 顯示登入活動，以及依機器與使用者的 Connect 流量。叢集內每天比對 CLI 內建的 API 契約與正式環境，不一致時告警。
@@ -474,7 +506,7 @@ AuthorizedPrincipalsCommandUser nobody
 |---|---|---|
 | 帳號被盜 | 停用帳號，或重設它的驗證方式 | Session 結束；目錄標示停用，機器結束它的資料流 |
 | 裝置或 Passkey 遺失 | 撤銷裝置，或讓那把 Passkey 停止簽署；全部遺失時重設鏈 | 存取變更結束該金鑰的資料流；那把金鑰不能再簽署 |
-| 路由外洩 | 刪除路由，或登出所有人 | 閘道立即停止提供 |
+| 網址不應再開放 | 停用或刪除相關路由，檢查其他入口 | 設定套用後停止轉送新請求。登出所有人只結束登入，免登入路徑仍可使用 |
 | 機器被入侵 | 移除機器 | 撤銷它的分享，拒絕它的連線 |
 | 發行有問題 | 在 infra repo 釘回上一個摘要 | Flux 回復；資料庫用發行前備份還原 |
 | 資料遺失 | 從加密備份還原 | 步驟見 Portal 的 `deploy/k8s/README.md` |
@@ -485,16 +517,16 @@ AuthorizedPrincipalsCommandUser nobody
 
 | 情況 | 後果 | 接受的理由 |
 |---|---|---|
-| Portal 被入侵 | 帳號與網站資料；攻擊者可成為管理員，取得實驗室機器的 root | Tailscale 與 Teleport 的模型。個人機器仍需擁有者簽章。 |
+| Portal 被入侵 | 帳號與網站資料；攻擊者可成為管理員，在允許管理員以 root 登入的實驗室機器上取得 root 權限 | Tailscale 與 Teleport 的模型。個人機器仍需擁有者簽章。 |
 | Portal 送出惡意的前端程式 | 可在成員登入期間使用瀏覽器 session 金鑰，10 分鐘內也能簽高風險文件；可送出惡意的網頁終端機 | 簽署會產生通知，事後看得到 |
 | relay 被入侵 | 中繼資料、阻斷服務、延遲縮小存取；可偽造一般的機器回報（例如命令結果） | 看不到明文，也不能擴大存取。主機金鑰與分享通知仍有簽章。目標機器也會自己重新檢查資料流。 |
 | 發行流程或 GitHub 組織被入侵 | 惡意版本由我們的 workflow 簽章，並自動更新到機器 | 簽章證明來源，不證明意圖 |
 | 別人取得 Portal 網址的憑證 | 可以對 `hsulabd` 提供另一組目錄金鑰 | 與 Teleport、Headscale 對控制伺服器的信任相同 |
 | 成員裝置或機器被入侵 | 它的金鑰可被濫用；macOS 與 Windows 上任何本機帳號都能使用擁有者的掛載 | 可以撤銷裝置。Linux 上的掛載只服務擁有者帳號與 root；共用電腦使用 Linux。 |
-| 機器金鑰存在檔案 | 機器上的 root 可以複製它 | TPM 尚未實作；MACHINE 金鑰只能到宣告的服務 |
+| 機器金鑰存在檔案 | 機器上的 root 可以複製它 | TPM 尚未實作。這把金鑰只能連到其他機器開放給它的連接埠，不能登入 SSH |
 | 不經 Connect 的 SSH | 既有的金鑰與密碼不受管控 | 保留，避免把人鎖在外面 |
 | 沒有比對指紋字 | 成員可能核准到錯的機器 | 依賴成員比對 6 個字 |
-| 惡意的管理員 | 實驗室機器的 root 與 Portal 管理權限 | 強 session、稽核與通知；技術上無法阻止 |
+| 惡意的管理員 | Portal 管理權限與機器政策允許的管理員帳號 | 強 session、稽核與通知；技術上無法阻止 |
 | 撤銷加入機器時用的裝置 | 那台機器由常駐程式發起的轉送會中斷，直到重新加入 | 失效即關閉 |
 
 各元件的細節與接受的風險：`hsulab-cli/docs/AUTHENTICATION.md`（「Accepted risks」）、`hsulab-connect/docs/PROTOCOL.md` §12。

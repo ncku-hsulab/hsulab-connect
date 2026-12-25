@@ -1,6 +1,6 @@
 # HsuLab Security Whitepaper
 
-Version 1.0, 2026-12-09. [繁體中文](SECURITY-WHITEPAPER.md) is the primary version; if the two differ, the Chinese text governs.
+Version 1.2, 2026-12-25. [繁體中文](SECURITY-WHITEPAPER.md) is the primary version; if the two differ, the Chinese text governs.
 
 This document describes how the HsuLab systems protect accounts, machines and data, what they trust, and which risks we accept. It describes the code in the public repositories as of the date above. Where a statement depends on a specific file, the file is named so it can be checked.
 
@@ -40,8 +40,8 @@ Out of scope: other self-hosted services in the lab (their own authorization), o
 ### Design principles
 
 1. **Access increases need a signature the machine verifies.** On a personal machine, only the owner's Passkey-rooted device chain can grant access. No server can.
-2. **Access reductions apply at once, without a signature.** They come from the server and end live connections.
-3. **Servers do not see forwarded traffic.** Forwards and SSH are encrypted end to end between the user's device and the machine.
+2. **Most access reductions need no signature.** When the change arrives, recipients recheck open connections and close those that lost access.
+3. **Connections between machines and SSH are encrypted end to end.** For public URLs, TLS terminates at the gateway.
 4. **Administrators are a central role,** protected by strong sign-in, step-up verification and audit. This is the Tailscale and Teleport model. We do not claim that administrator rights survive a Portal compromise.
 
 ---
@@ -55,17 +55,19 @@ flowchart LR
   subgraph User["User devices"]
     B["Browser<br/>Passkey, non-extractable session key<br/>web terminal (WASM)"]
     C["hsulab CLI<br/>device key in the OS keychain"]
+    L["local hsulabd<br/>this computer's machine key"]
   end
   subgraph Cluster["Lab cluster"]
     P["Portal<br/>accounts, roles, directory signing key"]
     G["Gateway agent<br/>access state in memory"]
     A["Connect API<br/>public keys, signed documents<br/>sealed SSH CA"]
+    E["Connect ingress services<br/>public URLs, web terminal"]
     R["relay<br/>carries ciphertext"]
     DB[("PostgreSQL")]
   end
-  subgraph Machine["Machine"]
+  subgraph Machine["Target machine"]
     D["hsulabd (root)<br/>machine key, verified policy<br/>final decision"]
-    S["system sshd"]
+    S["OpenSSH"]
   end
   B -- "HTTPS, session cookie" --> P
   C -- "HTTPS, OAuth tokens" --> P
@@ -73,9 +75,13 @@ flowchart LR
   P -- "signed directory snapshot" --> A
   A -- "documents, access changes" --> R
   D == "mTLS: QUIC / TCP / WebSocket" ==> R
-  C == "Noise, end to end" ==> D
-  B == "Noise + SSH in WASM, end to end" ==> D
-  D -- "loopback" --> S
+  L == "mTLS" ==> R
+  C -- "local" --> L
+  L == "WireGuard, end to end<br/>direct when possible, else through the relay" ==> D
+  B == "Noise + SSH in WASM<br/>encrypted all the way to the target" ==> E
+  G -- "requests that passed the check" --> E
+  E == "WireGuard through the relay" ==> D
+  D --> S
   P -- "pushed access state" --> G
   P & A --> DB
 ```
@@ -83,7 +89,7 @@ flowchart LR
 | Component | Holds | Never holds or does |
 |---|---|---|
 | `hsulabd` | Machine private key, the verified policy chain, its revocation table, a fresh directory snapshot | Other machines' keys |
-| CLI | The user's device private key (Ed25519 signing, X25519 for Noise) | Passkey private keys; they stay in the authenticator |
+| CLI | The user's device private key (Ed25519 and X25519) | Passkey private keys; they stay in the authenticator |
 | Connect API | Public keys, signed documents, grants, audit, the SSH CA private key (sealed) | Any policy, share or device-link signature for a personal machine; machine private keys |
 | relay | Presence, 24 hours of metrics in memory, routing state | Plaintext of forwards and SSH; authorization beyond coarse checks |
 | Portal | Accounts, roles, sessions, Passkey public keys, the directory and gateway signing keys | Device-chain private keys; forwarded traffic |
@@ -105,9 +111,9 @@ The final check is always the target machine's `hsulabd`. Connect and the relay 
 
 | Attacker | Goal | Main defence |
 |---|---|---|
-| Network observer or man in the middle | Read or change traffic | TLS 1.3, mTLS to the relay, Noise end to end |
+| Network observer or man in the middle | Read or change traffic | TLS 1.3, mTLS to the relay, end-to-end encryption (WireGuard, Noise) |
 | Someone with a stolen password, mailbox or social account | Sign in as a member | Passkey-first sign-in, number matching for device approval, sign-in rate limits; administrator rights only in a strong session |
-| Someone who controls the relay or Connect | Reach personal machines, read forwards | Increases need the owner's signature, verified on the machine; Noise end to end |
+| Someone who controls the relay or Connect | Reach personal machines, read forwards | Increases need the owner's signature, verified on the machine; end-to-end encryption |
 | Someone who controls Portal | Take over a member's personal machine | The owner's chain is rooted in Passkeys; Portal cannot add a signing device or sign a policy |
 | A revoked user | Keep using an existing connection | Access changes end live streams at the relay and at the target; SSH certificates last one hour |
 | Another local user on the target | Reuse someone's SSH certificate | A certificate works only through a tunnel that the device named in it opened |
@@ -115,7 +121,7 @@ The final check is always the target machine's `hsulabd`. Connect and the relay 
 
 ### 2.4 Not defended
 
-- A full Portal compromise. The attacker gets account and website data and can make themselves an administrator, which gives root on lab machines (§4.3). Personal machines still need their owner's signature.
+- A full Portal compromise. The attacker gets account and website data and can make themselves an administrator, which gives root on lab machines that permit administrator root login (§4.3). Personal machines still need their owner's signature.
 - A compromise of the release pipeline or of the GitHub organization: a malicious release would be signed by our own workflow (§10).
 - A compromised user device or machine, and malicious administrators. These are limited by revocation, audit and notifications, not prevented.
 
@@ -155,7 +161,7 @@ Each session records the factor that verified it. Passkey, an authenticator code
 
 ### 3.3 Approval on another device
 
-- Eligible approvers are the member's devices with push enabled that were online in the last 7 days.
+- Eligible approvers are devices used in the last 7 days with push enabled, and devices that have Portal open.
 - The new device shows a two-digit number; the approver picks the same number from three choices and confirms with a Passkey.
 - A request lasts 2 minutes, is single use and is bound to the requesting browser. The approver sees the requester's IP address, without geolocation.
 - If no device is eligible, the member falls back to an email code.
@@ -175,6 +181,7 @@ A Passkey sign-in also authorizes a P-256 key that the browser generates with We
 - The delegation `hsulab.session-key/1` is signed by the Passkey and lasts at most 30 days. Sign-out or revocation ends it.
 - For **high-risk** documents (granting SSH or administrator access, changing ownership, adding a signing device) the session key counts only within 10 minutes of the Passkey that delegated it. After that the Passkey signs, or another device approves.
 - A document signed by a session key must have `issuedAt` at most 2 minutes old and at most 30 seconds ahead of Connect's clock, so a backdated time cannot stretch the high-risk window (`PROTOCOL.md` §12.11).
+- A session key cannot enroll a machine, open ports, hand over a machine or change a machine group. A Passkey or an authorized CLI device signs those directly.
 - Devices without a Passkey get no session key; they use approval on another device (`hsulab approve` in a terminal works too).
 
 ---
@@ -187,7 +194,7 @@ Portal holds all accounts and role grants. Roles reach Connect and the machines 
 
 ### 4.2 Administrators
 
-Administrator is a Portal role. The former signed administrator roster (`hsulab.admin-roster/1`) was removed in protocol v0.14.0 (`PROTOCOL.md` §3.5.6, §12.13).
+Administrator is a Portal role.
 
 - Granting or removing the role needs a strong verification within 10 minutes, is audited, and notifies the person concerned.
 - Machines learn who is an administrator from the directory snapshot, which `hsulabd` verifies with the key set the Portal origin serves (§5.6).
@@ -200,30 +207,48 @@ Administrator is a Portal role. The former signed administrator roster (`hsulab.
 | Personal | One member | Only the owner's device chain |
 | Lab | The lab | Current Portal administrators |
 
-On a lab machine, current administrators can log in as `root` with a Connect certificate. The set follows the directory live: removing an administrator ends their open streams. The administrator who enrolled a lab machine is recorded as the enroller only.
+Current administrators manage lab machines. Enrollment grants no permanent ownership. Administrator logins require SSH and an account allowed by the machine policy. Root must be explicitly listed and accepted by the host. When a demotion reaches the directory, the user loses administrator access and all their browser terminal keys are revoked. They can sign in again if another grant permits it.
 
 A machine can be handed to another member or to the lab. A handover is one signed policy version; when the target is a person, they accept with their own signature first (`PROTOCOL.md` §12.1b, `pkg/policy/handover.go`). If the owner has lost every signing device, root on the machine is the last trust anchor: `hsulab connect machine reset-lock` re-pins the machine to a new chain with the machine's own key.
 
-### 4.4 Personal machines: increases signed, reductions instant
+### 4.4 Personal machines: grants and revocation
 
 These **increases** must be signed by the owner's device chain and are verified by `hsulabd`:
 
-- shares to people or roles (view, forward, SSH), with optional expiry;
+- shares to members, roles or machine groups, with optional expiry; SSH can be shared with members only;
 - approving access requests;
-- **allowing administrators**, and which local accounts they may use;
+- allowing Portal administrators: SSH and the local accounts they may use, root, and access to published services, each a field of its own (`policy.AdminAccessOf`, `PROTOCOL.md` §12.28);
 - publishing services and enabling SSH.
 
-**Reductions** (revoking a share, turning off SSH, removing a service, disallowing administrators, disabling a user, revoking a device, removing a machine) are one model, the **access change** (`internal/accesschange`, `PROTOCOL.md` §12.15). A change is recorded in one transaction, replayed to machines on every reconnect, and:
+**Sharing scope.** Each share lists the services or ports it covers, and the target machine checks every packet against it. The owner can also open all ports, which includes all TCP, all UDP and ping. SSH additionally needs named local accounts. A share never includes permission to publish a public URL.
+
+- Access is one-way. For connections in both directions, both machines must grant access.
+- Connection access for members and machine groups stops after 30 days without use and must be granted again. Role grants default to the same limit, and the signer can turn it off. The owner's own other personal machines have no idle limit.
+- Direct, role and group grants can coexist. After one is withdrawn, reconnection through another may still work.
+- Administrators sign machine groups. Joining a group opens no ports; each machine grants access separately. Group proofs last 10 minutes, so if updates stop arriving, access ends with the proof.
+
+**Reductions** (stopping a share, turning off SSH, removing a service, stopping all administrator access at once, disabling a user, revoking a device, removing a machine) are one model, the **access change** (`internal/accesschange`, `PROTOCOL.md` §12.15). A change is recorded in one transaction, replayed to machines on every reconnect, and:
 
 - the relay ends the open streams it covers and stops admitting the subject;
 - the target `hsulabd` re-checks its open streams after every revocation or policy change, and every 5 seconds, and closes those no longer allowed (`internal/daemon/forward/manager.go`, `Recheck`);
 - revoked keys and grant IDs are kept permanently, so an older policy cannot bring them back.
 
-Owner reductions are folded into the next signed policy. A policy version clears only the reductions that were accepted before it, by feed order rather than by the signer-chosen `issuedAt` (protocol v0.19.0, `Policy.feed_seq`). Expired grants become access changes too, so expiry also ends live streams.
+Ports that exist only in the connection rules close when a new policy is signed. Owner reductions are folded into the next signed policy. A policy version clears only the reductions that were accepted before it, by feed order rather than by the signer-chosen `issuedAt` (`Policy.feed_seq`). Expired grants become access changes too, so expiry also ends live streams.
+
+**Administrators on personal machines** (`PROTOCOL.md` §12.28)
+
+- Four settings: SSH on the machine; SSH for Portal administrators (`adminsAllowed.sshAccounts`, without root); administrator login as root (`root` in that list); administrator access to published services (`adminsAllowed.tunnel`; the matching ports must also be opened in the machine's shares).
+- Turning any of them on is a high-risk signed version. Turning one off is a signed version too, for which a session key is enough, and `hsulabd` confirms it with `PolicyResult`. The unsigned `disable_admins` turns off the three administrator settings at once; `hsulabd` does not report reductions, so clients can only show it as sent.
+- Root is offered only when `hsulabd` reports that `permitrootlogin` in `sshd -T` allows it; `hsulabd` never changes the sshd configuration. This is not a login test: PAM or account rules can still refuse root.
+- An administrator login needs a strong session and a fresh Passkey verification. Each certificate carries one account, and its key ID records the source (`admin`). Logins are audited and listed in the machine's activity.
+- Every SSH stream carries its login account (`StreamHeader.ssh_account`). Turning off root ends only the administrators' root streams, and turning off administrator SSH ends only administrators' streams. Individual shares are unaffected.
+- They have no end date (`adminsAllowed` has no `expiresAt`) and stay on until turned off.
 
 ### 4.5 Machine keys
 
-Each enrolled machine is linked into its owner's chain as a MACHINE key. That key may forward only to **services the target's policy declares**, on the owner's other personal machines and through grants with forwarding. It never gets SSH, administrator access, arbitrary ports or owner access to lab machines (`PROTOCOL.md` §12.22, §12.24). Root on one machine therefore cannot pivot to the owner's other machines beyond their declared services. `hsulab connect ssh` and `hsulab connect port` use the person's own device key through their own tunnel.
+Each enrolled machine is linked into its owner's chain as a MACHINE key. The target machine's signed policy decides which ports that key can reach. An owner can let their other personal machines reach selected ports or all of them; enrollment preselects all ports. This access does not include SSH login or administrator access.
+
+Root on one machine can therefore reach the ports that other machines open to it. If a machine is compromised, remove it first, then review what the other machines allow. `hsulab connect ssh` goes through the local `hsulabd` to port 22 of the target, where the login also needs an SSH certificate for the person's own device key.
 
 ---
 
@@ -234,7 +259,7 @@ Each enrolled machine is linked into its owner's chain as a MACHINE key. That ke
 | Key | Algorithm | Location |
 |---|---|---|
 | Passkey | P-256 (ES256) or Ed25519 | The user's authenticator |
-| CLI device key | Ed25519 for signing, X25519 for Noise | OS keychain |
+| CLI device key | Ed25519 and X25519 | OS keychain |
 | Browser session key | P-256, non-extractable | Browser (WebCrypto) |
 | Web terminal keys | Ed25519 and X25519, non-extractable, memory only | One browser tab |
 | Machine key | Ed25519 | `/var/lib/hsulabd/machine.key`, mode 0600, root |
@@ -259,7 +284,11 @@ Each user has one append-only device chain.
 
 | Type | Signed by | Purpose |
 |---|---|---|
-| `hsulab.machine-policy/1` | The machine's current signers | Shares, services, SSH, the administrator switch |
+| `hsulab.machine-policy/1` | The machine's current signers | Shares, services, SSH, the administrator settings |
+| `hsulab.machine-policy/2` | A Passkey or CLI device key | Connection rules: who, which ports, SSH accounts, public URLs and the web terminal |
+| `hsulab.mesh-card/1` | Signed together with the connection rules | Lets other machines verify this machine's identity; contains no connection rules |
+| `hsulab.mesh-key/1` | Machine key | The machine's address and WireGuard public key |
+| `hsulab.machine-group/1` | An administrator's Passkey or CLI device key | The members of a machine group |
 | `hsulab.enrollment-approval/1` | The owner | Approve an enrollment; carries the first policy |
 | `hsulab.chain-root/1` | The Passkey itself | Chain root |
 | `hsulab.device-link/1` | An existing chain key | Add a device |
@@ -270,8 +299,6 @@ Each user has one append-only device chain.
 | `hsulab.join-token/1` | The issuer's device key | Lab bulk enrollment (at most 7 days, 1000 uses) |
 | `hsulab.grant-notice/1` | Machine key | Tell the owner's other machines about a new share |
 | `hsulab.host-keys/1` | Machine key | SSH host keys; clients pin them, no trust on first use |
-
-Removed types: `hsulab.admin-roster/1` (v0.14.0), `hsulab.machine-report/1` (v0.15.0), `hsulab.portal-key-pin/1` (v0.19.0).
 
 ### 5.4 Canonical form and signatures
 
@@ -301,10 +328,10 @@ A refused document never enters state; the machine keeps its last valid policy. 
 
 ### 5.7 Transports
 
-- ALPN `hsulab-connect/1`. The machine (or CLI) starts QUIC on UDP 443, TLS 1.3 over TCP 300 ms later, and WebSocket 300 ms after that; the first to connect wins within 3 seconds. The winner is remembered per network, and after a fallback QUIC is retried every 5 minutes (`pkg/transport`).
+- ALPN `hsulab-connect/1`. The machine (or CLI) starts QUIC on UDP 443, TLS 1.3 over TCP 300 ms later, then WebSocket and the configured WebSocket tunnel at successive 300 ms intervals. Each attempt has its own deadline from launch. QUIC and TCP get 3 seconds each, and each WebSocket mode gets 20 seconds. The first to connect wins. The winner is remembered per network, and after a fallback QUIC is retried every 5 minutes (`pkg/transport`).
 - TCP 443 is passed through by SNI; TLS ends at the relay.
 - mTLS: the client certificate is self-signed by the machine key (or the CLI device key); the relay pins the public key from Connect and admits only active keys. A newer connection from the same machine replaces the older one.
-- **Through TLS-inspecting proxies** the client uses the WebSocket tunnel (`PROTOCOL.md` §8.1a): an ordinary HTTPS WebSocket to `connect.hsulab.net/v1/tunnel`, which the proxy may decrypt, and inside it the relay's own TLS 1.3 with the client certificate. The client trusts the inner certificate only if it chains to the tunnel CA built into the client, never the system roots, so a proxy CA installed on the machine cannot impersonate the relay. The proxy sees the destination, the timing and the volume, never the content. The tunnel endpoint answers nothing before the inner handshake, which must finish within 10 seconds; upgrades are rate-limited and capped per source.
+- **Through TLS-inspecting proxies** (cloud sandboxes such as Codex cloud, for example) the client uses the WebSocket tunnel, shown in Portal as 「WebSocket（經代理）」 (`PROTOCOL.md` §8.1a): an ordinary HTTPS WebSocket to `connect.hsulab.net/v1/tunnel`, which the proxy may decrypt, and inside it the relay's own TLS 1.3 with the client certificate. The client trusts the inner certificate only if it chains to the tunnel CA built into the client, never the system roots, so a proxy CA installed on the machine cannot impersonate the relay. The proxy sees the destination, the timing and the volume, never the content. The tunnel endpoint answers nothing before the inner handshake, which must finish within 10 seconds; upgrades are rate-limited and capped per source.
 
 ### 5.8 Relay and API limits
 
@@ -323,14 +350,16 @@ On the machine, `hsulabd` allows at most 64 streams before their handshake and 1
 
 ### 5.9 End-to-end encryption
 
-- Forward and SSH streams use `Noise_IK_25519_ChaChaPoly_BLAKE2s` (`pkg/noise`). The initiator is the user's device or browser tab; the responder is the target machine. Both static keys are pinned by signed documents.
-- The requester proof is one JSON object `{"links": [...], "delegation"?, "terminal"?}` (protocol v0.16.0). Before dialing a local service, the target checks the proof against its chain state, the grant in its verified policy, its revocation table, its clock and, when the grant is bound, the requester's device key.
-- The relay forwards ciphertext and cannot read or change it.
-- Exception: published HTTP routes. TLS ends at Traefik, the gateway checks access, and the plaintext request is carried to the machine. The relay can see that traffic.
+- Connections between machines use WireGuard. They go direct when possible; otherwise the relay forwards the ciphertext. Each machine signs its own WireGuard public key, and the other side verifies it against signed enrollment data. The relay cannot substitute a key.
+- The target machine checks every packet against the source machine's key, the port, the grant and its expiry. The control plane can change a machine's address, but it cannot make one machine pass for another.
+- When trying a direct path across networks, a machine queries Cloudflare's STUN service, which sees the source IP address.
+- Web terminal streams use `Noise_IK_25519_ChaChaPoly_BLAKE2s` (`pkg/noise`). The initiator is the browser tab and the responder is the target machine; both static keys are pinned by signed documents. Before connecting to `sshd`, the target checks the requester proof against its chain state, the share, its revocation table and its clock.
+- For public URLs, TLS terminates at Traefik. After the gateway checks access, Connect's ingress service carries the request to the machine over WireGuard. The gateway and the ingress service see plaintext; the relay sees only ciphertext.
+- Every member can see the network map: machine names, owners, addresses, whether each machine is online, open ports and who they are open to, and live traffic volumes between machines. Traffic content is never shown.
 
 ### 5.10 Machine reports
 
-Inventory, metrics, service state and command results are plain protobuf frames on the machine's mTLS connection (protocol v0.15.0). The relay attributes them to the machine of the authenticated connection; no payload chooses the machine. SSH host keys and grant notices remain signed by the machine key, and Connect verifies them itself, refusing older host-key documents. Hardware facts never include serial numbers, UUIDs, asset tags or MAC addresses.
+Inventory, metrics, service state and command results are plain protobuf frames on the machine's mTLS connection. The relay attributes them to the machine of the authenticated connection; no payload chooses the machine. SSH host keys and grant notices remain signed by the machine key, and Connect verifies them itself, refusing older host-key documents. Hardware facts never include serial numbers, UUIDs, asset tags or MAC addresses.
 
 ### 5.11 Machine management
 
@@ -340,18 +369,20 @@ The relay can ask a machine to report, restart, update or remove itself. An upda
 
 ## 6. SSH
 
-Connect uses the machine's own OpenSSH server. `hsulabd` writes one drop-in, `/etc/ssh/sshd_config.d/50-hsulab.conf` (`internal/daemon/sshd/dropin.go`):
+Connect uses the machine's own OpenSSH server. `hsulabd` writes one configuration file, `/etc/ssh/sshd_config.d/50-hsulab.conf`, and the principals script it calls (`internal/daemon/sshd/dropin.go`):
 
 ```
 TrustedUserCAKeys <Connect SSH CA public key>
-AuthorizedPrincipalsCommand <hsulab> ssh principals %u %i %C
+AuthorizedPrincipalsCommand /usr/local/libexec/hsulabd-principals %u %i %C
 AuthorizedPrincipalsCommandUser nobody
 ```
 
-- Certificates last **1 hour**. Their key ID is `userId:grantId:<device key ID>`: Connect issues them only for a person's device key (`deviceKeyId` is required) and never for a MACHINE key.
-- `AuthorizedPrincipalsCommand` runs as `nobody`. With `%C` (both endpoints of the connection) it finds the `hsulabd` tunnel that carried the login, and returns the allowed local accounts only when that tunnel was opened by the device the certificate names, for the user it names, under a live grant. A login from the LAN with a Connect certificate, or through someone else's tunnel, is refused. A helper without `%C` refuses every certificate login.
+- CLI device SSH certificates last **1 hour**. Their key ID is `userId:grantId:<device key ID>` (the grantId of an administrator login is `admin`): Connect issues them only for a person's device key (`deviceKeyId` is required) and never for a MACHINE key.
+- `AuthorizedPrincipalsCommand` is a small root-owned script that runs `hsulab connect ssh principals` as `nobody`. With `%C` (both endpoints of the connection) it finds the `hsulabd` tunnel that carried the login, and returns the allowed local accounts only when that tunnel was opened by the device the certificate names, for the user it names, under a live grant. A login from the LAN with a Connect certificate, or through someone else's tunnel, is refused. A helper without `%C` refuses every certificate login.
+- For SSH through Connect, `hsulabd` starts a separate `sshd -i` for each connection. It accepts certificate logins only and does not change the machine's existing SSH service.
+- Other members and administrators log in through the web terminal. `hsulab connect ssh` is for the owner's own personal machines, and the target must list the allowed local accounts.
 - The principal index and tunnel table are `0640 root:<nobody's group>`.
-- Local accounts follow the member's username unless the owner maps another; system and reserved names are never used automatically. On a shared server `hsulabd` can create the account after the person confirms.
+- Local accounts follow the member's username unless the owner maps another; system and reserved names are never used automatically. Creating an account requires automatic creation to be enabled, an explicit mapping and personal confirmation. The same-name default only covers existing accounts. Revoking access leaves accounts and home directories intact.
 - Revoking a share, an SSH permission, a device or a user ends the live SSH session (§4.4).
 - Host keys are pinned from the machine-signed `hsulab.host-keys/1`, so the client never trusts on first use.
 - Existing keys and passwords on the machine keep working. Connect does not govern SSH that does not go through it.
@@ -364,7 +395,7 @@ Members can open an SSH terminal on a machine in the browser. It is end-to-end S
 
 - Noise and SSH run in the browser as WebAssembly (`cmd/webterm` in the protocol module). Portal, Connect and the relay see only ciphertext.
 - Its keys are generated with WebCrypto, non-extractable and held in memory; closing the tab destroys them.
-- A terminal key (`hsulab.terminal-key/1`) is for SSH on one machine only, never forwards. It lasts at most 8 hours and can open new streams only within 10 minutes of issue; after that a new verification is needed. Its certificate carries a `source-address` restriction.
+- A terminal key (`hsulab.terminal-key/1`) is for SSH on one machine only, never forwards. It lasts at most 8 hours and can open new streams only within 10 minutes of issue; a later connection needs a new key and may require a fresh Passkey check. An open terminal needs no ten-minute prompts. Sign-out, revocation or expiry ends access. Its certificate carries a `source-address` restriction.
 - Before dialing, the terminal verifies the machine's signed enrollment bundle against the owner's Passkey key IDs and pins the signed host keys.
 - The page is served with `Cross-Origin-Opener-Policy: same-origin` and a strict CSP: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'`, connections only to Portal and Connect, no framing, no forms (`deploy/dashboard.conf` in Portal).
 - Limit: Portal serves the code. A compromised Portal could serve a malicious terminal; end-to-end encryption does not protect against that (§13).
@@ -375,8 +406,9 @@ Members can open an SSH terminal on a machine in the browser. It is end-to-end S
 
 Routes under `*.apps.hsulab.net`, `*.int.hsulab.net` and approved custom domains go through Traefik and a gateway agent that Portal controls.
 
+- **Website access.** Only the machine owner or a Portal administrator can attach a gateway route to a Connect machine. The signed service policy must permit website routing before traffic flows. Withdrawing a private share leaves the site online. Gateway rules determine anonymous access. Protect direct access to the upstream separately.
 - **Signed configuration.** Administrators publish a signed route configuration; the agent validates upstreams itself and replaces its file atomically. Metadata, loopback, control endpoints and self-targets are always refused as upstreams.
-- **Decisions in memory.** Portal pushes the access state; the agent decides each request locally without calling Portal or a database. Revocations and role changes reach it in about a second. The signed state is usable for at most 300 seconds from its issue time; after that, protected routes fail closed while public routes keep working.
+- **Decisions in memory.** Portal pushes the access state; the agent decides each request locally without calling Portal or a database. New requests use the updated state after delivery. Check existing long-lived connections separately. The signed state is usable for at most 300 seconds from its issue time; after that, protected routes fail closed while public routes keep working.
 - **Cookies.** Each route has its own host-only cookie (`HttpOnly`, `SameSite=Lax`, `Secure`), never a cookie on `.hsulab.net`. A route's managers can sign everyone out of it.
 - **Access modes.** No sign-in; single sign-on, optionally limited to roles; external people by email code or magic link, through an allowlist, patterns, invitations or approval. Guests admitted by a rule lose access when the rule no longer admits them.
 - **Identity header.** `X-HsuLab-Identity` is an ES256 JWS valid for 60 seconds with `aud` set to the route's host. Applications verify it against Portal's published JWKS; the plain `x-auth-request-*` headers are not trustworthy on their own (`docs/GATEWAY-IDENTITY.md` in Portal).
@@ -459,7 +491,7 @@ A valid signature proves that our workflow built the artifact from our repositor
 ### 12.2 Alerts and notifications
 
 - Prometheus alerts reach people through Portal's notification system. Only **critical** alerts notify; a resolved alert updates its notification in place.
-- IT notices (alerts, background jobs, automation accounts, administrator security events) go only to administrators who turn on the **IT／基礎設施人員** switch. It is off by default.
+- Alerts, background jobs, automation accounts and administrator security events go only to administrators who turn on **IT 通知** (IT notifications). It is off by default.
 - Portal sends no notification email unless a member turns it on for a category. The website emails meeting invitations and booking results by default.
 - Members and administrators can see every notification of the last 30 days, with each channel's result, on the **通知紀錄** page.
 - Grafana shows sign-in activity and Connect traffic per machine and per user. A daily in-cluster job compares the CLI's vendored API contracts with production and alerts on drift.
@@ -474,7 +506,7 @@ Incidents are handled by the lab's administrators. The tools are:
 |---|---|---|
 | Account compromised | Disable the account, or reset its factors | Sessions end; the directory marks the user disabled and machines end their streams |
 | Device or Passkey lost | Revoke the device, or stop signing with the Passkey; reset the chain if every device is lost | Access changes end that key's streams; the key never signs again |
-| A route exposed | Delete the route, or sign everyone out of it | The gateway stops serving it at once |
+| A site should no longer be accessible | Disable or delete the affected routes and check other entry points | Once applied, the gateway stops forwarding new requests. Signing everyone out ends sessions but leaves anonymous paths accessible |
 | Machine compromised | Remove the machine | Its grants are revoked and its connection is refused |
 | Bad release | Pin the previous digest in the infra repository | Flux rolls back; database restores use the release backup |
 | Data loss | Restore from the encrypted backups | Runbook in Portal's `deploy/k8s/README.md` |
@@ -485,16 +517,16 @@ Incidents are handled by the lab's administrators. The tools are:
 
 | Situation | Consequence | Why we accept it |
 |---|---|---|
-| Portal is compromised | Account and website data; the attacker can become an administrator and get root on lab machines | The Tailscale and Teleport model. Personal machines still need their owner's signature. |
+| Portal is compromised | Account and website data; the attacker can become an administrator and get root on lab machines that permit administrator root login | The Tailscale and Teleport model. Personal machines still need their owner's signature. |
 | Portal serves malicious front-end code | It can use the browser session key during a member's sign-in, including high-risk documents within 10 minutes, and can serve a malicious web terminal | Signatures produce notices, so misuse is visible after the fact |
 | The relay is compromised | Metadata, denial of service, delayed reductions; it can forge plain machine reports (for example a command result) | It sees no plaintext and cannot increase access. Host keys and grant notices stay signed. Targets also re-check streams themselves. |
 | The release pipeline or GitHub organization is compromised | A malicious release is signed by our workflow and auto-updates onto machines | Signatures prove provenance, not intent |
 | Portal's certificate can be issued to someone else | They could serve a different directory key set to `hsulabd` | The same trust as Teleport and Headscale place in their control server |
 | A member device or a machine is compromised | Its keys can be misused; on macOS and Windows any local account can use the owner's mounts | Devices can be revoked. On Linux, mounts serve only the owner's account and root. Shared computers run Linux. |
-| Machine key in a file | Root on the machine can copy it | TPM storage is not implemented; a MACHINE key reaches only declared services |
+| Machine key in a file | Root on the machine can copy it | TPM storage is not implemented. The key reaches only the ports other machines open to it, and cannot log in over SSH |
 | SSH outside Connect | Existing keys and passwords are not governed | Kept so nobody is locked out |
 | Fingerprint words not compared | A member may approve the wrong machine | Relies on the member comparing six words |
-| Malicious administrator | Root on lab machines and Portal administration | Strong sessions, audit and notifications; not technically prevented |
+| Malicious administrator | Portal administration and the administrator accounts allowed by machine policy | Strong sessions, audit and notifications; not technically prevented |
 | Machines enrolled before a device-key revocation | Revoking the device that enrolled a machine breaks that machine's daemon forwards until it is re-enrolled | Fails closed |
 
 Further detail and per-component accepted risks: `hsulab-cli/docs/AUTHENTICATION.md` ("Accepted risks"), `hsulab-connect/docs/PROTOCOL.md` §12.
