@@ -178,6 +178,10 @@ func (s *Sender) Flush(ctx context.Context) time.Duration {
 		s.log.Warn("chain root read failed", "error", err.Error())
 		return s.retry(now, 0)
 	}
+	if len(roots) == 0 {
+		// Portal refuses an empty list. A root is never taken back, so there is nothing to say.
+		return 0
+	}
 	cr := ChainRootsBody{ChainRoots: make([]ChainRootItem, 0, len(roots))}
 	for _, r := range roots {
 		cr.ChainRoots = append(cr.ChainRoots, ChainRootItem{

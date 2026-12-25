@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
 	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
 )
 
@@ -43,6 +45,7 @@ func refusedCount(path, code string) uint64 {
 // delivered (no retry, no gate), each refused entry is logged at WARN once per (key, code), and each one is counted.
 func TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted(t *testing.T) {
 	st := storetest.Open(t)
+	seedRoot(t, st)
 	ctx := t.Context()
 	answer := []byte(`{"stored":1,"refused":[` +
 		`{"userId":"u-1","rootKeyId":"sha256:aa","code":"stale_generation"},` +
@@ -74,15 +77,31 @@ func TestRefusedEntriesInA2xxAreDeliveredLoggedOnceAndCounted(t *testing.T) {
 	}
 }
 
-func TestNothingStoredSendsEmptySets(t *testing.T) {
+// seedRoot stores the chain root of one member.
+func seedRoot(t *testing.T, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool().Exec(t.Context(), `INSERT INTO user_device_keys (user_id, kind, public_key, label, chain_seq, link_envelope)
+		VALUES (gen_random_uuid(), 'PASSKEY', 'root', 'Passkey', 0, '{}')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An empty revocation set tells Portal that nothing is revoked. Portal refuses an empty list of chain roots, so none is
+// sent until the first root exists.
+func TestNothingStoredSendsNoChainRoots(t *testing.T) {
 	st := storetest.Open(t)
 	portal := &fakePortal{status: http.StatusOK}
 	if wait := portalsync.NewSender(st, portal, quiet, nil).Flush(t.Context()); wait != 0 {
 		t.Fatalf("wait %v with nothing stored", wait)
 	}
-	// With nothing stored the revocation body is still the full set: an empty one. Portal treats the set as authoritative.
-	if len(portal.paths) != 2 || portal.paths[0] != portalsync.RevocationPath || portal.paths[1] != portalsync.ChainRootsPath {
-		t.Fatalf("posts %v with nothing stored, want the revocation and chain-root sets", portal.paths)
+	if !slices.Equal(portal.paths, []string{portalsync.RevocationPath}) {
+		t.Fatalf("posts %v with nothing stored, want the revocation set only", portal.paths)
+	}
+	seedRoot(t, st)
+	portal.paths = nil
+	portalsync.NewSender(st, portal, quiet, nil).Flush(t.Context())
+	if !slices.Equal(portal.paths, []string{portalsync.RevocationPath, portalsync.ChainRootsPath}) {
+		t.Fatalf("posts %v with a root stored, want both sets", portal.paths)
 	}
 }
 
@@ -90,6 +109,7 @@ func TestNothingStoredSendsEmptySets(t *testing.T) {
 // never dropped, so Portal converges once it accepts the body.
 func TestRefusedCredentialPausesAndRetries(t *testing.T) {
 	st := storetest.Open(t)
+	seedRoot(t, st)
 	ctx := t.Context()
 	clock := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return clock }
