@@ -1,6 +1,6 @@
 # HsuLab Security Whitepaper
 
-Version 1.3, 2026-12-25. [繁體中文](SECURITY-WHITEPAPER.md) is the primary version; if the two differ, the Chinese text governs.
+Version 1.4, 2026-12-25. [繁體中文](SECURITY-WHITEPAPER.md) is the primary version; if the two differ, the Chinese text governs.
 
 This document describes how the HsuLab systems protect accounts, machines and data, what they trust, and which risks we accept. It describes the code in the public repositories as of the date above. Where a statement depends on a specific file, the file is named so it can be checked.
 
@@ -39,7 +39,7 @@ Out of scope: other self-hosted services in the lab (their own authorization), o
 
 ### Design principles
 
-1. **Access increases need a signature the machine verifies.** On a personal machine, only the owner's Passkey-rooted device chain can grant access. No server can.
+1. **Access increases need a signature the machine verifies.** On a personal machine, only the owner's Passkey-rooted device chain can grant access. A server cannot grant it directly; Portal can add a member's new Passkey to that chain.
 2. **Most access reductions need no signature.** When the change arrives, recipients recheck open connections and close those that lost access.
 3. **Connections between machines and SSH are encrypted end to end.** For public URLs, TLS terminates at the gateway.
 4. **Administrators are a central role,** protected by strong sign-in, step-up verification and audit. This is the Tailscale and Teleport model. We do not claim that administrator rights survive a Portal compromise.
@@ -93,7 +93,7 @@ flowchart LR
 | CLI | The user's device private key (Ed25519 and X25519) | Passkey private keys; they stay in the authenticator |
 | Connect API | Public keys, signed documents, grants, audit, the SSH CA private key (sealed) | Any policy, share or device-link signature for a personal machine; machine private keys |
 | relay | Presence, 24 hours of metrics in memory, routing state | Plaintext of forwards and SSH; authorization beyond coarse checks |
-| Portal | Accounts, roles, sessions, Passkey public keys, the directory and gateway signing keys | Device-chain private keys; forwarded traffic |
+| Portal | Accounts, roles, sessions, Passkey public keys, the directory and gateway signing keys, the member keys | Members' device private keys; forwarded traffic |
 
 The final check is always the target machine's `hsulabd`. Connect and the relay store and forward documents and enforce coarse limits. (`hsulab-connect/docs/PROTOCOL.md` §1)
 
@@ -102,7 +102,7 @@ The final check is always the target machine's `hsulabd`. Connect and the relay 
 | Root | What it anchors | Where it is checked |
 |---|---|---|
 | A user's Passkeys | The user's device chain, and through it every access increase on that user's personal machines | `hsulabd` and Connect (`pkg/policy`) |
-| The Portal origin's TLS certificate | The Portal directory key set (who is a member, their roles, administrator status, chain roots, revocations) | `hsulabd` fetches the keys from the Portal origin over HTTPS and nowhere else |
+| The Portal origin's TLS certificate | The Portal directory key set (who is a member, their roles, administrator status, chain roots, revocations), and Portal's member keys, which add a member's new Passkey to the device chain | `hsulabd` fetches the keys from the Portal origin over HTTPS and nowhere else |
 | The machine key | The machine's identity on the relay (mTLS) and its signed host keys | relay, Connect, clients |
 | The Connect SSH CA | SSH user certificates | `sshd` through `TrustedUserCAKeys` |
 | The Portal gateway key | `X-HsuLab-Identity` for applications | Each application, through Portal's published JWKS |
@@ -115,14 +115,14 @@ The final check is always the target machine's `hsulabd`. Connect and the relay 
 | Network observer or man in the middle | Read or change traffic | TLS 1.3, mTLS to the relay, end-to-end encryption (WireGuard, Noise) |
 | Someone with a stolen password, mailbox or social account | Sign in as a member | Passkey-first sign-in, number matching for device approval, sign-in rate limits; an account with an authenticator app needs a strong verification before a Passkey can be added |
 | Someone who controls the relay or Connect | Reach personal machines, read forwards | Increases need the owner's signature, verified on the machine; end-to-end encryption |
-| Someone who controls Portal | Take over a member's personal machine | The owner's chain is rooted in Passkeys; Portal cannot add a signing device or sign a policy |
+| Someone who controls Portal | Take over a member's personal machine | Only partly defended: Portal cannot sign with a member's existing keys, but it can add a new Passkey for the member and sign with that |
 | A revoked user | Keep using an existing connection | The target machine cuts live connections, and the relay also cuts those it forwards; SSH certificates last one hour |
 | Another local user on the target | Reuse someone's SSH certificate | A certificate works only on a tunnel that `hsulabd` opened for that person |
 | An unauthenticated client on the internet | Exhaust the relay or API | Pre-authentication limits, QUIC Retry, bounded admission tables (§5.8) |
 
 ### 2.4 Not defended
 
-- A full Portal compromise. The attacker gets account and website data and can make themselves an administrator, which gives root on lab machines that permit administrator root login (§4.3). The attacker cannot sign new access to a personal machine, but can add accounts to a role or make them administrators, and so use access the owner already gave to them.
+- A full Portal compromise. The attacker gets account and website data and can make themselves an administrator, which gives root on lab machines that permit administrator root login (§4.3). The attacker can also add a Passkey for any member and use it to control that member's personal machines, SSH included.
 - A compromise of the release pipeline or of the GitHub organization: a malicious release would be signed by our own workflow (§10).
 - A compromised user device or machine, and malicious administrators. These are limited by revocation, audit and notifications, not prevented.
 
@@ -211,7 +211,7 @@ Administrator is a Portal role.
 
 Current administrators manage lab machines. Enrollment grants no permanent ownership. The policy for SSH, services and administrator accounts is signed by an administrator listed among the machine's signers, and an existing signer adds a new one first; any current administrator can sign the connection rules. Administrator logins require SSH and an account allowed by the machine policy. Root must be explicitly listed and accepted by the host. When a demotion reaches the directory, the user loses administrator access and all their browser terminal keys are revoked. They can sign in again if another grant permits it.
 
-A machine can be handed to another member or to the lab. A handover is one signed policy version; when the target is a person, they accept with their own signature first (`PROTOCOL.md` §12.1b, `pkg/policy/handover.go`). After a handover the old connection rules no longer apply; the new owner adds the machine again before opening ports, the web terminal or public URLs. If the owner has lost every signing device, root on the machine is the last trust anchor: `hsulab connect machine reset-lock` re-pins the machine to a new chain with the machine's own key.
+A machine can be handed to another member or to the lab. A handover is one signed policy version; when the target is a person, they accept with their own signature first (`PROTOCOL.md` §12.1b, `pkg/policy/handover.go`). After a handover the old connection rules no longer apply; the new owner adds the machine again before opening ports, the web terminal or public URLs. If a Passkey can no longer join the owner's chain, root on the machine is the last trust anchor: `hsulab connect machine reset-lock` re-pins the machine to a new chain with the machine's own key.
 
 ### 4.4 Personal machines: grants and revocation
 
@@ -268,6 +268,7 @@ Root on a personal machine can therefore reach the ports that the owner's other 
 | Machine WireGuard key | X25519 | `hsulabd` memory; new at each start, signed for at most 30 days |
 | Ingress service keys | Ed25519 | Each ingress service; Portal attests the public key for 10 minutes at a time |
 | Portal directory key | Ed25519 | Portal |
+| Portal member key | Ed25519 | Portal; signs only the document that adds a member's Passkey |
 | Portal → Connect token key | ES256 | Portal; Connect reads it through JWKS |
 | Gateway identity key | ES256 | Stored encrypted by Portal; held in memory by the gateway agent, which signs each request's identity |
 | SSH CA | Ed25519 | Connect database, sealed with AES-256-GCM under a key from the runtime secret |
@@ -279,7 +280,9 @@ Key IDs are `sha256:` followed by the hex SHA-256 of the public key bytes. The m
 Each user has one append-only device chain.
 
 - **The root is a Passkey** (`hsulab.chain-root/1`). An account without a Passkey cannot create a chain, and a CLI key can never be a root.
-- A device is added by an `hsulab.device-link/1` signed by an active key already in the chain. Portal and Connect cannot add a link; they store what the user signed.
+- A computer or a machine is added by an `hsulab.device-link/1` signed by an active key already in the chain.
+- **A new Passkey signs at once.** When a member adds a Passkey in Portal, Portal's member key signs the link that adds it, without approval from another device (`PROTOCOL.md` §12.36, `pkg/policy/portallink.go`). A member key can only add a Passkey to an existing chain; it cannot add a computer or a machine, or start a chain. Portal signs only for a browser session that may add a Passkey now and for a Passkey registered to that account, and audits it. Connect accepts the link only while Portal's directory lists the Passkey, and a key that was revoked cannot join again. This also works for a chain with no valid key left, so the chain need not be reset.
+- Portal publishes its member keys at the same address as the directory keys. Each key is listed at least two hours before it is used, so that Connect and the machines have it first. It is never taken off the list, because the links it signed must keep verifying.
 - The root identifies the chain, and still does after it is revoked or removed. Each check looks at whether the key that actually signed is valid.
 - Each link carries a sequence number and the previous link's hash, so links cannot be inserted or forked. A proof has at most 1024 links and a document at most 8 proofs (`pkg/policy/chain.go`).
 - **Revocation** is a signed document, `hsulab.key-revocation/1`, that records the chain position at which the key was revoked. Connect, the relay and every machine refuse new signatures by a revoked key. Devices it added before that position stay in the chain unless they are revoked with it. A revocation cannot be undone. Revoking a Passkey needs another Passkey of the same chain, or an administrator's Passkey.
@@ -298,7 +301,7 @@ Each user has one append-only device chain.
 | `hsulab.machine-group/1` | An administrator's Passkey or CLI device key | The members of a machine group |
 | `hsulab.enrollment-approval/1` | The owner | Approve an enrollment; carries the first policy |
 | `hsulab.chain-root/1` | The Passkey itself | Chain root |
-| `hsulab.device-link/1` | An existing chain key | Add a device |
+| `hsulab.device-link/1` | An existing chain key; for a Passkey, also Portal's member key | Add a device |
 | `hsulab.session-key/1` | The sign-in Passkey | Delegate to the browser signing key |
 | `hsulab.terminal-key/1` | A Passkey, or a session key within 10 minutes | Authorize one web terminal |
 | `hsulab.machine-authority-accept/1` | The new owner | Accept a handover |
@@ -365,7 +368,7 @@ On the machine, `hsulabd` allows at most 64 streams before their handshake and 1
 
 - Connections between machines use WireGuard. They go direct when possible; otherwise the relay forwards the ciphertext. Each machine signs its own WireGuard public key, and the other side verifies it against signed enrollment data. The relay cannot substitute a key.
 - The target machine checks every packet against the source machine's key, the port, the grant and its expiry. The relay and Connect can change a machine's address, but they cannot make one machine pass for another.
-- Machines of the same owner verify each other through the signing chain. For other people's machines, lab machines, machine groups and ingress services, a machine also relies on proofs that Portal signs for 10 minutes. Someone who controls both Portal and Connect could forge those identities, but could not rewrite a personal machine's policy or pass for the owner's own machines.
+- Machines of the same owner verify each other through the signing chain. For other people's machines, lab machines, machine groups and ingress services, a machine also relies on proofs that Portal signs for 10 minutes. Someone who controls both Portal and Connect could forge those identities.
 - When a machine sets up a link to another machine, it queries Cloudflare's STUN service to prepare a direct path, even on the same LAN. Cloudflare sees the source IP address and port, not the peer or the content.
 - Web terminal streams use `Noise_IK_25519_ChaChaPoly_BLAKE2s` (`pkg/noise`). The initiator is the browser tab and the responder is the target machine; both static keys are pinned by signed documents. Before connecting to `sshd`, the target checks the requester proof against its chain state, the share, its revocation table and its clock.
 - For public URLs, TLS ends at Traefik, and after the gateway checks access there are two paths. Through the relay path, Connect's ingress service carries the request to the machine over WireGuard: Traefik and the ingress service see plaintext, the relay only ciphertext. With the automatic and direct-only settings, when the machine is in an approved network, Traefik connects to it straight over HTTP. That hop is not encrypted, and others on that network could read or change the traffic. To encrypt all the way to the machine, choose the relay-only setting.
@@ -520,7 +523,7 @@ Incidents are handled by the lab's administrators. The tools are:
 | Situation | Action | Effect |
 |---|---|---|
 | Account compromised | Disable the account, or reset its factors | Sessions end; the directory marks the user disabled and machines end their streams |
-| Device or Passkey lost | Revoke the device, or stop signing with the Passkey. If a lost computer is enrolled in Connect, remove that machine too. Reset the chain if every device is lost | The key can no longer sign or log in over SSH; machines whose newest rules it signed disconnect until the rules are signed again; removing the machine ends its Connect network access |
+| Device or Passkey lost | Revoke the device, or stop signing with the Passkey. If a lost computer is enrolled in Connect, remove that machine too. If every device is lost, sign in to Portal, add a Passkey, then revoke the lost devices | The key can no longer sign or log in over SSH; machines whose newest rules it signed disconnect until the rules are signed again; removing the machine ends its Connect network access |
 | A site should no longer be accessible | Disable or delete the affected routes and check other entry points | Once applied, the gateway stops forwarding new requests. Signing everyone out ends sessions but leaves anonymous paths accessible |
 | Machine compromised | Remove the machine | Its grants are revoked and its connection is refused |
 | Bad release | Portal, website and Connect: dispatch `release.yml` with an earlier version. Gateway agent and docs site: pin the previous digest in the infra repository | Portal, website and Connect deploy the earlier version after its signature verifies; for the gateway agent and docs site, Flux applies the pinned digest. Databases are not rolled back; restore the release backup if the schema is incompatible |
@@ -532,7 +535,8 @@ Incidents are handled by the lab's administrators. The tools are:
 
 | Situation | Consequence | Why we accept it |
 |---|---|---|
-| Portal is compromised | Account and website data; the attacker can become an administrator and get root on lab machines that permit administrator root login | The Tailscale and Teleport model. Personal machines still need their owner's signature. |
+| Portal is compromised | Account and website data; the attacker can become an administrator and get root on lab machines that permit administrator root login; they can also add a Passkey for a member and control that member's personal machines, SSH included | The Tailscale and Teleport model. A member who lost every device can recover without visiting each machine |
+| Someone can read a member's mail | They can sign in with an email code, add a Passkey and control that member's personal machines, SSH included | A member can always recover access through their mailbox. With an authenticator app, adding a Passkey needs a strong verification first, which raises the bar |
 | Portal serves malicious front-end code | It can use the browser session key during a member's sign-in, including high-risk documents within 10 minutes, and can serve a malicious web terminal | Signatures produce notices, so misuse is visible after the fact |
 | The relay is compromised | Metadata, denial of service, delayed reductions; it can forge plain machine reports (for example a command result) | It sees no plaintext and cannot increase access. Host keys stay signed. Targets also re-check streams themselves. |
 | The release pipeline or GitHub organization is compromised | A malicious release is signed by our workflow and auto-updates onto machines | Signatures prove provenance, not intent |
