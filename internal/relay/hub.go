@@ -86,6 +86,9 @@ type carrier struct {
 	machineID string
 	userID    string
 
+	// welcomedCh is closed once Welcome has been written (or failed to be).
+	welcomedCh chan struct{}
+
 	modeWake  chan struct{} // notify the carrier watchdog to recompute its sampling mode
 	meshView  atomic.Pointer[meshSubscription]
 	edgeScope atomic.Pointer[edgeScope]
@@ -120,7 +123,7 @@ type carrier struct {
 
 // newCarrier wraps an accepted session.
 func newCarrier(sess transport.Session) *carrier {
-	c := &carrier{modeWake: make(chan struct{}, 1), sess: sess, kind: sess.Kind(), keyID: sess.PeerKeyID(), remote: sess.RemoteAddr()}
+	c := &carrier{welcomedCh: make(chan struct{}), modeWake: make(chan struct{}, 1), sess: sess, kind: sess.Kind(), keyID: sess.PeerKeyID(), remote: sess.RemoteAddr()}
 	c.lastRecv.Store(time.Now().UnixNano())
 	return c
 }
@@ -392,8 +395,9 @@ func (h *hub) setPresenceLocked(ms *machineSession, online bool, kind transport.
 }
 
 // detach removes a carrier after its session ended. If it was active, another carrier of the
-// same path takes over, or the machine goes offline.
+// same path takes over and gets the catch-up it has not had yet, or the machine goes offline.
 func (h *hub) detach(c *carrier) {
+	var promoted *carrier
 	h.mu.Lock()
 	delete(h.carriers, c)
 	if h.traffic != nil {
@@ -411,7 +415,7 @@ func (h *hub) detach(c *carrier) {
 				}
 				if ms.active != nil {
 					h.setPresenceLocked(ms, true, ms.active.kind, ms.active.hello.GetAddrs())
-					ms.active.wakeMetrics()
+					promoted = ms.active
 				} else {
 					h.setPresenceLocked(ms, false, ms.transport, nil)
 					h.r.audit("session.close", ms.id, string(c.kind))
@@ -425,6 +429,9 @@ func (h *hub) detach(c *carrier) {
 	}
 	h.mu.Unlock()
 	h.cutPipes(func(p *pipe) bool { return p.clientCarrier == c }, "carrier_closed")
+	if promoted != nil {
+		go h.r.catchUpPromoted(promoted)
+	}
 }
 
 // activeCarrier returns the carrier that owns the control stream of a machine, or nil.
