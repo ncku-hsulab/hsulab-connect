@@ -80,14 +80,13 @@ func headAtChainSeq(rows []db.UserDeviceKey, n int32) (string, error) {
 	return head, nil
 }
 
-// chainRootKeyID returns the key ID of the chain root (chain_seq 0) among a user's chain rows.
+// chainRootKeyID returns the key ID that names a chain (devicechain.Root).
 func chainRootKeyID(rows []db.UserDeviceKey) (string, bool) {
-	for _, k := range rows {
-		if k.ChainSeq == 0 {
-			return policy.KeyIDFor(k.PublicKey), true
-		}
+	root, ok := devicechain.Root(rows)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	return policy.KeyIDFor(root.PublicKey), true
 }
 
 // checkGranteeRoot verifies that a user grantee's pinned chain root is that user's current root.
@@ -654,13 +653,14 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		return
 	}
 	var draft any = doc
-	enrollmentChanged, signerRevoked, address := false, false, ""
+	var rules rulesDraft
+	address := ""
 	if r.URL.Query().Get("format") == "mesh" {
-		next, changed, e := s.meshDraft(ctx, s.st.Queries(), a, doc)
-		if e != nil {
-			s.fail(w, e)
+		if rules, err = s.meshDraft(ctx, s.st.Queries(), a, doc); err != nil {
+			s.fail(w, err)
 			return
 		}
+		draft = rules.policy
 		if a.machine.Kind == kindLab {
 			pin, err := s.meshAdmin(ctx, s.st.Queries(), p)
 			if err != nil {
@@ -669,14 +669,7 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 			}
 			doc.Signers = []policy.SignerChain{pin}
 		}
-		doc.Version, doc.PrevHash = next.Version, next.PrevHash
-		if signerRevoked, err = meshSignerRevoked(ctx, s.st.Queries(), a.machine); err != nil {
-			s.fail(w, err)
-			return
-		}
-		// Released clients know only enrollmentChanged as "show a person everything". These rules may hold what a
-		// stolen key added, so they need the same review (PROTOCOL.md 12.34, rule 7).
-		draft, enrollmentChanged = next, changed || signerRevoked
+		doc.Version, doc.PrevHash = rules.policy.Version, rules.policy.PrevHash
 		if address, err = meshAddress(ctx, s.st.Queries(), id); err != nil {
 			s.fail(w, err)
 			return
@@ -695,12 +688,10 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		"challenge": policy.HashBase64URL(raw),
 		"signers":   doc.Signers,
 	}
-	if enrollmentChanged {
-		// The signer is asked to confirm the machine's current identity.
+	if rules.needsReview {
 		out["enrollmentChanged"] = true
 	}
-	if signerRevoked {
-		// The machine stays closed until a live key signs its rules.
+	if rules.signerRevoked {
 		out["signerRevoked"] = true
 	}
 	if address != "" {
