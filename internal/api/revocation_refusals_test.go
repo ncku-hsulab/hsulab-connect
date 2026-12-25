@@ -157,6 +157,86 @@ func TestRevokeRefusals(t *testing.T) {
 	}
 }
 
+// TestRevokedKeySignsNoRevocation: a revoked root still names its chain (PROTOCOL.md 12.35, rule 4), so the key that signed
+// the document is checked on its own, for the member and for an administrator.
+func TestRevokedKeySignsNoRevocation(t *testing.T) {
+	f, owner, phoneID, preview, template := phoneRevocation(t)
+	admin, adminRoot := addMeshSigner(t, f, "revoked-admin", true)
+	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE directory_users SET admin = true WHERE id = $1", admin.id); err != nil {
+		t.Fatal(err)
+	}
+	revokeUnsigned(t, f.st, admin.id, policy.KeyIDFor(admin.passkey.cose), "directory")
+	revokeUnsigned(t, f.st, owner.id, policy.KeyIDFor(owner.pub), "directory")
+	post := func(document json.RawMessage) response {
+		return f.call("POST", "/api/v1/device-keys/"+phoneID+"/revoke", "owner", map[string]any{"documents": []json.RawMessage{document}})
+	}
+	template.IssuedAt = policy.NewTimestamp(time.Now())
+	chains := chainsOf(t, preview)
+	expectProblem(t, post(signedEnvelope(t, owner, template, chains)), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+
+	// The key is still live in another administrator's chain. It signed as the owner's, so the owner's revocation decides.
+	other := f.users["admin"]
+	rootPayload, err := policy.DecodeBase64URL(other.rootLink.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := linkPayload(t, &pkUser{id: other.id}, cliKey{pub: owner.pub}, 1, policy.HashBase64URL(rootPayload), "shared")
+	linked := f.signEd(other, json.RawMessage(link))
+	linked.Chains = nil
+	f.expect(f.call("POST", "/api/v1/device-keys", "admin", map[string]any{
+		"kind": "CLI", "label": "shared", "publicKey": policy.EncodeBase64URL(owner.pub), "link": linked,
+	}), http.StatusCreated, "list the owner's key")
+	shared := slices.Concat(chains, []policy.ChainProof{{Links: []policy.Envelope{other.rootLink, linked}}})
+	expectProblem(t, post(signedEnvelope(t, owner, template, shared)), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+
+	payload, err := jcs.Marshal(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := policy.NewEnvelope(payload, admin.passkey.assert(t, payload, 0, "", ""))
+	env.Chains = slices.Concat(chains, []policy.ChainProof{{Links: []policy.Envelope{adminRoot}}})
+	raw, err := env.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectProblem(t, post(raw), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+}
+
+// A stolen Passkey can delegate to a session key that Connect never saw, so only the delegation in the proof names the
+// revoked key.
+func TestRevokedPasskeyDelegatesNoRevocation(t *testing.T) {
+	f, owner, phoneID, _, _ := phoneRevocation(t)
+	passkey := newTestPasskey(t)
+	f.listPasskeys(passkey)
+	link := f.passkeyDraft(passkey)
+	sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(owner.pub), Type: policy.KeyTypeEd25519, Public: owner.pub}, owner.priv, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.expect(f.postLink("PASSKEY", "Passkey", passkey.cose, passkey.credID, link, sig), http.StatusCreated, "add the Passkey")
+	revokeUnsigned(t, f.st, owner.id, policy.KeyIDFor(passkey.cose), "directory")
+
+	templates, chains := previewTemplates(t, f, phoneID, false)
+	session := newSessionKey(t)
+	now := time.Now()
+	delegated := delegation(t, passkey, session, "stolen", now, now.Add(time.Hour))
+	chains[0].Delegation = &delegated
+	for _, doc := range templates {
+		doc.IssuedAt = policy.NewTimestamp(now)
+		payload, err := jcs.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := policy.NewEnvelope(payload, session.sign(t, payload))
+		env.Chains = chains
+		r := f.call("POST", "/api/v1/device-keys/"+phoneID+"/revoke", "owner", map[string]any{"documents": []policy.Envelope{env}})
+		expectProblem(t, r, http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+	}
+	if len(templates) != 1 {
+		t.Fatalf("%d documents, want the phone's", len(templates))
+	}
+}
+
 // TestOrdinaryKeyRevocationNotifiesNoAdministrator: a device key of a user who is not a trusted administrator notifies no
 // administrator. (A key of a trusted administrator notifies each trusted administrator once; see internal/adminnotify.)
 func TestOrdinaryKeyRevocationNotifiesNoAdministrator(t *testing.T) {

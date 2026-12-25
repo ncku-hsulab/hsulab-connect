@@ -97,7 +97,7 @@ func TestTerminalEdge(t *testing.T) {
 	}
 	forward(c, b, "\x00\x01proof\xff")
 	forward(b, c, "\x00\x00noise\x02")
-	change := changeRec{id: "revoked", kind: accesschange.KindDeviceKey, keyID: key.keyID}
+	change := changeRec{id: "revoked", kind: accesschange.KindSessionKey, userID: ownerA, keyID: key.keyID}
 	r.dir.putChange(change)
 	for _, apply := range r.changeEffects(change) {
 		apply()

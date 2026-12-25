@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -124,8 +123,8 @@ func (s *Server) registerSessionKey(w http.ResponseWriter, r *http.Request, p pr
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -137,14 +136,24 @@ func (s *Server) registerSessionKey(w http.ResponseWriter, r *http.Request, p pr
 				return err
 			}
 		} else {
-			passkeys, err := s.delegatingPasskeys(ctx, rows, p.UserID.String())
+			// The replay checks the stored chain; requireNewSigner decides who may sign, the implicit root included
+			// (PROTOCOL.md 12.3.4: the delegation completes a chain that holds only that root).
+			if _, err := s.chainOf(ctx, rows, p.UserID.String()); err != nil {
+				return err
+			}
+			notInChain := unprocessable("passkey_not_in_chain", "the Passkey that signed is not an active member of your chain")
+			signer, err := requireNewSigner(ctx, q, p.UserID, delegator, notInChain)
 			if err != nil {
 				return err
 			}
-			if !slices.ContainsFunc(passkeys, func(k policy.PinnedKey) bool { return k.ID == delegator }) {
-				return unprocessable("passkey_not_in_chain", "the Passkey that signed is not an active member of your chain")
+			if signer.Kind != "PASSKEY" {
+				return notInChain
 			}
-			if _, grant, err = s.policyVerifier().VerifyDelegation(env, passkeys, now); err != nil {
+			passkey, err := policy.NewWebAuthnKey(signer.PublicKey)
+			if err != nil {
+				return internalErr(err)
+			}
+			if _, grant, err = s.policyVerifier().VerifyDelegation(env, []policy.PinnedKey{passkey}, now); err != nil {
 				return rejectPolicy(err)
 			}
 		}
@@ -168,29 +177,6 @@ func (s *Server) registerSessionKey(w http.ResponseWriter, r *http.Request, p pr
 	writeJSON(w, http.StatusCreated, out)
 }
 
-// delegatingPasskeys returns the Passkeys of a live chain that may delegate: its active passkey members, or the
-// implicit passkey root of a chain that holds only that root (PROTOCOL.md 12.3.4: the delegation completes it).
-func (s *Server) delegatingPasskeys(ctx context.Context, rows []db.UserDeviceKey, userID string) ([]policy.PinnedKey, error) {
-	chain, err := s.chainOf(ctx, rows, userID)
-	if err != nil {
-		return nil, err
-	}
-	var out []policy.PinnedKey
-	for _, k := range chain.Keys {
-		if k.Type == policy.KeyTypeWebAuthn {
-			out = append(out, k)
-		}
-	}
-	if chain.HasPendingRoot() && !rows[0].RevokedAt.Valid && rows[0].Kind == "PASSKEY" {
-		root, err := policy.NewWebAuthnKey(rows[0].PublicKey)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		out = append(out, root)
-	}
-	return out, nil
-}
-
 // rootChainWithDelegation stores the implicit passkey root of an empty chain when that registered Passkey signed the
 // delegation (PROTOCOL.md 12.3.4), and queues connect.chain_created (method passkey). The chain lock is held.
 func (s *Server) rootChainWithDelegation(ctx context.Context, q *db.Queries, p principal, root *passkeyRootBody, env policy.Envelope, delegator, label string) (policy.SessionGrant, error) {
@@ -204,7 +190,7 @@ func (s *Server) rootChainWithDelegation(ctx context.Context, q *db.Queries, p p
 	if err != nil {
 		return policy.SessionGrant{}, err
 	}
-	if err := requirePasskeyRegistered(p, pub); err != nil {
+	if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
 		return policy.SessionGrant{}, err
 	}
 	if policy.KeyIDFor(pub) != delegator {

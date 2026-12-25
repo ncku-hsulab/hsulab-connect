@@ -56,7 +56,7 @@ func LoadRevokedKeys(ctx context.Context, q *db.Queries) ([]RevokedKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !hasRoot(chain) {
+		if _, ok := Root(chain); !ok {
 			return nil, errors.New("a revoked key's generation has no root")
 		}
 		out = append(out, RevokedKey{
@@ -65,14 +65,4 @@ func LoadRevokedKeys(ctx context.Context, q *db.Queries) ([]RevokedKey, error) {
 		})
 	}
 	return out, nil
-}
-
-// hasRoot reports whether the rows have a chain root (chain position 0).
-func hasRoot(rows []db.UserDeviceKey) bool {
-	for _, k := range rows {
-		if k.ChainSeq == 0 {
-			return true
-		}
-	}
-	return false
 }

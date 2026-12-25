@@ -13,6 +13,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -20,7 +21,8 @@ import (
 // MeshOwnerView returns previously verified policies in increasing version
 // order. Never inherit an edge from a sibling or an earlier version. The
 // daemon checks the signed policy again, including its target-local idle data.
-func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID, rows []db.MeshOwnerViewRow) []*controlv1.MeshEdge {
+// keys is the owner's current chain: rules signed by a revoked key open no edge.
+func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID, rows []db.MeshOwnerViewRow, keys []db.UserDeviceKey) []*controlv1.MeshEdge {
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
 		if row.ID != origin {
@@ -28,6 +30,9 @@ func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID,
 		}
 		env, err := policy.DecodeEnvelope(row.Envelope)
 		if err != nil {
+			return nil
+		}
+		if _, live := devicechain.LiveSignerOf(keys, env); row.Kind == "PERSONAL" && !live {
 			return nil
 		}
 		proof, err := docs.ExtractCardProof(env)

@@ -48,7 +48,8 @@ func (b *Bridge) Post(ctx context.Context, path string, body []byte) (Response, 
 	}
 	apimetrics.BridgeCall(path, resp.StatusCode, time.Since(started))
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	// The longest answer names every refused entry of a batch, about 200 bytes each.
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out := Response{Status: resp.StatusCode, Body: data}
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {

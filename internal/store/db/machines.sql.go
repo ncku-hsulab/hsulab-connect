@@ -455,21 +455,22 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 }
 
 const listActiveGrantsBoundOrSignedByKey = `-- name: ListActiveGrantsBoundOrSignedByKey :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
-  AND (device_key_id = $1 OR introduced_by_key_id = $2)
+  AND (device_key_id = $1 OR (introduced_by_user_id = $2 AND introduced_by_key_id = $3))
 ORDER BY machine_id, id
 `
 
 type ListActiveGrantsBoundOrSignedByKeyParams struct {
 	DeviceKeyID uuid.NullUUID
+	UserID      uuid.NullUUID
 	KeyID       pgtype.Text
 }
 
-// Grants bound to a device key, or introduced (signed) by it, that are still in force.
+// Grants bound to a member's device key, or introduced (signed) by the member with it, that are still in force.
 func (q *Queries) ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg ListActiveGrantsBoundOrSignedByKeyParams) ([]MachineGrant, error) {
-	rows, err := q.db.Query(ctx, listActiveGrantsBoundOrSignedByKey, arg.DeviceKeyID, arg.KeyID)
+	rows, err := q.db.Query(ctx, listActiveGrantsBoundOrSignedByKey, arg.DeviceKeyID, arg.UserID, arg.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +493,7 @@ func (q *Queries) ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg Li
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -504,7 +506,7 @@ func (q *Queries) ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg Li
 }
 
 const listActiveGrantsForMachineAndGrantee = `-- name: ListActiveGrantsForMachineAndGrantee :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants WHERE machine_id = $1 AND grantee_user_id = $2 AND revoked_at IS NULL
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants WHERE machine_id = $1 AND grantee_user_id = $2 AND revoked_at IS NULL
 `
 
 type ListActiveGrantsForMachineAndGranteeParams struct {
@@ -536,6 +538,7 @@ func (q *Queries) ListActiveGrantsForMachineAndGrantee(ctx context.Context, arg 
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -1056,6 +1059,45 @@ func (q *Queries) ListPolicyVersions(ctx context.Context, arg ListPolicyVersions
 	return items, nil
 }
 
+const listPolicyVersionsAfter = `-- name: ListPolicyVersionsAfter :many
+SELECT version, envelope FROM machine_policy_versions
+WHERE machine_id = $1 AND version > $2
+ORDER BY version
+LIMIT $3
+`
+
+type ListPolicyVersionsAfterParams struct {
+	MachineID uuid.UUID
+	After     int64
+	MaxRows   int32
+}
+
+type ListPolicyVersionsAfterRow struct {
+	Version  int64
+	Envelope []byte
+}
+
+// The versions a machine missed while it was offline, oldest first (GET /internal/policy-versions).
+func (q *Queries) ListPolicyVersionsAfter(ctx context.Context, arg ListPolicyVersionsAfterParams) ([]ListPolicyVersionsAfterRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyVersionsAfter, arg.MachineID, arg.After, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPolicyVersionsAfterRow{}
+	for rows.Next() {
+		var i ListPolicyVersionsAfterRow
+		if err := rows.Scan(&i.Version, &i.Envelope); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listQueuedAccountRemovalFeedItems = `-- name: ListQueuedAccountRemovalFeedItems :many
 SELECT f.machine_id, f.payload
 FROM feed_items f
@@ -1155,7 +1197,7 @@ func (q *Queries) RetireLocalAccountsNotIn(ctx context.Context, arg RetireLocalA
 }
 
 const searchActiveDirectoryUsers = `-- name: SearchActiveDirectoryUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation, retired_root_key_id FROM directory_users
 WHERE status = 'ACTIVE'
   AND (username ILIKE $1 OR name ILIKE $1)
 ORDER BY username
@@ -1190,6 +1232,7 @@ func (q *Queries) SearchActiveDirectoryUsers(ctx context.Context, arg SearchActi
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
 			&i.Automation,
+			&i.RetiredRootKeyID,
 		); err != nil {
 			return nil, err
 		}

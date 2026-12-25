@@ -123,10 +123,12 @@ func GranteeOf(target string) (granteeID, account string, ok bool) {
 type Change struct {
 	Kind      string
 	MachineID uuid.UUID // the machine a change applies to; zero for the global kinds
-	UserID    uuid.UUID
-	GrantID   uuid.UUID
-	KeyID     string
-	Target    string
+	// UserID is the member a change applies to. A key change needs it: a revocation counts only for the member whose
+	// chain or sign-in the key belongs to (PROTOCOL.md 12.35, rule 5).
+	UserID  uuid.UUID
+	GrantID uuid.UUID
+	KeyID   string
+	Target  string
 	// Reason says why the change happened (for example rights_reduced, reset, directory). It is informational for the
 	// relay, but it is the only record of why a device key has no signed document.
 	Reason   string
@@ -268,15 +270,15 @@ func (c Change) check() error {
 	}
 	switch c.Kind {
 	case KindDeviceKey:
-		if c.KeyID == "" {
-			return fmt.Errorf("accesschange: %s has no key", c.Kind)
+		if c.KeyID == "" || c.UserID == uuid.Nil {
+			return fmt.Errorf("accesschange: %s needs a key and its member", c.Kind)
 		}
 		if len(c.Envelope) == 0 && c.Reason == "" {
 			return fmt.Errorf("accesschange: %s of %s has neither a signed document nor a reason", c.Kind, c.KeyID)
 		}
 	case KindSessionKey:
-		if c.KeyID == "" {
-			return fmt.Errorf("accesschange: %s has no key", c.Kind)
+		if c.KeyID == "" || c.UserID == uuid.Nil {
+			return fmt.Errorf("accesschange: %s needs a key and its member", c.Kind)
 		}
 	case KindGrantRevoked, KindGrantExpired:
 		if c.GrantID == uuid.Nil || c.MachineID == uuid.Nil {

@@ -66,19 +66,16 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out db.JoinToken
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		keys, err := q.ListDeviceKeysForUser(ctx, p.UserID)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
+		notCLI := forbidden("signer_not_cli_key")
+		signerRow, err := requireNewSignature(ctx, q, p.UserID, env, notCLI)
 		if err != nil {
-			return internalErr(err)
+			return err
 		}
-		var signerRow *db.UserDeviceKey
-		for i := range keys {
-			k := keys[i]
-			if !k.RevokedAt.Valid && k.Kind == "CLI" && policy.KeyIDFor(k.PublicKey) == env.Signatures[0].KeyID {
-				signerRow = &k
-			}
-		}
-		if signerRow == nil {
-			return forbidden("signer_not_cli_key")
+		if signerRow.Kind != "CLI" {
+			return notCLI
 		}
 		signer, err := policy.NewEd25519Key(signerRow.PublicKey)
 		if err != nil {
@@ -133,7 +130,7 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // validateAdminSigners checks that every signer of a join token is a current administrator whose
-// pinned chain root is that user's chain root and is not revoked (PROTOCOL.md 12.1, "Lab genesis").
+// pinned chain root is that user's chain root (PROTOCOL.md 12.1, "Lab genesis").
 func (s *Server) validateAdminSigners(ctx context.Context, q *db.Queries, signers []policy.SignerChain) error {
 	trusted, err := s.trustedPins(ctx, q)
 	if err != nil {

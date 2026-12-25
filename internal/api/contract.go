@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,46 +583,41 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	ctx := r.Context()
-	q := s.st.Queries()
-	grants, err := q.ListGrantsForMachine(ctx, id)
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	state, _, err := s.currentState(ctx, q, a.machine, grants)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	doc, err := policy.AcceptAccountRemoval(env, state, s.policyVerifier(), s.now())
-	if err != nil {
-		s.fail(w, rejectPolicy(err))
-		return
-	}
-	removalID, err := uuid.Parse(doc.RemovalID)
-	if err != nil {
-		s.fail(w, unprocessable("account_removal_invalid", "removalId"))
-		return
-	}
-	payload, err := policy.DecodeBase64URL(env.Payload)
-	if err != nil {
-		s.fail(w, unprocessable("document_invalid", "payload is not base64url"))
-		return
-	}
-	sum := sha256.Sum256(payload)
-	docHash := hex.EncodeToString(sum[:])
-	envRaw, err := env.Canonical()
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	expires := doc.IssuedAt.Add(policy.MaxAccountRemovalAge)
+	var doc policy.AccountRemoval
+	var docHash string
+	var expires time.Time
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
+		grants, err := q.ListGrantsForMachine(ctx, id)
+		if err != nil {
+			return internalErr(err)
+		}
+		state, _, err := s.currentState(ctx, q, a.machine, grants)
+		if err != nil {
+			return err
+		}
+		sessions, err := s.checkSessionSignatures(ctx, q, p, env)
+		if err != nil {
+			return err
+		}
+		if doc, err = policy.AcceptAccountRemoval(env, state, s.policyVerifier(), s.now()); err != nil {
+			return rejectPolicy(err)
+		}
+		if _, err := requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer")); err != nil {
+			return err
+		}
+		removalID, err := uuid.Parse(doc.RemovalID)
+		if err != nil {
+			return unprocessable("account_removal_invalid", "removalId")
+		}
+		docHash = hexSHA256(mustPayload(env))
+		envRaw, err := env.Canonical()
+		if err != nil {
+			return internalErr(err)
+		}
+		expires = doc.IssuedAt.Add(policy.MaxAccountRemovalAge)
 		n, err := q.InsertAccountRemovalDocument(ctx, db.InsertAccountRemovalDocumentParams{
 			DocumentHash: docHash, MachineID: id, UploadedByUserID: p.UserID, RemovalID: removalID,
 			ExpiresAt: pgtype.Timestamptz{Time: expires, Valid: true},
@@ -653,7 +646,7 @@ func (s *Server) postAccountRemoval(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"documentHash": docHash, "removalId": removalID.String(), "status": "queued",
+		"documentHash": docHash, "removalId": doc.RemovalID, "status": "queued",
 		"queuedAt": s.now().UTC().Format(time.RFC3339), "expiresAt": expires.UTC().Format(time.RFC3339),
 		"online": a.machine.Online,
 	})
@@ -785,6 +778,7 @@ func (s *Server) deviceKeyGrants(w http.ResponseWriter, r *http.Request, p princ
 	keyID := policy.KeyIDFor(key.PublicKey)
 	rows, err := q.ListActiveGrantsBoundOrSignedByKey(ctx, db.ListActiveGrantsBoundOrSignedByKeyParams{
 		DeviceKeyID: uuid.NullUUID{UUID: id, Valid: true}, KeyID: pgtype.Text{String: keyID, Valid: true},
+		UserID: uuid.NullUUID{UUID: p.UserID, Valid: true},
 	})
 	if err != nil {
 		s.fail(w, internalErr(err))
@@ -815,7 +809,7 @@ func (s *Server) deviceKeyGrants(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // passkeyLinkDraft handles POST /device-keys/link-draft. It returns the unsigned device-link document that
-// adds a passkey to the caller's live chain. The client signs it with a chain key.
+// adds a passkey to the caller's chain. A chain key signs it, or Portal does (PROTOCOL.md 12.36).
 func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		Kind         string `json:"kind"`
@@ -844,6 +838,12 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, unprocessable("credential_id", "credentialId must be base64url"))
 		return
 	}
+	// The same check as insertLink, made before anyone signs. It can fail for a moment after a registration, until
+	// Portal's directory snapshot arrives.
+	if err := requirePasskeyRegistered(r.Context(), s.st.Queries(), p.UserID, cose); err != nil {
+		s.fail(w, err)
+		return
+	}
 	ctx := r.Context()
 	rows, err := s.st.Queries().ListDeviceKeysForUser(ctx, p.UserID)
 	if err != nil {
@@ -854,23 +854,18 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, unprocessable("no_signer_chain", "the caller has no chain root"))
 		return
 	}
-	last := rows[len(rows)-1]
-	lastEnv, err := policy.DecodeEnvelope(last.LinkEnvelope)
-	if err != nil {
-		s.fail(w, internalErr(err))
+	if err := requireBoundRoot(ctx, s.st.Queries(), p.UserID, rows); err != nil {
+		s.fail(w, err)
 		return
 	}
-	lastPayload, err := policy.DecodeBase64URL(lastEnv.Payload)
+	chain, err := s.chainOf(ctx, rows, p.UserID.String())
 	if err != nil {
-		s.fail(w, internalErr(err))
+		s.fail(w, err)
 		return
 	}
-	link := policy.DeviceLink{
-		Type: policy.TypeDeviceLink, UserID: p.UserID.String(), ChainSeq: uint64(len(rows)),
-		PrevHash: headHash(lastPayload),
-		NewKey:   policy.SignerRef{KeyID: policy.KeyIDFor(cose), Type: policy.KeyTypeWebAuthn, PublicKey: body.PublicKey, Label: body.Label},
-		Label:    body.Label,
-	}
+	link := nextLink(chain, policy.SignerRef{
+		KeyID: policy.KeyIDFor(cose), Type: policy.KeyTypeWebAuthn, PublicKey: policy.EncodeBase64URL(cose), Label: body.Label,
+	}, "")
 	payload, err := jcs.Marshal(link)
 	if err != nil {
 		s.fail(w, internalErr(err))
@@ -904,10 +899,15 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
+		if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
+			return err
+		}
 		// MACHINE links of the old generation are revoked with the chain (T-B2 follow-ups). Their machines
 		// re-pin with sudo hsulab connect machine reset-lock, which creates a new MACHINE link under the new chain.
-		// A key that was ever revoked is refused by every daemon (the global feed keys revocations by key ID), so
-		// it can never root a chain again. A live key of this chain may: it is carried into the new generation.
+		// A key that the member ever revoked is refused by every daemon, so it can never root their chain again. A live key of this chain may: it is carried into the new generation.
 		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "root_key_revoked"); err != nil {
 			return err
 		}
@@ -920,12 +920,10 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 		if err := adminnotify.KeysRevoked(ctx, q, p.UserID, devicechain.RevokedKeyIDs(rows, policy.KeyIDFor(pub))); err != nil {
 			return internalErr(err)
 		}
-		// The root the reset replaces: the chainSeq 0 entry of the newest generation (nil on a first chain).
+		// The root the reset replaces (nil on a first chain).
 		var previousRoot *db.UserDeviceKey
-		for i := range rows {
-			if rows[i].ChainSeq == 0 && (previousRoot == nil || rows[i].ChainGeneration > previousRoot.ChainGeneration) {
-				previousRoot = &rows[i]
-			}
+		if replaced, ok := devicechain.Root(rows); ok {
+			previousRoot = &replaced
 		}
 		gen, err := q.NewestChainGeneration(ctx, p.UserID)
 		if err != nil {
@@ -978,7 +976,7 @@ type resetRootKey struct {
 	envelope            []byte
 }
 
-// resetRoot checks the new root of a reset: a passkey-signed chain root, the passkey registered to the caller. Resetting
+// resetRoot checks the new root of a reset: a passkey-signed chain root. resetChain checks its registration. Resetting
 // is high-risk: the person must have proved who they are within auth.RecentSignInWindow (10 minutes, shared with
 // Portal's packages/recent-sign-in.ts). The Passkey assertion on the root is that proof, so its issuedAt must be within
 // the window, and the dashboard asks for no second verification before the one Passkey prompt (signing UX 2026-12-03).
@@ -999,9 +997,6 @@ func (s *Server) resetRoot(p principal, cliRoot, chainRoot json.RawMessage) (res
 		key, cid, err := policy.PasskeyRootKey(doc)
 		if err != nil {
 			return resetRootKey{}, rejectPolicy(err)
-		}
-		if err := requirePasskeyRegistered(p, key.Public); err != nil {
-			return resetRootKey{}, err
 		}
 		issued := doc.IssuedAt.Time
 		if !auth.RecentSignIn(issued, s.now()) {

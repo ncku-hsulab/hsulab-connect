@@ -41,6 +41,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/portalkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -49,8 +50,9 @@ import (
 // LeaderLockKey is the advisory lock key (hashtext of this name).
 const LeaderLockKey = "hsulab-connect-directory"
 
-// maxBody bounds one snapshot response. Portal sends the whole directory each time.
-const maxBody = 8 << 20
+// maxBody bounds one snapshot response. Portal sends the whole directory each time, with every signed revocation and its
+// signer's chain. It is the relay's limit for the same snapshot (proofMaxBytes in internal/relay/proof.go).
+const maxBody = 32 << 20
 
 // credentialRetry is the wait after Portal rejects the bridge credential (401/403). The credential
 // needs an operator; retrying faster only adds failed requests to Portal's audit.
@@ -91,6 +93,9 @@ type user struct {
 	// PasskeyKeyIDs lists the signing-capable passkeys of the user (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). Each
 	// is sha256:<hex SHA-256 of the COSE_Key bytes>. Absent means none: a chain root needs a listed passkey.
 	PasskeyKeyIDs []string `json:"passkeyKeyIds"`
+	// RetiredRootKeyID is the listed key that is no longer a passkey of the user: the chain root they removed in Portal
+	// (P1 users[].retiredRootKeyId, PROTOCOL.md 12.35, rule 5).
+	RetiredRootKeyID *string `json:"retiredRootKeyId"`
 	// Automation marks an automation test account (P1 users[].automation, PROTOCOL.md 12.1, 2026-12-04). Absent means
 	// false. Its chain-key uploads are reported to Portal, and its chain is revoked when it leaves ACTIVE (D2).
 	Automation *bool `json:"automation"`
@@ -283,52 +288,14 @@ func (c *Client) keyFor(ctx context.Context, keyID string) (ed25519.PublicKey, e
 	if k, ok := c.keys[keyID]; ok && c.now().Sub(c.keysAt) < time.Hour {
 		return k, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/connect-bridge/stream-keys", nil)
+	set, err := portalkeys.Fetch(ctx, c.http, c.baseURL)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("stream keys status %d", resp.StatusCode)
-	}
-	// RFC 7517 JWK set: kid is "sha256:<hex of SHA-256(raw key)>", x is the raw 32-byte key.
-	var set struct {
-		Keys []struct {
-			KTY string `json:"kty"`
-			CRV string `json:"crv"`
-			X   string `json:"x"`
-			KID string `json:"kid"`
-		} `json:"keys"`
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > 64<<10 {
-		return nil, errors.New("stream keys response too large")
-	}
-	if err := json.Unmarshal(raw, &set); err != nil {
-		return nil, err
-	}
-	keys := map[string]ed25519.PublicKey{}
-	for _, k := range set.Keys {
-		if k.KTY != "OKP" || k.CRV != "Ed25519" {
-			continue
-		}
-		pub, err := policy.DecodeBase64URL(k.X)
-		if err != nil || len(pub) != ed25519.PublicKeySize || policy.KeyIDFor(pub) != k.KID {
-			continue
-		}
-		keys[k.KID] = pub
-	}
-	c.keys = keys
-	c.jwks = raw
+	c.keys = set.Stream
+	c.jwks = set.Raw
 	c.keysAt = c.now()
-	if k, ok := keys[keyID]; ok {
+	if k, ok := c.keys[keyID]; ok {
 		return k, nil
 	}
 	return nil, errors.New("unknown stream key")
@@ -665,10 +632,14 @@ func (c *Client) upsertUser(ctx context.Context, q *db.Queries, u user) error {
 		}
 		passkeys = append(passkeys, kid)
 	}
+	if u.RetiredRootKeyID != nil && !passkeyKeyIDPattern.MatchString(*u.RetiredRootKeyID) {
+		return fmt.Errorf("user %s: retiredRootKeyId is not a key ID", u.ID)
+	}
 	return q.UpsertDirectoryUser(ctx, db.UpsertDirectoryUserParams{
 		ID: id, Username: u.Username, Email: textPtr(u.Email), Name: textPtr(u.Name), Picture: textPtr(u.Picture),
 		Status: u.Status, RoleIds: roles, Admin: admin, HasPasskey: hasPasskey, PasskeyKeyIds: passkeys,
-		Automation: u.Automation != nil && *u.Automation,
+		RetiredRootKeyID: textPtr(u.RetiredRootKeyID),
+		Automation:       u.Automation != nil && *u.Automation,
 	})
 }
 

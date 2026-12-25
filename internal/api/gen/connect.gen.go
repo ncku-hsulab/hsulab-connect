@@ -2065,7 +2065,7 @@ type CreateAccessRequest struct {
 // CreateAccessRequestPermissions defines model for CreateAccessRequest.Permissions.
 type CreateAccessRequestPermissions string
 
-// CreateDeviceKeyRequest A link signed by an existing chain key (or the first-use root of an account without a passkey).
+// CreateDeviceKeyRequest A link signed by an existing chain key or, for a passkey, by a Portal member key (one signature of type `portal`).
 type CreateDeviceKeyRequest struct {
 	CredentialId *string                    `json:"credentialId,omitempty"`
 	Kind         CreateDeviceKeyRequestKind `json:"kind"`
@@ -2196,8 +2196,10 @@ type DeviceKey struct {
 	ProofLength *int `json:"proofLength,omitempty"`
 
 	// PublicKey base64url (raw Ed25519 or COSE_Key)
-	PublicKey  string              `json:"publicKey"`
-	RevokedAt  *time.Time          `json:"revokedAt"`
+	PublicKey string     `json:"publicKey"`
+	RevokedAt *time.Time `json:"revokedAt"`
+
+	// SignedById The chain key that signed this entry. Null for the root and for a passkey that Portal added.
 	SignedById *openapi_types.UUID `json:"signedById"`
 }
 
@@ -3209,15 +3211,18 @@ type PolicyDraft struct {
 	// Challenge base64url(SHA-256(payload bytes)), the WebAuthn challenge.
 	Challenge string `json:"challenge"`
 
-	// EnrollmentChanged The signed Connect 2 policy names an outdated machine identity. Sign again even with unchanged grants.
+	// EnrollmentChanged The signed Connect 2 policy names an outdated machine identity, or signerRevoked is true. Show the complete rules to a person before signing, and sign again even with unchanged grants.
 	EnrollmentChanged *bool              `json:"enrollmentChanged,omitempty"`
 	MachineId         openapi_types.UUID `json:"machineId"`
 
 	// Payload base64url of the JCS bytes the client must check and sign.
-	Payload  string        `json:"payload"`
-	PrevHash string        `json:"prevHash"`
-	Signers  []SignerChain `json:"signers"`
-	Version  int           `json:"version"`
+	Payload  string `json:"payload"`
+	PrevHash string `json:"prevHash"`
+
+	// SignerRevoked The key that signed the machine's newest Connect 2 rules is revoked, or is a Passkey that was removed in Portal. Another key has to sign them: until then a revoked key closes the machine, and a removed Passkey closes it to other members. The rules may hold what a stolen key added, so enrollmentChanged is true as well.
+	SignerRevoked *bool         `json:"signerRevoked,omitempty"`
+	Signers       []SignerChain `json:"signers"`
+	Version       int           `json:"version"`
 }
 
 // PolicyHead defines model for PolicyHead.
@@ -3246,6 +3251,15 @@ type PolicyHistoryItem struct {
 
 // PolicyHistoryItemSource local_reset: the version is signed by the machine's own key (chain reset-lock, I4 follow-ups).
 type PolicyHistoryItemSource string
+
+// PortalSignature A Portal member key's Ed25519 signature. Valid only on the device link that adds a passkey (PROTOCOL.md 12.36).
+type PortalSignature struct {
+	KeyId string `json:"keyId"`
+
+	// Signature base64url, 64 bytes over the payload bytes.
+	Signature string `json:"signature"`
+	Type      any    `json:"type"`
+}
 
 // Problem RFC 9457 problem details with a stable `code`.
 type Problem struct {
@@ -3948,6 +3962,32 @@ func (t *Envelope_Signatures_Item) FromP256Signature(v P256Signature) error {
 
 // MergeP256Signature performs a merge with any union data inside the Envelope_Signatures_Item, using the provided P256Signature
 func (t *Envelope_Signatures_Item) MergeP256Signature(v P256Signature) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsPortalSignature returns the union data inside the Envelope_Signatures_Item as a PortalSignature
+func (t Envelope_Signatures_Item) AsPortalSignature() (PortalSignature, error) {
+	var body PortalSignature
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPortalSignature overwrites any union data inside the Envelope_Signatures_Item as the provided PortalSignature
+func (t *Envelope_Signatures_Item) FromPortalSignature(v PortalSignature) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergePortalSignature performs a merge with any union data inside the Envelope_Signatures_Item, using the provided PortalSignature
+func (t *Envelope_Signatures_Item) MergePortalSignature(v PortalSignature) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err

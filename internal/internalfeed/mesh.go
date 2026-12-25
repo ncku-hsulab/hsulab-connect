@@ -7,13 +7,16 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
@@ -38,13 +41,21 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	// Read after the rules, so the chain is never older than the key that signed them.
+	var keys []db.UserDeviceKey
+	if len(rows) > 0 && rows[0].Kind == "PERSONAL" {
+		if keys, err = h.st.Queries().ListDeviceKeysForUser(r.Context(), rows[0].OwnerUserID); err != nil {
+			http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	var peers meshDiscovery
 	var edges []*controlv1.MeshEdge
 	if h.signer != nil && len(rows) > 0 {
 		// Avoid stacking bridge waits on the relay's two-second view budget.
 		edgeCtx, cancel := context.WithTimeout(r.Context(), time.Second)
 		ready := make(chan []*controlv1.MeshEdge, 1)
-		go func() { ready <- meshEdges(edgeCtx, h.signer, id, rows) }()
+		go func() { ready <- meshEdges(edgeCtx, h.signer, id, rows, keys) }()
 		peers, err = meshNeighbors(r.Context(), h.st.Queries(), h.signer, id)
 		if err != nil {
 			peers = meshDiscovery{}
@@ -52,7 +63,7 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		edges = <-ready
 		cancel()
 	}
-	body, err := encodeMeshView(id, rows, peers, edges, func(row db.MeshOwnerViewRow) ([]byte, error) {
+	approval := func(row db.MeshOwnerViewRow) ([]byte, error) {
 		if row.Version <= 0 {
 			return nil, errMeshView
 		}
@@ -61,6 +72,9 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 			return nil, e
 		}
 		return jcs.Marshal(proof)
+	}
+	body, err := fittingMeshView(rows, keys, func(rows []db.MeshOwnerViewRow) ([]byte, error) {
+		return encodeMeshView(id, rows, peers, edges, approval)
 	})
 	if err != nil {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
@@ -68,7 +82,46 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	_, _ = w.Write(body) //nolint:gosec // protobuf with its own content type, for the relay
+}
+
+// fittingMeshView encodes the view with the owner's current chain as proof. When that does not fit (the chain is over the
+// protocol limit, or the frame is too small to repeat it for every machine), it keeps the shorter proofs the rules were
+// signed with, so a long chain closes at most the machines whose proof stops before a revocation.
+func fittingMeshView(rows []db.MeshOwnerViewRow, chain []db.UserDeviceKey, encode func([]db.MeshOwnerViewRow) ([]byte, error)) ([]byte, error) {
+	if current, err := currentProofs(rows, chain); err == nil {
+		if body, err := encode(current); err == nil {
+			return body, nil
+		}
+	}
+	return encode(rows)
+}
+
+// currentProofs gives the newest rules of each personal machine the owner's whole current chain as their proof, so that
+// it reaches the position of every revocation (PROTOCOL.md 12.35, rule 3). The signature covers the payload only.
+func currentProofs(rows []db.MeshOwnerViewRow, chain []db.UserDeviceKey) ([]db.MeshOwnerViewRow, error) {
+	if len(chain) == 0 || len(chain) > policy.MaxChainLinks {
+		return nil, errMeshView
+	}
+	links, err := devicechain.Links(chain)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(rows)
+	for i := range out {
+		if newest := i+1 == len(out) || out[i+1].ID != out[i].ID; !newest {
+			continue
+		}
+		env, err := policy.DecodeEnvelope(out[i].Envelope)
+		if err != nil {
+			return nil, err
+		}
+		env.Chains = []policy.ChainProof{{Links: links}}
+		if out[i].Envelope, err = env.Canonical(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // A zero-length protobuf means withdrawal. A partial chain must never be

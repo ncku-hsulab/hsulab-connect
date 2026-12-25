@@ -43,10 +43,10 @@ func PositionOf(rows []db.UserDeviceKey) (Position, error) {
 }
 
 // FeedRevocation records the revocation of one session key at pos as a session_key access change (PROTOCOL.md 12.15).
-// The relay and every daemon add the key to their revoked device keys.
-func FeedRevocation(ctx context.Context, q *db.Queries, keyID string, pos Position) error {
+// The relay adds the key to the member's revoked keys.
+func FeedRevocation(ctx context.Context, q *db.Queries, k db.SessionKey, pos Position) error {
 	_, err := accesschange.Record(ctx, q, accesschange.Change{
-		Kind: accesschange.KindSessionKey, KeyID: keyID, ChainSeq: int32(pos.ChainSeq), HeadHash: pos.HeadHash, //nolint:gosec // chain lengths are small
+		Kind: accesschange.KindSessionKey, UserID: k.UserID, KeyID: k.KeyID, ChainSeq: int32(pos.ChainSeq), HeadHash: pos.HeadHash, //nolint:gosec // chain lengths are small
 	})
 	return err
 }
@@ -66,7 +66,7 @@ func FeedRevocations(ctx context.Context, q *db.Queries, keys []db.SessionKey) e
 			}
 			positions[k.UserID] = pos
 		}
-		if err := FeedRevocation(ctx, q, k.KeyID, pos); err != nil {
+		if err := FeedRevocation(ctx, q, k, pos); err != nil {
 			return err
 		}
 	}

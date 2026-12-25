@@ -40,8 +40,9 @@ const (
 	browserHeadLimit = 16 << 10
 	// browserHelloReadLimit bounds one WebSocket message before the hello: a length-prefixed hello frame.
 	browserHelloReadLimit = clientstream.MaxBrowserFrame + 4
-	// browserStreamReadLimit is the WebSocket read limit of the spliced stream (the library default).
-	browserStreamReadLimit = 32768
+	// browserStreamReadLimit bounds one WebSocket message of the spliced stream. The largest one is a length-prefixed
+	// requester proof, which holds the member's whole chain.
+	browserStreamReadLimit = clientstream.MaxProof + 4
 )
 
 // Refusal codes of the browser endpoint, before the splice. After it, the stream refusal codes apply.

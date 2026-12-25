@@ -37,6 +37,7 @@ type cacheKey struct {
 	ref     versionRef
 	path    string
 	subject subject
+	head    string // the last link sent, which fixes every link before it
 	kind    string
 }
 
@@ -45,8 +46,16 @@ type proofRequest interface {
 	accept(Proof, time.Time) bool
 }
 
-func (r request) key() cacheKey                      { return cacheKey{path: Path, subject: r.subject} }
-func (r request) accept(p Proof, now time.Time) bool { return p.matches(r.subject, now) }
+// A longer prefix is a new question: Portal may refuse one that stops before a revocation and accept the next.
+func (r Signer) key() cacheKey {
+	key := cacheKey{path: Path, subject: r.subject}
+	if n := len(r.Links); n > 0 {
+		key.head = policy.HashBase64URL([]byte(r.Links[n-1].Payload))
+	}
+	return key
+}
+
+func (r Signer) accept(p Proof, now time.Time) bool { return p.matches(r.subject, now) }
 
 type Client struct {
 	bridge *notifybridge.Bridge
@@ -67,15 +76,11 @@ func New(bridge *notifybridge.Bridge) *Client {
 	return &Client{bridge: bridge, now: time.Now, cache: make(map[cacheKey]*entry), retry: make(map[string]time.Time)}
 }
 
-// Proof requires the policy envelope and pin already verified by the caller.
+// Proof asks Portal to vouch for a signer (SignerOf).
 // A shared in-flight entry coalesces concurrent refreshes. Cache only the
 // public response, never the private chain or a raw Portal error.
-func (c *Client) Proof(ctx context.Context, signer policy.SignerChain, env policy.Envelope) (Proof, error) {
-	r, ok := selectSigner(signer, env)
-	if !ok {
-		return Proof{}, errUnavailable
-	}
-	return c.cached(ctx, r)
+func (c *Client) Proof(ctx context.Context, signer Signer) (Proof, error) {
+	return c.cached(ctx, signer)
 }
 
 func (c *Client) cached(ctx context.Context, r proofRequest) (Proof, error) {

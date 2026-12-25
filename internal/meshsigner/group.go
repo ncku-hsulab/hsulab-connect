@@ -25,7 +25,7 @@ type groupRef struct {
 	GroupHash string `json:"groupHash"`
 }
 type groupApproval struct {
-	request
+	Signer
 	Commitment docs.GroupCommitment `json:"commitment"`
 	Signature  policy.Signature     `json:"signature"`
 }
@@ -52,21 +52,20 @@ func (r groupRequest) accept(p Proof, now time.Time) bool {
 	return err == nil && len(pub) > 0 && policy.KeyIDFor(pub) == b.KeyID && b.Type == "hsulab.mesh-group-approval/1" && b.groupRef == r.groupRef && (r.Approval == nil || b.subject == r.Approval.subject) && b.UserID != "" && b.RootKeyID != "" && p.valid(b, b.validity, now)
 }
 
-func (c *Client) ApproveGroup(ctx context.Context, pin policy.SignerChain, d GroupDocument) error {
+func (c *Client) ApproveGroup(ctx context.Context, signer Signer, d GroupDocument) error {
 	if c == nil || c.bridge == nil || c.bridge.HTTP == nil || c.bridge.Token == "" || len(d.Envelope.Signatures) != 1 {
 		return errUnavailable
 	}
-	who, ok := selectSigner(pin, d.Envelope)
 	var commitment docs.GroupCommitment
 	payload, err := policy.DecodeBase64URL(d.Envelope.Payload)
-	if !ok || err != nil || json.Unmarshal(payload, &commitment) != nil {
+	if err != nil || json.Unmarshal(payload, &commitment) != nil {
 		return errUnavailable
 	}
 	raw, err := jcs.Marshal(commitment)
 	if err != nil || policy.EncodeBase64URL(raw) != d.Envelope.Payload {
 		return errUnavailable
 	}
-	r := groupRequest{groupRef{d.Group.GroupID, d.Group.Version, policy.HashBase64URL(raw)}, &groupApproval{who, commitment, d.Envelope.Signatures[0]}}
+	r := groupRequest{groupRef{d.Group.GroupID, d.Group.Version, policy.HashBase64URL(raw)}, &groupApproval{signer, commitment, d.Envelope.Signatures[0]}}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if p, _ := c.fetch(ctx, r); p.Kid == "" {

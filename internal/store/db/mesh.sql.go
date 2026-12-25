@@ -85,6 +85,42 @@ func (q *Queries) InsertMeshPolicy(ctx context.Context, arg InsertMeshPolicyPara
 	return err
 }
 
+const listMeshHeadsForOwner = `-- name: ListMeshHeadsForOwner :many
+SELECT m.id, m.name, p.envelope
+FROM machines m
+JOIN mesh_policies p ON p.machine_id = m.id AND p.version = (SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id = m.id)
+WHERE m.owner_user_id = $1 AND m.kind = 'PERSONAL' AND m.disabled_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes x WHERE x.machine_id = m.id)
+ORDER BY m.name, m.id
+`
+
+type ListMeshHeadsForOwnerRow struct {
+	ID       uuid.UUID
+	Name     string
+	Envelope []byte
+}
+
+// The newest connection rules of each personal machine of one owner.
+func (q *Queries) ListMeshHeadsForOwner(ctx context.Context, ownerUserID uuid.UUID) ([]ListMeshHeadsForOwnerRow, error) {
+	rows, err := q.db.Query(ctx, listMeshHeadsForOwner, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMeshHeadsForOwnerRow{}
+	for rows.Next() {
+		var i ListMeshHeadsForOwnerRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Envelope); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const meshGatewayRoutes = `-- name: MeshGatewayRoutes :many
 SELECT r.machine_id, p.version, r.route_id, r.service, s.port
 FROM directory_machine_routes r
@@ -199,33 +235,40 @@ func (q *Queries) MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]Me
 }
 
 const meshNeighborKeys = `-- name: MeshNeighborKeys :many
-SELECT k.user_id,k.public_key,k.kind,k.chain_seq
+SELECT k.id, k.user_id, k.kind, k.public_key, k.credential_id, k.label, k.signed_by_id, k.signature, k.chain_seq, k.revoked_at, k.created_at, k.link_envelope, k.revoked_at_chain_seq, k.chain_generation, k.carried_over, k.revocation_envelope
 FROM user_device_keys k
-WHERE k.user_id=ANY($1::uuid[]) AND k.revoked_at IS NULL AND k.kind IN ('CLI','PASSKEY')
+WHERE k.user_id=ANY($1::uuid[])
   AND k.chain_generation=(SELECT max(h.chain_generation) FROM user_device_keys h WHERE h.user_id=k.user_id)
+ORDER BY k.user_id,k.chain_seq
 `
 
-type MeshNeighborKeysRow struct {
-	UserID    uuid.UUID
-	PublicKey []byte
-	Kind      string
-	ChainSeq  int32
-}
-
-func (q *Queries) MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error) {
+// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.35).
+func (q *Queries) MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]UserDeviceKey, error) {
 	rows, err := q.db.Query(ctx, meshNeighborKeys, userIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []MeshNeighborKeysRow{}
+	items := []UserDeviceKey{}
 	for rows.Next() {
-		var i MeshNeighborKeysRow
+		var i UserDeviceKey
 		if err := rows.Scan(
+			&i.ID,
 			&i.UserID,
-			&i.PublicKey,
 			&i.Kind,
+			&i.PublicKey,
+			&i.CredentialID,
+			&i.Label,
+			&i.SignedByID,
+			&i.Signature,
 			&i.ChainSeq,
+			&i.RevokedAt,
+			&i.CreatedAt,
+			&i.LinkEnvelope,
+			&i.RevokedAtChainSeq,
+			&i.ChainGeneration,
+			&i.CarriedOver,
+			&i.RevocationEnvelope,
 		); err != nil {
 			return nil, err
 		}
@@ -295,7 +338,7 @@ func (q *Queries) MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID)
 }
 
 const meshOwnerView = `-- name: MeshOwnerView :many
-SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash, l.host_number
+SELECT m.id, m.owner_user_id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash, l.host_number
 FROM machines AS origin
 JOIN machines AS m ON m.id = origin.id OR (
   origin.kind = 'PERSONAL' AND m.kind = 'PERSONAL' AND m.owner_user_id = origin.owner_user_id
@@ -310,14 +353,15 @@ ORDER BY m.id,p.version
 `
 
 type MeshOwnerViewRow struct {
-	ID         uuid.UUID
-	PublicKey  []byte
-	Genesis    []byte
-	Envelope   []byte
-	Version    int64
-	Kind       string
-	HeadHash   string
-	HostNumber int32
+	ID          uuid.UUID
+	OwnerUserID uuid.UUID
+	PublicKey   []byte
+	Genesis     []byte
+	Envelope    []byte
+	Version     int64
+	Kind        string
+	HeadHash    string
+	HostNumber  int32
 }
 
 func (q *Queries) MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error) {
@@ -331,6 +375,7 @@ func (q *Queries) MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerV
 		var i MeshOwnerViewRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.OwnerUserID,
 			&i.PublicKey,
 			&i.Genesis,
 			&i.Envelope,

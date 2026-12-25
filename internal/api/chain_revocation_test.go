@@ -151,8 +151,24 @@ func TestJoinTokenRedeemPinsAdminSigners(t *testing.T) {
 		IssuedAt: policy.NewTimestamp(time.Now()), ExpiresAt: policy.NewTimestamp(time.Now().Add(time.Hour)),
 		TokenHash: policy.TokenHashOf([]byte(secret)), Signers: []policy.SignerChain{chainOf(admin)},
 	}
-	created := f.call("POST", "/api/v1/join-tokens", "admin", map[string]any{"document": f.signEd(cli, tok)})
+	request := map[string]any{"document": f.signEd(cli, tok)}
+	f.refusedAfterSignOut("admin", "/api/v1/join-tokens", request)
+	created := f.call("POST", "/api/v1/join-tokens", "admin", request)
 	f.expect(created, http.StatusCreated, "create join token")
+	// Only a live CLI key may sign one: not the Passkey root, and not a revoked computer.
+	sign := func(signer *user) response {
+		tok.TokenID, tok.TokenHash = uuid.NewString(), policy.TokenHashOf([]byte(uuid.NewString()))
+		return f.call("POST", "/api/v1/join-tokens", "admin", map[string]any{"document": f.signEd(signer, tok)})
+	}
+	expectProblem(t, sign(admin), http.StatusForbidden, "signer_not_cli_key")
+	setRevoked := func(revoked bool) {
+		if _, err := f.st.Pool().Exec(t.Context(), "UPDATE user_device_keys SET revoked_at = CASE WHEN $2::bool THEN now() END WHERE public_key = $1", []byte(cliPub), revoked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRevoked(true)
+	expectProblem(t, sign(cli), http.StatusForbidden, "signer_not_cli_key")
+	setRevoked(false)
 
 	_, machineB64 := machineKey(t)
 	enr := f.call("POST", "/api/v1/enrollments", "admin", map[string]any{

@@ -33,7 +33,7 @@ func feedTerminalRevocations(ctx context.Context, q *db.Queries, keys []db.Termi
 			positions[k.UserID] = pos
 		}
 		c := accesschange.Change{
-			Kind: accesschange.KindSessionKey, KeyID: k.KeyID, ChainSeq: int32(pos.ChainSeq), HeadHash: pos.HeadHash, //nolint:gosec // chain lengths are small
+			Kind: accesschange.KindSessionKey, UserID: k.UserID, KeyID: k.KeyID, ChainSeq: int32(pos.ChainSeq), HeadHash: pos.HeadHash, //nolint:gosec // chain lengths are small
 		}
 		if k.RevokeReason.Valid {
 			c.Reason = k.RevokeReason.String

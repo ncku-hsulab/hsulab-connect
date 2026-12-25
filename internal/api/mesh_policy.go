@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/netip"
@@ -16,7 +17,9 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/identity"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/chainentry"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
+	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -27,30 +30,96 @@ func isMeshPolicy(e policy.Envelope) bool {
 	return json.Unmarshal(mustPayload(e), &t) == nil && t.Type == docs.PolicyType
 }
 
-func meshHead(ctx context.Context, q *db.Queries, id uuid.UUID) (docs.Head, docs.Policy, error) {
-	var doc docs.Policy
+// signedRules is the newest signed connection rules of a machine. All of it is empty before the first signature.
+type signedRules struct {
+	head     docs.Head
+	policy   docs.Policy
+	envelope policy.Envelope
+}
+
+func meshHead(ctx context.Context, q *db.Queries, id uuid.UUID) (signedRules, error) {
 	changed, err := q.MeshScopeChanged(ctx, id)
 	if err != nil {
-		return docs.Head{}, doc, internalErr(err)
+		return signedRules{}, internalErr(err)
 	}
 	if changed {
-		return docs.Head{}, doc, conflict("mesh_authority_changed", "enroll the machine again before joining Connect 2")
+		return signedRules{}, conflict("mesh_authority_changed", "enroll the machine again before joining Connect 2")
 	}
 	row, err := q.GetMeshHead(ctx, id)
 	if noRows(err) {
-		return docs.Head{}, doc, nil
+		return signedRules{}, nil
 	}
 	if err != nil {
-		return docs.Head{}, doc, internalErr(err)
+		return signedRules{}, internalErr(err)
 	}
-	e, err := policy.DecodeEnvelope(row.Envelope)
+	env, err := policy.DecodeEnvelope(row.Envelope)
 	if err != nil {
-		return docs.Head{}, doc, internalErr(err)
+		return signedRules{}, internalErr(err)
 	}
-	if err = json.Unmarshal(mustPayload(e), &doc); err != nil {
-		return docs.Head{}, doc, internalErr(err)
+	var doc docs.Policy
+	if err = json.Unmarshal(mustPayload(env), &doc); err != nil {
+		return signedRules{}, internalErr(err)
 	}
-	return docs.Head{Version: doc.Version, Hash: row.HeadHash}, doc, nil
+	return signedRules{head: docs.Head{Version: doc.Version, Hash: row.HeadHash}, policy: doc, envelope: env}, nil
+}
+
+// meshSignerOf is the administrator's key that signed env, as Portal must be shown it.
+func meshSignerOf(ctx context.Context, q *db.Queries, admin uuid.UUID, env policy.Envelope) (meshsigner.Signer, error) {
+	chain, err := q.ListDeviceKeysForUser(ctx, admin)
+	if err != nil {
+		return meshsigner.Signer{}, internalErr(err)
+	}
+	signer, err := meshsigner.SignerOf(chain, env)
+	if errors.Is(err, meshsigner.ErrNotSigner) {
+		return meshsigner.Signer{}, forbidden("not_a_signer")
+	}
+	if err != nil {
+		return meshsigner.Signer{}, internalErr(err)
+	}
+	return signer, nil
+}
+
+// needsNewSignature reports whether the key that signed the newest rules of a personal machine is revoked or is a removed
+// Passkey (PROTOCOL.md 12.35, rule 7). What a removed Passkey signed still stands for the owner's own machines
+// (devicechain.LiveSigner), but Portal vouches for it to nobody else. Portal's receipt vouches for a lab machine's rules.
+func needsNewSignature(ctx context.Context, q *db.Queries, m db.Machine, signed signedRules) (bool, error) {
+	if m.Kind == kindLab || signed.head.Version == 0 {
+		return false, nil
+	}
+	keys, err := q.ListDeviceKeysForUser(ctx, m.OwnerUserID)
+	if err != nil {
+		return false, internalErr(err)
+	}
+	key, live := devicechain.LiveSignerOf(keys, signed.envelope)
+	if !live || key.Kind != "PASSKEY" {
+		return !live, nil
+	}
+	registered, err := passkeyRegistered(ctx, q, m.OwnerUserID, key.PublicKey)
+	return !registered, err
+}
+
+// meshConnections lists the owner's personal machines whose newest rules one of keys signed. Revoking keys closes them
+// until another key signs the rules.
+func meshConnections(ctx context.Context, q *db.Queries, owner uuid.UUID, keys []db.UserDeviceKey) ([]map[string]any, error) {
+	heads, err := q.ListMeshHeadsForOwner(ctx, owner)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	closing := map[string]bool{}
+	for _, k := range keys {
+		closing[policy.KeyIDFor(k.PublicKey)] = true
+	}
+	out := []map[string]any{}
+	for _, head := range heads {
+		env, err := policy.DecodeEnvelope(head.Envelope)
+		if err != nil {
+			continue // Rules that cannot be read must not stop a revocation.
+		}
+		if slices.ContainsFunc(env.Signatures, func(sig policy.Signature) bool { return closing[sig.KeyID] }) {
+			out = append(out, map[string]any{"machineId": head.ID.String(), "name": head.Name})
+		}
+	}
+	return out, nil
 }
 
 // meshEnrollment is what the owner signs: who the machine is, never its
@@ -77,15 +146,32 @@ func sameEnrollment(signed, current docs.Enrollment) bool {
 	return signed == current
 }
 
-// meshDraft also reports whether the signed head names an enrollment that is no longer current, for
-// example another owner. Such a draft needs a signature even with unchanged grants.
-func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old policy.MachinePolicy) (docs.Policy, bool, error) {
-	head, doc, err := meshHead(ctx, q, a.machine.ID)
+// rulesDraft is the next version of a machine's connection rules, for a person to review and sign.
+type rulesDraft struct {
+	policy docs.Policy
+	// needsReview is enrollmentChanged in the API: a person must see the complete rules and sign them, even with
+	// unchanged grants.
+	needsReview bool
+	// signerRevoked means that a key that may sign now has to sign the rules again (needsNewSignature).
+	signerRevoked bool
+}
+
+func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old policy.MachinePolicy) (rulesDraft, error) {
+	signed, err := meshHead(ctx, q, a.machine.ID)
 	if err != nil {
-		return doc, false, err
+		return rulesDraft{}, err
 	}
+	signerRevoked, err := needsNewSignature(ctx, q, a.machine, signed)
+	if err != nil {
+		return rulesDraft{}, err
+	}
+	head, doc := signed.head, signed.policy
 	b := meshEnrollment(a.machine)
-	changed := head.Version != 0 && (doc.Enrollment == nil || !sameEnrollment(*doc.Enrollment, b))
+	// The signed rules may name an enrollment that is no longer current, for example another owner.
+	enrollmentChanged := head.Version != 0 && (doc.Enrollment == nil || !sameEnrollment(*doc.Enrollment, b))
+	// Rules by a revoked or removed key may hold what a stolen key added, so they need the same review. Released clients
+	// know only enrollmentChanged as "show a person everything" (PROTOCOL.md 12.35, rule 7).
+	draft := rulesDraft{needsReview: enrollmentChanged || signerRevoked, signerRevoked: signerRevoked}
 	doc.Enrollment = &b
 	// The signer supplies fresh randomness after reviewing this draft.
 	doc.Salt = ""
@@ -93,14 +179,15 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	now := s.now().UTC().Truncate(time.Second)
 	revoked, err := s.endedGrantIDs(ctx, q, a.machine.ID, a.grants)
 	if err != nil {
-		return doc, false, err
+		return rulesDraft{}, err
 	}
 	edge := meshEdgeScope(old, revoked, now)
 	if head.Version != 0 {
 		// A later draft may shrink a previously signed ingress. Never
 		// restore one the signer removed or add new ports automatically.
 		doc.Grants = a.removed.foldMesh(edge.nextDraft(doc.Grants, revoked), a.machine.OwnerUserID.String(), a.grants)
-		return doc, changed, nil
+		draft.policy = doc
+		return draft, nil
 	}
 	doc.Grants = []docs.Grant{}
 	if b.Kind == "PERSONAL" {
@@ -113,11 +200,12 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 		}
 		next, e := docs.DraftGrant(g, old.Services, g.SSHAccounts, now)
 		if e != nil {
-			return docs.Policy{}, false, conflict("mesh_review_required", "review SSH accounts and services before migrating")
+			return rulesDraft{}, conflict("mesh_review_required", "review SSH accounts and services before migrating")
 		}
 		doc.Grants = append(doc.Grants, next)
 	}
-	return doc, changed, nil
+	draft.policy = doc
+	return draft, nil
 }
 
 // meshEdges is the upper bound for migration, computed from the reduced
@@ -247,6 +335,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 	ctx := r.Context()
 	var next docs.Head
 	err := s.st.InTx(ctx, func(q *db.Queries) error {
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
 		if _, err := q.LockMachine(ctx, id); err != nil {
 			return internalErr(err)
 		}
@@ -286,10 +377,11 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		if err != nil {
 			return err
 		}
-		head, previous, err := meshHead(ctx, q, id)
+		signed, err := meshHead(ctx, q, id)
 		if err != nil {
 			return err
 		}
+		head := signed.head
 		var proposal docs.Policy
 		if json.Unmarshal(mustPayload(env), &proposal) != nil || proposal.Salt == "" {
 			return unprocessable("mesh_policy_invalid", "invalid mesh document")
@@ -300,6 +392,9 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 		v, err := docs.VerifyPolicy(env, identity.Authority{Verifier: s.policyVerifier(), Chains: pins, Revoked: revoked}, id.String(), head)
 		if err != nil {
 			return unprocessable("mesh_policy_invalid", "invalid signed mesh policy")
+		}
+		if _, err := requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer")); err != nil {
+			return err
 		}
 		// New documents never name an address, not even the current one.
 		b := meshEnrollment(m)
@@ -316,7 +411,7 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 			}
 		}
 		prior := map[string]time.Time{}
-		for _, g := range previous.Grants {
+		for _, g := range signed.policy.Grants {
 			prior[g.ID] = g.StartsAt.Time
 		}
 		for _, g := range proposed {
@@ -359,7 +454,11 @@ func (s *Server) uploadMeshPolicy(w http.ResponseWriter, r *http.Request, p prin
 			return err
 		}
 		if m.Kind == kindLab {
-			if err := s.meshSigner.ApproveLab(ctx, pins[0], env, proposal); err != nil {
+			signer, err := meshSignerOf(ctx, q, p.UserID, env)
+			if err != nil {
+				return err
+			}
+			if err := s.meshSigner.ApproveLab(ctx, signer, env, proposal); err != nil {
 				return &problemError{status: http.StatusServiceUnavailable, code: "mesh_approval_unavailable", title: "Portal could not confirm the lab policy"}
 			}
 		}

@@ -40,8 +40,8 @@ func feedPayloadOf(t *testing.T, st *store.Store, seq int64) map[string]any {
 // changeCases is one valid change of every kind. The regression test records each one.
 func changeCases(machine, grantee uuid.UUID) map[string]accesschange.Change {
 	return map[string]accesschange.Change{
-		accesschange.KindDeviceKey:      {KeyID: "sha256:device-1", ChainSeq: 2, HeadHash: "sha256:head", Reason: "reset"},
-		accesschange.KindSessionKey:     {KeyID: "sha256:session-1", ChainSeq: 3, HeadHash: "sha256:head", Reason: "closed"},
+		accesschange.KindDeviceKey:      {UserID: uuid.New(), KeyID: "sha256:device-1", ChainSeq: 2, HeadHash: "sha256:head", Reason: "reset"},
+		accesschange.KindSessionKey:     {UserID: uuid.New(), KeyID: "sha256:session-1", ChainSeq: 3, HeadHash: "sha256:head", Reason: "closed"},
 		accesschange.KindGrantRevoked:   {MachineID: machine, GrantID: uuid.New()},
 		accesschange.KindGrantExpired:   {MachineID: machine, GrantID: uuid.New()},
 		accesschange.KindUserDisabled:   {UserID: grantee},
@@ -220,11 +220,13 @@ func TestExpireGrantsRecordsEachGrantOnce(t *testing.T) {
 func TestRecordRefusesIncompleteChanges(t *testing.T) {
 	cases := map[string]accesschange.Change{
 		"unknown kind":                {Kind: "reboot"},
-		"device key without reason":   {Kind: accesschange.KindDeviceKey, KeyID: "sha256:k"},
-		"device key without key":      {Kind: accesschange.KindDeviceKey, Reason: "reset"},
+		"device key without reason":   {Kind: accesschange.KindDeviceKey, UserID: uuid.New(), KeyID: "sha256:k"},
+		"device key without key":      {Kind: accesschange.KindDeviceKey, UserID: uuid.New(), Reason: "reset"},
+		"device key without member":   {Kind: accesschange.KindDeviceKey, KeyID: "sha256:k", Reason: "reset"},
+		"browser key without member":  {Kind: accesschange.KindSessionKey, KeyID: "sha256:s"},
 		"grant without machine":       {Kind: accesschange.KindGrantRevoked, GrantID: uuid.New()},
 		"user without user":           {Kind: accesschange.KindUserDisabled},
-		"global key names a machine":  {Kind: accesschange.KindSessionKey, KeyID: "sha256:s", MachineID: uuid.New()},
+		"global key names a machine":  {Kind: accesschange.KindSessionKey, UserID: uuid.New(), KeyID: "sha256:s", MachineID: uuid.New()},
 		"policy kind without machine": {Kind: accesschange.KindDisableSSH},
 		"signed document on a grant":  {Kind: accesschange.KindGrantRevoked, GrantID: uuid.New(), MachineID: uuid.New(), Envelope: []byte("{}")},
 	}

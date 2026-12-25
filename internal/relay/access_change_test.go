@@ -20,8 +20,8 @@ type changeFixture struct {
 // changeFixtures has one item shape per change kind. The relay must accept every kind in accesschange.Kinds.
 func changeFixtures(mid, grantA, grantB, user string) map[string]changeFixture {
 	return map[string]changeFixture{
-		accesschange.KindDeviceKey:            {false, map[string]any{"keyId": "sha256:rel-device", "revokedAtChainSeq": 5, "revokedAtHeadHash": "sha256:head"}},
-		accesschange.KindSessionKey:           {false, map[string]any{"keyId": "sha256:rel-session", "revokedAtChainSeq": 6, "revokedAtHeadHash": "sha256:head"}},
+		accesschange.KindDeviceKey:            {false, map[string]any{"userId": user, "keyId": "sha256:rel-device", "revokedAtChainSeq": 5, "revokedAtHeadHash": "sha256:head"}},
+		accesschange.KindSessionKey:           {false, map[string]any{"userId": user, "keyId": "sha256:rel-session", "revokedAtChainSeq": 6, "revokedAtHeadHash": "sha256:head"}},
 		accesschange.KindGrantRevoked:         {true, map[string]any{"grantId": grantA}},
 		accesschange.KindGrantExpired:         {true, map[string]any{"grantId": grantB}},
 		accesschange.KindUserDisabled:         {false, map[string]any{"userId": user}},
@@ -159,11 +159,11 @@ func TestClearedChangesLiftOnlyTheirOwnState(t *testing.T) {
 		t.Fatal("a cleared user_disabled left the user disabled")
 	}
 
-	raw, keyID := changeLine(t, 6005, accesschange.KindDeviceKey, "", map[string]any{"keyId": "sha256:stay-revoked", "revokedAtChainSeq": 1, "revokedAtHeadHash": "sha256:h"})
+	raw, keyID := changeLine(t, 6005, accesschange.KindDeviceKey, "", map[string]any{"userId": user, "keyId": "sha256:stay-revoked", "revokedAtChainSeq": 1, "revokedAtHeadHash": "sha256:h"})
 	r.applyFeedItem(raw)
 	r.applyFeedItem(clearedItem(6006, keyID, accesschange.KindDeviceKey))
 	r.dir.mu.RLock()
-	revoked := r.dir.revokedKeys["sha256:stay-revoked"]
+	revoked := r.dir.revokedKeys[memberKey{user, "sha256:stay-revoked"}]
 	r.dir.mu.RUnlock()
 	if !revoked {
 		t.Fatal("a cleared device key revocation made the key active again")

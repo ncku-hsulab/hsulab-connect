@@ -16,8 +16,9 @@ import (
 // replay is a server fault, not a client error.
 //
 // Revoked keys stay in the replay because they signed the earlier links, but they are removed from
-// the signers: a revoked key cannot sign anything new. MACHINE keys are recorded by the replay and
-// never become signers.
+// the signers: a revoked key cannot sign anything new. A revoked implicit root that no link follows yet is
+// the exception: the chain still takes its signature, so a caller must also ask devicechain.LiveSigner.
+// MACHINE keys are recorded by the replay and never become signers.
 func (s *Server) chainOf(ctx context.Context, rows []db.UserDeviceKey, userID string) (policy.DeviceChain, error) {
 	_ = ctx
 	chain := policy.NewDeviceChain(userID)
@@ -41,4 +42,14 @@ func (s *Server) chainOf(ctx context.Context, rows []db.UserDeviceKey, userID st
 	}
 	chain.Keys = slices.DeleteFunc(slices.Clone(chain.Keys), func(k policy.PinnedKey) bool { return revoked[k.ID] })
 	return chain, nil
+}
+
+// nextLink is the unsigned link that adds key to chain. Its position comes from the replay, because the head after an
+// implicit Passkey root is empty and not the hash of the stored entry. The first link of an empty chain is posted
+// together with the root it follows, so it is entry 1.
+func nextLink(chain policy.DeviceChain, key policy.SignerRef, noiseKey string) policy.DeviceLink {
+	return policy.DeviceLink{
+		Type: policy.TypeDeviceLink, UserID: chain.UserID, ChainSeq: max(chain.Length, 1), PrevHash: chain.HeadHash,
+		NewKey: key, NoiseKey: noiseKey, Label: key.Label,
+	}
 }

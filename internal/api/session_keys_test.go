@@ -192,6 +192,21 @@ func TestSessionKeyRegistration(t *testing.T) {
 	})
 	f.expectCode(status, raw, http.StatusUnprocessableEntity, "passkey_not_in_chain")
 
+	// So is a computer of the chain: only a Passkey delegates.
+	computer := newCLIKey(t)
+	link := linkPayload(t, u, computer, 1, "", "laptop")
+	status, raw = f.do(http.MethodPost, "/api/v1/device-keys", u, map[string]any{
+		"kind": "CLI", "label": "laptop", "publicKey": policy.EncodeBase64URL(computer.pub),
+		"link": policy.NewEnvelope(link, u.passkey.assert(t, link, 0, "", "")),
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("add a computer: %d %s", status, raw)
+	}
+	byComputer := delegation(t, u.passkey, newSessionKey(t), "Chrome", now, now.Add(time.Hour))
+	byComputer.Signatures[0].KeyID = policy.KeyIDFor(computer.pub)
+	status, raw = f.do(http.MethodPost, "/api/v1/session-keys", u, map[string]any{"delegation": byComputer})
+	f.expectCode(status, raw, http.StatusUnprocessableEntity, "passkey_not_in_chain")
+
 	// A stale sign-in time is refused.
 	status, raw = f.do(http.MethodPost, "/api/v1/session-keys", u, map[string]any{
 		"delegation": delegation(t, u.passkey, newSessionKey(t), "Chrome", now.Add(-10*time.Minute), now.Add(time.Hour)),

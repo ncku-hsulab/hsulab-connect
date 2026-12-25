@@ -92,6 +92,9 @@ func (s *Server) saveMeshGroup(w http.ResponseWriter, r *http.Request, p princip
 	ctx := r.Context()
 	var next docs.Head
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		if e := lockOwnChain(ctx, q, p); e != nil {
+			return e
+		}
 		pin, e := s.meshAdmin(ctx, q, p)
 		if e != nil {
 			return e
@@ -118,6 +121,9 @@ func (s *Server) saveMeshGroup(w http.ResponseWriter, r *http.Request, p princip
 		if e != nil {
 			return invalid
 		}
+		if _, e = requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer")); e != nil {
+			return e
+		}
 		next = verified.Head()
 		body, e := jcs.Marshal(doc)
 		if e != nil || next.Version > jcs.MaxSafeInteger {
@@ -140,7 +146,11 @@ func (s *Server) saveMeshGroup(w http.ResponseWriter, r *http.Request, p princip
 		if e = s.audit(ctx, q, p.UserID, nil, "mesh_group_signed", id.String(), map[string]any{"version": version}); e != nil {
 			return e
 		}
-		if s.meshSigner.ApproveGroup(ctx, pin, doc) != nil {
+		signer, e := meshSignerOf(ctx, q, p.UserID, env)
+		if e != nil {
+			return e
+		}
+		if s.meshSigner.ApproveGroup(ctx, signer, doc) != nil {
 			return &problemError{status: http.StatusServiceUnavailable, code: "mesh_approval_unavailable", title: "Portal could not confirm the group"}
 		}
 		return nil

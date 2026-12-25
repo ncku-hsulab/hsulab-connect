@@ -97,18 +97,19 @@ type DirectoryState struct {
 }
 
 type DirectoryUser struct {
-	ID            uuid.UUID
-	Username      string
-	Email         pgtype.Text
-	Name          pgtype.Text
-	Picture       pgtype.Text
-	Status        string
-	RoleIds       []uuid.UUID
-	UpdatedAt     pgtype.Timestamptz
-	Admin         bool
-	HasPasskey    bool
-	PasskeyKeyIds []string
-	Automation    bool
+	ID               uuid.UUID
+	Username         string
+	Email            pgtype.Text
+	Name             pgtype.Text
+	Picture          pgtype.Text
+	Status           string
+	RoleIds          []uuid.UUID
+	UpdatedAt        pgtype.Timestamptz
+	Admin            bool
+	HasPasskey       bool
+	PasskeyKeyIds    []string
+	Automation       bool
+	RetiredRootKeyID pgtype.Text
 }
 
 type FeedItem struct {
@@ -231,20 +232,21 @@ type MachineEnrollment struct {
 }
 
 type MachineGrant struct {
-	ID                uuid.UUID
-	MachineID         uuid.UUID
-	GranteeUserID     uuid.NullUUID
-	GranteeRoleID     uuid.NullUUID
-	Permissions       []string
-	SshAccounts       []string
-	DeviceKeyID       uuid.NullUUID
-	ExpiresAt         pgtype.Timestamptz
-	PolicyVersion     int64
-	RequestID         uuid.NullUUID
-	RevokedAt         pgtype.Timestamptz
-	RevokedByID       uuid.NullUUID
-	CreatedAt         pgtype.Timestamptz
-	IntroducedByKeyID pgtype.Text
+	ID                 uuid.UUID
+	MachineID          uuid.UUID
+	GranteeUserID      uuid.NullUUID
+	GranteeRoleID      uuid.NullUUID
+	Permissions        []string
+	SshAccounts        []string
+	DeviceKeyID        uuid.NullUUID
+	ExpiresAt          pgtype.Timestamptz
+	PolicyVersion      int64
+	RequestID          uuid.NullUUID
+	RevokedAt          pgtype.Timestamptz
+	RevokedByID        uuid.NullUUID
+	CreatedAt          pgtype.Timestamptz
+	IntroducedByKeyID  pgtype.Text
+	IntroducedByUserID uuid.NullUUID
 }
 
 type MachineLocalAccount struct {

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/internalfeed"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/storetest"
@@ -73,4 +74,66 @@ func TestMeshOwnerScope(t *testing.T) {
 	if len(read(origin)) != 0 {
 		t.Fatal("withdrawn origin still received a view")
 	}
+}
+
+// The owner's current chain replaces the stored proof, unless it does not fit.
+func TestMeshViewKeepsStoredProof(t *testing.T) {
+	st := storetest.Open(t)
+	h := internalfeed.Handler(st, nil)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, owner, key := storetest.SeedMachine(t, st, "origin"), uuid.New(), []byte("signing key")
+	rules := func(signer []byte, link policy.Envelope) string {
+		t.Helper()
+		env := policy.NewEnvelope([]byte("rules"), policy.Signature{Type: policy.KeyTypeEd25519, KeyID: policy.KeyIDFor(signer)})
+		env.Chains = []policy.ChainProof{{Links: []policy.Envelope{link}}}
+		raw, err := env.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	canonical := func(link policy.Envelope) []byte {
+		t.Helper()
+		raw, err := link.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	old, current := policy.NewEnvelope([]byte("stored")), policy.NewEnvelope([]byte("current"))
+	exec("UPDATE machines SET owner_user_id=$1 WHERE id=$2", owner, id)
+	exec("INSERT INTO mesh_leases(host_number,machine_id) VALUES (300,$1)", id)
+	exec(`INSERT INTO machine_policy_versions(machine_id,version,head_hash,signer_key_id,uploaded_by_user_id,envelope,issued_at)
+	VALUES ($1,1,'head','sha256:'||repeat('0',64),$2,'genesis',now())`, id, owner)
+	exec("INSERT INTO mesh_policies(machine_id,version,head_hash,envelope,uploaded_by_user_id) VALUES ($1,1,'first',$3,$2),($1,2,'second',$3,$2)", id, owner, []byte(rules(key, old)))
+	exec("INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq,link_envelope) VALUES ($1,'CLI',$2,'root',0,$3)", owner, key, canonical(current))
+	expect := func(want, what string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/mesh-view?machine="+id.String(), nil))
+		view := &controlv1.MeshView{}
+		if w.Code != http.StatusOK || proto.Unmarshal(w.Body.Bytes(), view) != nil || len(view.GetMachines()) != 1 {
+			t.Fatalf("%s: status %d", what, w.Code)
+		}
+		got := view.GetMachines()[0].GetPolicies()
+		if len(got) != 2 || string(got[1]) != want {
+			t.Fatalf("%s: unexpected newest rules", what)
+		}
+		if string(got[0]) != rules(key, old) {
+			t.Fatalf("%s: an older version changed", what)
+		}
+	}
+	expect(rules(key, current), "current chain")
+	exec("UPDATE user_device_keys SET link_envelope=$2 WHERE user_id=$1", owner, canonical(policy.NewEnvelope(make([]byte, 13<<20))))
+	expect(rules(key, old), "chain larger than the frame")
+	exec("UPDATE user_device_keys SET link_envelope=$2 WHERE user_id=$1", owner, canonical(current))
+	exec(`INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq,link_envelope,signed_by_id,signature)
+	SELECT $1,'MACHINE',decode(lpad(to_hex(g),64,'0'),'hex'),'node',g,$2,(SELECT id FROM user_device_keys WHERE user_id=$1),'x' FROM generate_series(1,$3::int) g`,
+		owner, canonical(current), policy.MaxChainLinks)
+	expect(rules(key, old), "chain over the protocol limit")
 }

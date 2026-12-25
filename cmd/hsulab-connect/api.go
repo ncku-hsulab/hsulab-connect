@@ -22,6 +22,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
 	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 	"github.com/ncku-hsulab/hsulab-connect/internal/notifybridge"
+	"github.com/ncku-hsulab/hsulab-connect/internal/portalkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/portalsync"
 	"github.com/ncku-hsulab/hsulab-connect/internal/retention"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sshca"
@@ -94,7 +95,7 @@ func runAPI(ctx context.Context, getenv func(string) string, stderr io.Writer) e
 		TrustedProxies:      cfg.TrustedProxyCIDRs,
 		ChainResetNotify:    cfg.ChainResetNotify,
 		AuthorityNotify:     cfg.AuthorityNotify,
-	}, api.Deps{MeshSigner: meshSigner(cfg), Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics})
+	}, api.Deps{MeshSigner: meshSigner(cfg), Store: st, Verifier: verifier, Logger: log, SSH: signer, Metrics: dashboardMetrics, MemberKey: portalkeys.NewMembers(cfg.PortalBridgeURL, nil).Key})
 
 	public := &http.Server{
 		Addr:              cfg.ListenAddr,

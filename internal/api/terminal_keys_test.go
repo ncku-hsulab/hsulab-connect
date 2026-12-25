@@ -11,6 +11,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/api"
+	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
 // Web terminal keys (PROTOCOL.md 12.8): registration against the caller's chain and SSH rights, the relay feed item,
@@ -126,6 +127,41 @@ func TestTerminalKeys(t *testing.T) {
 		t.Fatalf("revocations %d", n)
 	}
 	sf.expect(sf.callSID("DELETE", "/api/v1/terminal-keys/not-a-key", "owner", "sid-owner", nil), http.StatusNotFound, "bad key id")
+}
+
+// A revoked chain root ends no terminal of another Passkey. A chain that holds only its implicit root has no other signer,
+// so revoking that root ends it (PROTOCOL.md 12.35, rule 4).
+func TestTerminalKeyUnderRevokedRoot(t *testing.T) {
+	sf := newSigningFixture(t)
+	owner := sf.users["owner"]
+	sf.expect(sf.uploadPolicy("owner", sf.machine, "owner", func(p *policy.MachinePolicy) {
+		p.SSH.Enabled = true
+		p.SSH.PortalCert = true
+	}), http.StatusCreated, "enable portal cert")
+	register := func() response {
+		payload, _ := sf.terminalDoc(sf.machine.String(), sf.clock())
+		env := policy.NewEnvelope(payload, sf.passkey.assert(t, payload, 0, "", ""))
+		return sf.callSID("POST", "/api/v1/terminal-keys", "owner", "sid-owner", map[string]any{"envelope": env})
+	}
+	revokeUnsigned(t, sf.st, owner.id, policy.KeyIDFor(owner.pub), "directory")
+	sf.expect(register(), http.StatusCreated, "another Passkey under a revoked root")
+
+	implicit, err := policy.PasskeyRootDescriptor(owner.id.String(), sf.passkey.credID, sf.passkey.cose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := implicit.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.st.Queries().InsertDeviceKeyInGeneration(t.Context(), db.InsertDeviceKeyInGenerationParams{
+		UserID: owner.id, Kind: "PASSKEY", PublicKey: sf.passkey.cose, Label: "Passkey", LinkEnvelope: stored, ChainGeneration: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sf.expect(register(), http.StatusCreated, "the implicit root itself")
+	revokeUnsigned(t, sf.st, owner.id, policy.KeyIDFor(sf.passkey.cose), "directory")
+	expectProblem(t, register(), http.StatusUnprocessableEntity, "passkey_not_in_chain")
 }
 
 // expectCode fails unless the problem response carries code.

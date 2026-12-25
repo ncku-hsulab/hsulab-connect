@@ -84,8 +84,8 @@ func (s *Server) registerTerminalKey(w http.ResponseWriter, r *http.Request, p p
 	}
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		key, err := s.verifyTerminalKey(ctx, q, p, env, now)
 		if err != nil {
@@ -150,9 +150,6 @@ func (s *Server) verifyTerminalKey(ctx context.Context, q *db.Queries, p princip
 	if err != nil {
 		return policy.TerminalKey{}, err
 	}
-	if chain.HasPendingRoot() && rows[0].RevokedAt.Valid {
-		return policy.TerminalKey{}, unprocessable("passkey_not_in_chain", "the Passkey that roots your chain was removed")
-	}
 	if len(env.Signatures) != 1 {
 		return policy.TerminalKey{}, unprocessable(policy.CodeTerminalKeyInvalid, "a terminal key has exactly one signature")
 	}
@@ -177,6 +174,13 @@ func (s *Server) verifyTerminalKey(ctx context.Context, q *db.Queries, p princip
 	key, err := s.policyVerifier().VerifyTerminalKey(env, chain, delegation, now)
 	if err != nil {
 		return policy.TerminalKey{}, rejectPolicy(err)
+	}
+	passkey := key.SignerKeyID
+	if key.DelegationKeyID != "" {
+		passkey = key.DelegationKeyID
+	}
+	if _, err := requireNewSigner(ctx, q, p.UserID, passkey, unprocessable("passkey_not_in_chain", "the Passkey that signed was revoked")); err != nil {
+		return policy.TerminalKey{}, err
 	}
 	return key, nil
 }

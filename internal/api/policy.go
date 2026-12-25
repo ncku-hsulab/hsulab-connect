@@ -26,9 +26,9 @@ import (
 )
 
 // verifier is the WebAuthn expectation of this deployment (RP ID and origins, design 4.2, Q7).
-// Now is Connect's clock, so session-key delegations expire by the same clock as every other check (PROTOCOL.md 12.3).
+// It is the only place that builds one. Now is Connect's clock, so session-key delegations expire by the same clock as every other check (PROTOCOL.md 12.3).
 func (s *Server) policyVerifier() policy.Verifier {
-	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins, Now: s.now}
+	return policy.Verifier{RPID: s.cfg.WebAuthnRPID, Origins: s.cfg.WebAuthnOrigins, Now: s.now, MemberKey: s.memberKey}
 }
 
 // endedGrantIDs returns the grant IDs of a machine that were revoked or have expired. No later policy of either kind may
@@ -80,14 +80,13 @@ func headAtChainSeq(rows []db.UserDeviceKey, n int32) (string, error) {
 	return head, nil
 }
 
-// chainRootKeyID returns the key ID of the chain root (chain_seq 0) among a user's chain rows.
+// chainRootKeyID returns the key ID that names a chain (devicechain.Root).
 func chainRootKeyID(rows []db.UserDeviceKey) (string, bool) {
-	for _, k := range rows {
-		if k.ChainSeq == 0 {
-			return policy.KeyIDFor(k.PublicKey), true
-		}
+	root, ok := devicechain.Root(rows)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	return policy.KeyIDFor(root.PublicKey), true
 }
 
 // checkGranteeRoot verifies that a user grantee's pinned chain root is that user's current root.
@@ -110,10 +109,11 @@ func checkGranteeRoot(ctx context.Context, q *db.Queries, g policy.Grantee) erro
 	return nil
 }
 
-// revokedSignerKeys returns the revoked device keys of every pinned signer chain, with their
-// revokedAtChainSeq. The verifier refuses new signatures by them and chain links from that position.
-func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (map[string]policy.RevokedKey, error) {
-	out := map[string]policy.RevokedKey{}
+// revokedSignerKeys returns the revoked keys of every pinned signer, by member: a revocation counts only for the member
+// whose chain it names (PROTOCOL.md 12.35, rule 5). The verifier refuses new signatures by them and chain links from
+// their position.
+func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (policy.Revocations, error) {
+	out := policy.Revocations{}
 	for _, sg := range signers {
 		uid, err := uuid.Parse(sg.UserID)
 		if err != nil {
@@ -127,9 +127,6 @@ func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.Sign
 		if err != nil {
 			return nil, err
 		}
-		for id, at := range revoked {
-			out[id] = at
-		}
 		// Revoked browser session keys refuse like revoked chain keys (PROTOCOL.md 12.3.4). A session key never signs a
 		// chain link, so its position plays no part in the replay.
 		sessions, err := q.ListRevokedSessionKeysForUser(ctx, uid)
@@ -137,10 +134,11 @@ func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.Sign
 			return nil, internalErr(err)
 		}
 		for _, k := range sessions {
-			if _, ok := out[k.KeyID]; !ok {
-				out[k.KeyID] = policy.RevokedKey{}
+			if _, ok := revoked[k.KeyID]; !ok {
+				revoked[k.KeyID] = policy.RevokedKey{}
 			}
 		}
+		out[sg.UserID] = revoked
 	}
 	return out, nil
 }
@@ -268,6 +266,10 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if len(env.Signatures) == 0 {
 		return acceptedPolicy{}, unprocessable("no_signature", "envelope has no signatures")
 	}
+	// The chain lock comes before the machine lock, as in every transaction that takes both.
+	if err := lockOwnChain(ctx, q, p); err != nil {
+		return acceptedPolicy{}, err
+	}
 	sessions, err := s.checkSessionSignatures(ctx, q, p, env)
 	if err != nil {
 		return acceptedPolicy{}, err
@@ -307,10 +309,15 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	if err != nil {
 		return acceptedPolicy{}, internalErr(err)
 	}
-	if st.SignedByMachineKey(env) {
-		if err := s.checkResetSigners(ctx, q, doc.Kind, ownerID, doc.Signers); err != nil {
-			return acceptedPolicy{}, err
-		}
+	// Every other version is signed by the member who uploads it, so what it introduces is recorded under one member.
+	byMachineKey := len(env.Signatures) == 1 && st.SignedByMachineKey(env)
+	if byMachineKey {
+		err = s.checkResetSigners(ctx, q, doc.Kind, ownerID, doc.Signers)
+	} else {
+		_, err = requireNewSignature(ctx, q, p.UserID, env, forbidden("not_a_signer"))
+	}
+	if err != nil {
+		return acceptedPolicy{}, err
 	}
 	// A protective limit, not a quota: Portal takes at most 64 services per machine (P5 services_changed).
 	if len(doc.Services) > machineevents.MaxServicesPerEvent {
@@ -340,7 +347,7 @@ func (s *Server) verifyAndStorePolicy(ctx context.Context, q *db.Queries, p prin
 	}
 	return acceptedPolicy{
 		env: env, canonical: canonical, doc: doc, next: next, prev: st, machine: m, grants: grants, ownerID: ownerID,
-		sessions: sessions, byMachineKey: st.SignedByMachineKey(env),
+		sessions: sessions, byMachineKey: byMachineKey,
 	}, nil
 }
 
@@ -431,7 +438,8 @@ func (s *Server) applyPolicyEffects(ctx context.Context, q *db.Queries, p princi
 
 // mirrorPolicy copies services and grants of an accepted document into the mirror tables. Grants
 // that disappear from the document are revoked on the server and reported on the feed.
-// signedBy is the key ID of the signer that introduced this version. Grants new in it record it.
+// signedBy is the key ID of the signer that introduced this version, and actor the member who signed and uploaded it (or
+// only uploaded it, for a reset by the machine key). Grants new in it record both.
 // replaced are the signers a local reset-lock version replaced; they are notified of grants it adds.
 func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machineID uuid.UUID, doc policy.MachinePolicy, before []db.MachineGrant, requestGrants map[string]uuid.UUID, version uint64, signedBy string, replaced []policy.SignerChain) error {
 	if err := q.DeleteMachineServices(ctx, machineID); err != nil {
@@ -493,7 +501,9 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 				return err
 			}
 		}
-		if err := q.SetGrantIntroducedBy(ctx, db.SetGrantIntroducedByParams{ID: gid, IntroducedByKeyID: pgtype.Text{String: signedBy, Valid: signedBy != ""}}); err != nil {
+		if err := q.SetGrantIntroducedBy(ctx, db.SetGrantIntroducedByParams{
+			ID: gid, IntroducedByKeyID: pgtype.Text{String: signedBy, Valid: signedBy != ""}, IntroducedByUserID: uuid.NullUUID{UUID: actor, Valid: true},
+		}); err != nil {
 			return internalErr(err)
 		}
 	}
@@ -654,13 +664,14 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		return
 	}
 	var draft any = doc
-	enrollmentChanged, address := false, ""
+	var rules rulesDraft
+	address := ""
 	if r.URL.Query().Get("format") == "mesh" {
-		next, changed, e := s.meshDraft(ctx, s.st.Queries(), a, doc)
-		if e != nil {
-			s.fail(w, e)
+		if rules, err = s.meshDraft(ctx, s.st.Queries(), a, doc); err != nil {
+			s.fail(w, err)
 			return
 		}
+		draft = rules.policy
 		if a.machine.Kind == kindLab {
 			pin, err := s.meshAdmin(ctx, s.st.Queries(), p)
 			if err != nil {
@@ -669,8 +680,7 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 			}
 			doc.Signers = []policy.SignerChain{pin}
 		}
-		doc.Version, doc.PrevHash = next.Version, next.PrevHash
-		draft, enrollmentChanged = next, changed
+		doc.Version, doc.PrevHash = rules.policy.Version, rules.policy.PrevHash
 		if address, err = meshAddress(ctx, s.st.Queries(), id); err != nil {
 			s.fail(w, err)
 			return
@@ -689,9 +699,11 @@ func (s *Server) policyDraft(w http.ResponseWriter, r *http.Request, p principal
 		"challenge": policy.HashBase64URL(raw),
 		"signers":   doc.Signers,
 	}
-	if enrollmentChanged {
-		// The signer is asked to confirm the machine's current identity.
+	if rules.needsReview {
 		out["enrollmentChanged"] = true
+	}
+	if rules.signerRevoked {
+		out["signerRevoked"] = true
 	}
 	if address != "" {
 		// Shown next to the draft. It is not part of what the signer approves.
@@ -745,24 +757,11 @@ func (s *Server) signerChainProof(ctx context.Context, p principal, signers []po
 		return policy.ChainProof{}, false, unprocessable("chain_too_long",
 			fmt.Sprintf("a device chain proof holds at most %d links; this one needs %d", policy.MaxChainLinks, n))
 	}
-	links, err := chainLinks(rows[:n])
+	links, err := devicechain.Links(rows[:n])
 	if err != nil {
-		return policy.ChainProof{}, false, err
+		return policy.ChainProof{}, false, internalErr(err)
 	}
 	return policy.ChainProof{Links: links}, true, nil
-}
-
-// chainLinks decodes stored chain entries.
-func chainLinks(rows []db.UserDeviceKey) ([]policy.Envelope, error) {
-	links := make([]policy.Envelope, 0, len(rows))
-	for _, k := range rows {
-		env, err := policy.DecodeEnvelope(k.LinkEnvelope)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		links = append(links, env)
-	}
-	return links, nil
 }
 
 // checkResetSigners requires every signer of a reset-lock version to be the owner of the machine (PERSONAL), or an

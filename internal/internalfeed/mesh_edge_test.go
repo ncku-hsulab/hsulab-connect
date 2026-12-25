@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
@@ -66,11 +67,33 @@ func TestMeshEdgeProjection(t *testing.T) {
 	viewOnly := terminal
 	viewOnly.Ports = docs.Ports{Ranges: []docs.Range{}}
 	rows := []db.MeshOwnerViewRow{row(origin, 1, gw), row(origin, 2, expired, viewOnly), row(other, 1, terminal)}
-	if len(meshEdges(t.Context(), client, origin, rows)) != 0 || calls.Load() != 0 {
+	if len(meshEdges(t.Context(), client, origin, rows, nil)) != 0 || calls.Load() != 0 {
 		t.Fatal("included a withdrawn, expired, view-only or sibling grant")
 	}
+	// Rules signed by a revoked key open no edge.
+	signed := row(origin, 1, gw, terminal)
+	signed.Kind = "PERSONAL"
+	env, err := policy.DecodeEnvelope(signed.Envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := []byte("owner")
+	env.Signatures[0].KeyID = policy.KeyIDFor(signer)
+	if signed.Envelope, err = env.Canonical(); err != nil {
+		t.Fatal(err)
+	}
+	keys := []db.UserDeviceKey{{Kind: "CLI", PublicKey: signer, RevokedAt: pgtype.Timestamptz{Valid: true}}}
+	if len(meshEdges(t.Context(), client, origin, []db.MeshOwnerViewRow{signed}, keys)) != 0 || calls.Load() != 0 {
+		t.Fatal("edge under a revoked signer")
+	}
+	keys[0].RevokedAt.Valid = false
+	if len(meshEdges(t.Context(), client, origin, []db.MeshOwnerViewRow{signed}, keys)) != 1 {
+		t.Fatal("no edge under a live signer")
+	}
+	client = meshsigner.New(notifybridge.NewBridge(srv.URL, "test"))
+	calls.Store(0)
 	rows = []db.MeshOwnerViewRow{row(origin, 1, gw, terminal)}
-	edges := meshEdges(t.Context(), client, origin, rows)
+	edges := meshEdges(t.Context(), client, origin, rows, nil)
 	raw, err := marshalMeshView(origin, rows, nil, edges)
 	var view controlv1.MeshView
 	if err != nil || proto.Unmarshal(raw, &view) != nil || calls.Load() != 2 || len(view.Machines) != 1 || len(view.Edges) != 1 || view.Edges[0].Kind != "web-terminal" || len(view.Edges[0].SignerProof) == 0 {

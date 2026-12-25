@@ -106,10 +106,11 @@ const passkeyRootLabel = "Passkey"
 // PasskeyRootLinkRequest and ChainRootRequest):
 //   - {passkeyRoot, link}: the first CLI key of a passkey account, linked by the passkey itself (D6).
 //   - {chainRoot}: a signed passkey root document from the dashboard's 簽名裝置 page.
-//   - {kind, label, publicKey, link}: any later link, or a first-use root for an account without a passkey.
+//   - {kind, label, publicKey, link}: any later link, signed by a key of the chain or, for a Passkey, by Portal
+//     (PROTOCOL.md 12.36).
 //
 // The link documents are verified by pkg/policy against the caller's chain; the server only stores what
-// the chain key signed.
+// that key signed.
 func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		Kind         string           `json:"kind"`
@@ -153,8 +154,8 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -165,8 +166,7 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return err
 		}
-		root := len(rows) == 0
-		if root {
+		if len(rows) == 0 {
 			// Every chain root is a Passkey (PROTOCOL.md 12.1c, M3, user decision 2026-12-09). A CLI key never roots
 			// a chain, with or without a Passkey on the account: the passkey roots the chain (the {passkeyRoot, link}
 			// or {chainRoot} bodies), and an account without one must register a Passkey first.
@@ -182,79 +182,21 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if link.NewKey.PublicKey != body.PublicKey && policy.EncodeBase64URL(pub) != link.NewKey.PublicKey {
 			return unprocessable("key_mismatch", "publicKey differs from the signed link")
 		}
+		if linkKind(link) != body.Kind {
+			return unprocessable("device_key_kind", "the signed link adds a different kind of key")
+		}
 		if link.Label != body.Label {
 			return unprocessable("label_mismatch", "label differs from the signed link")
 		}
-		var signedBy uuid.NullUUID
-		var signature []byte
-		if len(rows) > 0 {
-			signerKeyID := env.Signatures[0].KeyID
-			found := false
-			for _, k := range rows {
-				if !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signerKeyID {
-					signedBy = uuid.NullUUID{UUID: k.ID, Valid: true}
-					found = true
-					break
-				}
-			}
-			if !found {
-				return unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
-			}
-			signature, err = policy.DecodeBase64URL(env.Signatures[0].Signature)
-			if err != nil {
-				signature, err = policy.DecodeBase64URL(env.Signatures[0].Signature)
-				if err != nil {
-					return unprocessable("signature_encoding", "signature is not base64url")
-				}
-			}
-		}
-		linkRaw, err := chainentry.Entry(env)
-		if err != nil {
-			return internalErr(err)
-		}
-		arg := db.InsertDeviceKeyParams{
-			UserID:       p.UserID,
-			Kind:         body.Kind,
-			PublicKey:    pub,
-			Label:        body.Label,
-			SignedByID:   signedBy,
-			Signature:    signature,
-			ChainSeq:     int32(link.ChainSeq), //nolint:gosec // values bounded by validation or by the database type
-			LinkEnvelope: linkRaw,
-		}
+		var credentialID []byte
 		if body.CredentialID != "" {
-			cid, err := policy.DecodeBase64URL(body.CredentialID)
-			if err != nil {
+			if credentialID, err = policy.DecodeBase64URL(body.CredentialID); err != nil {
 				return unprocessable("credential_id", "credentialId must be base64url")
 			}
-			arg.CredentialID = cid
 		}
-		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "device_key_revoked"); err != nil {
-			return err
-		}
-		key, err := q.InsertDeviceKey(ctx, arg)
+		key, err := s.insertLink(ctx, q, p, rows, env, link, credentialID)
 		if err != nil {
-			if isUniqueViolation(err) {
-				return conflict("device_key_duplicate", "this key is already in the chain")
-			}
-			return internalErr(err)
-		}
-		if _, err := store.AppendFeed(ctx, q, "user_chain", nil, map[string]any{
-			"userId": p.UserID.String(), "deviceKeyId": key.ID.String(), "keyId": policy.KeyIDFor(key.PublicKey),
-			"kind": key.Kind, "publicKey": policy.EncodeBase64URL(key.PublicKey), "chainSeq": key.ChainSeq, "revoked": false,
-		}); err != nil {
-			return internalErr(err)
-		}
-		if err := s.audit(ctx, q, p.UserID, nil, "device_key.added", key.Kind, map[string]any{"chainSeq": key.ChainSeq}); err != nil {
 			return err
-		}
-		if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
-			return err
-		}
-		if root {
-			if err := s.recordChainCreated(ctx, q, p.UserID, key, "first_use", key.Label); err != nil {
-				return err
-			}
 		}
 		out = deviceKeyJSON(key)
 		return nil
@@ -266,14 +208,82 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 	writeJSON(w, http.StatusCreated, out)
 }
 
-// requirePasskeyRegistered refuses a passkey that Portal does not list as a signing-capable passkey of the
-// caller (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). A key ID is sha256: plus the hex SHA-256 of the COSE_Key
-// bytes, as stored. A missing list is empty, so nothing is accepted until Portal sends it.
-func requirePasskeyRegistered(p principal, cose []byte) error {
-	if slices.Contains(p.PasskeyKeyIDs, policy.KeyIDFor(cose)) {
-		return nil
+// linkKind is the stored kind of the key that a link adds.
+func linkKind(link policy.DeviceLink) string {
+	switch {
+	case link.Kind == policy.KindMachine:
+		return "MACHINE"
+	case link.NewKey.Type == policy.KeyTypeWebAuthn:
+		return "PASSKEY"
 	}
-	return unprocessable("passkey_not_registered", "this passkey is not registered to the account for signing")
+	return "CLI"
+}
+
+// insertLink stores a link that the caller's chain accepted, and feeds and audits the key it adds. rows is that chain.
+// Every link except a MACHINE link is stored here, so no route can skip these checks.
+func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope, link policy.DeviceLink, credentialID []byte) (db.UserDeviceKey, error) {
+	pub, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
+	if err != nil {
+		return db.UserDeviceKey{}, unprocessable("key_invalid", "the signed link names a key that is not base64url")
+	}
+	if err := requireBoundRoot(ctx, q, p.UserID, rows); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	kind := linkKind(link)
+	if kind == "PASSKEY" {
+		// A signature has no end date, a registration has: a signed link may be older than the removal of its Passkey.
+		if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
+			return db.UserDeviceKey{}, err
+		}
+	}
+	signedBy, signature, err := linkSigner(ctx, q, p.UserID, env)
+	if err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	if err := refuseRevokedKey(ctx, q, p.UserID, pub, "device_key_revoked"); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	entry, err := chainentry.Entry(env)
+	if err != nil {
+		return db.UserDeviceKey{}, internalErr(err)
+	}
+	key, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
+		UserID: p.UserID, Kind: kind, PublicKey: pub, CredentialID: credentialID, Label: link.Label,
+		SignedByID: signedBy, Signature: signature,
+		ChainSeq:     int32(link.ChainSeq), //nolint:gosec // chain positions are small
+		LinkEnvelope: entry,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return db.UserDeviceKey{}, conflict("device_key_duplicate", "this key is already in the chain")
+		}
+		return db.UserDeviceKey{}, internalErr(err)
+	}
+	if err := s.recordKeyAdded(ctx, q, p.UserID, key); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	return key, nil
+}
+
+// linkSigner returns the row of the key that signed a link member's chain accepted, and its signature. A link that Portal
+// signed has no such row: Portal's key is not in the chain (PROTOCOL.md 12.36).
+func linkSigner(ctx context.Context, q *db.Queries, member uuid.UUID, env policy.Envelope) (uuid.NullUUID, []byte, error) {
+	sig := env.Signatures[0]
+	signature, err := policy.DecodeBase64URL(sig.Signature)
+	if err != nil {
+		return uuid.NullUUID{}, nil, unprocessable("signature_encoding", "signature is not base64url")
+	}
+	if sig.Type == policy.SignaturePortal {
+		return uuid.NullUUID{}, signature, nil
+	}
+	key, err := requireNewSignature(ctx, q, member, env, unprocessable("signer_not_in_chain", "the signing key is not an active chain key"))
+	if err != nil {
+		return uuid.NullUUID{}, nil, err
+	}
+	return uuid.NullUUID{UUID: key.ID, Valid: true}, signature, nil
 }
 
 // present reports whether a raw JSON member is set (absent and null both count as not set).
@@ -305,10 +315,6 @@ func (s *Server) createPasskeyRootLink(w http.ResponseWriter, r *http.Request, p
 		s.fail(w, unprocessable("key_invalid", "passkeyRoot.publicKey must be base64url"))
 		return
 	}
-	if err := requirePasskeyRegistered(p, pub); err != nil {
-		s.fail(w, err)
-		return
-	}
 	rootEnv, err := policy.PasskeyRootDescriptor(p.UserID.String(), cid, pub)
 	if err != nil {
 		s.fail(w, rejectPolicy(err))
@@ -326,8 +332,8 @@ func (s *Server) createPasskeyRootLink(w http.ResponseWriter, r *http.Request, p
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -371,8 +377,8 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		rows, err := q.ListDeviceKeysForUser(ctx, p.UserID)
 		if err != nil {
@@ -389,7 +395,7 @@ func (s *Server) createChainRoot(w http.ResponseWriter, r *http.Request, p princ
 		if err != nil {
 			return unprocessable("key_invalid", "chain root publicKey must be base64url")
 		}
-		if err := requirePasskeyRegistered(p, cose); err != nil {
+		if err := requirePasskeyRegistered(ctx, q, p.UserID, cose); err != nil {
 			return err
 		}
 		issued := doc.IssuedAt.Time
@@ -512,6 +518,10 @@ func (s *Server) revokeDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
+		// The lock comes first: a link that the key signs at the same time is either in the plan or refused.
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
+		}
 		key, err := q.GetDeviceKey(ctx, id)
 		if err != nil {
 			if noRows(err) {
@@ -573,11 +583,7 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	if len(raw) == 0 {
 		return nil, unprocessable("revocation_documents_required", "every revoked key needs a signed hsulab.key-revocation/1 document (GET revoke-preview lists them)")
 	}
-	admins, err := s.trustedAdmins(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	pins, err := s.revocationPins(ctx, q, userID, rows)
+	own, admins, err := s.revocationPins(ctx, q, userID, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -591,9 +597,9 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", "document: "+err.Error())
 		}
-		doc, err := s.policyVerifier().VerifyKeyRevocation(env, adminUserIDs(admins), pins)
+		doc, err := s.verifyRevocationDocument(ctx, q, env, own, admins)
 		if err != nil {
-			return nil, unprocessable("revocation_document_invalid", err.Error())
+			return nil, err
 		}
 		if doc.UserID != userID.String() {
 			return nil, unprocessable("revocation_document_invalid", "the document is for another user")
@@ -624,44 +630,65 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	return out, nil
 }
 
-// revocationPins are the chains a revocation document may be signed by (VerifyKeyRevocation's userPins): the user's own
-// chain root (the self path) and the Passkey chains of the trusted administrators (the administrator path).
-func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) ([]policy.SignerChain, error) {
-	var pins []policy.SignerChain
-	if root, ok := chainRootKeyID(rows); ok {
-		pins = append(pins, policy.SignerChain{UserID: userID.String(), RootKeyID: root})
-	}
-	admins, err := s.trustedPins(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range admins {
-		if p.UserID != userID.String() {
-			pins = append(pins, p)
+// verifyRevocationDocument verifies one revocation document and that its signer may sign now. One key may be in several
+// chains, so the first chain that proves the signature, the user's own before the administrators', names the member whose
+// revocations and Passkeys decide.
+func (s *Server) verifyRevocationDocument(ctx context.Context, q *db.Queries, env policy.Envelope, own, admins []policy.SignerChain) (policy.KeyRevocation, error) {
+	verifier := s.policyVerifier()
+	reason := unprocessable("revocation_document_invalid", "no chain can sign this revocation")
+	for i, pin := range slices.Concat(own, admins) {
+		pins, signer := []policy.SignerChain{pin}, uuid.MustParse(pin.UserID)
+		doc, err := verifier.VerifyKeyRevocation(env, map[string]bool{pin.UserID: i >= len(own)}, pins)
+		if err != nil {
+			reason = unprocessable("revocation_document_invalid", err.Error())
+			continue
 		}
+		revoked, err := revokedSignerKeys(ctx, q, pins)
+		if err != nil {
+			return policy.KeyRevocation{}, err
+		}
+		if _, err := verifier.VerifySigners(env, pins, revoked); err != nil {
+			return policy.KeyRevocation{}, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked: "+err.Error())
+		}
+		_, err = requireNewSignature(ctx, q, signer, env, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked"))
+		return doc, err
 	}
-	return pins, nil
+	return policy.KeyRevocation{}, reason
 }
 
-// revocationDocuments is what a client signs to revoke a key (with alsoRemoveApproved, the devices it approved too): one
-// hsulab.key-revocation/1 document per key of the plan, all at the plan's position. Each envelope carries the user's chain
-// as its one chain proof, which the position is checked against (protocol v0.9).
-func (s *Server) revocationDocuments(key db.UserDeviceKey, rows []db.UserDeviceKey, alsoRemove bool) (map[string]any, error) {
-	plan, seq, head, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: alsoRemove})
-	if err != nil {
-		return nil, internalErr(err)
+// revocationPins are the chains a revocation document may be signed by: own is the user's chain root (the self path), and
+// admins are the Passkey chains of the other trusted administrators (the administrator path).
+func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) (own, admins []policy.SignerChain, err error) {
+	if root, ok := chainRootKeyID(rows); ok {
+		own = append(own, policy.SignerChain{UserID: userID.String(), RootKeyID: root})
 	}
+	pins, err := s.trustedPins(ctx, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range pins {
+		if p.UserID != userID.String() {
+			admins = append(admins, p)
+		}
+	}
+	return own, admins, nil
+}
+
+// revocationDocuments is what a client signs to revoke the keys of plan (devicechain.Plan): one hsulab.key-revocation/1
+// document per key, all at the plan's position, which is seq and head. rows is the user's whole chain: each envelope
+// carries it as its one chain proof, which the position is checked against (protocol v0.9).
+func (s *Server) revocationDocuments(userID uuid.UUID, rows, plan []db.UserDeviceKey, seq uint64, head string) (map[string]any, error) {
 	issued := policy.NewTimestamp(s.now())
 	docs := make([]map[string]any, 0, len(plan))
 	for _, k := range plan {
 		docs = append(docs, map[string]any{"keyId": policy.KeyIDFor(k.PublicKey), "document": policy.KeyRevocation{
-			Type: policy.TypeKeyRevocation, UserID: key.UserID.String(), KeyID: policy.KeyIDFor(k.PublicKey),
+			Type: policy.TypeKeyRevocation, UserID: userID.String(), KeyID: policy.KeyIDFor(k.PublicKey),
 			RevokedAtChainSeq: seq, RevokedAtHeadHash: head, IssuedAt: issued,
 		}})
 	}
-	links, err := chainLinks(rows)
+	links, err := devicechain.Links(rows)
 	if err != nil {
-		return nil, err
+		return nil, internalErr(err)
 	}
 	return map[string]any{
 		"revokedAtChainSeq": seq, "revokedAtHeadHash": head,
@@ -733,7 +760,10 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 	}
 	var grants []map[string]any
 	for _, kid := range all {
-		gs, err := q.ListActiveGrantsIntroducedBy(ctx, pgtype.Text{String: policy.KeyIDFor(keyPublic(rows, kid)), Valid: true})
+		gs, err := q.ListActiveGrantsIntroducedBy(ctx, db.ListActiveGrantsIntroducedByParams{
+			IntroducedByUserID: uuid.NullUUID{UUID: p.UserID, Valid: true},
+			IntroducedByKeyID:  pgtype.Text{String: policy.KeyIDFor(keyPublic(rows, kid)), Valid: true},
+		})
 		if err != nil {
 			s.fail(w, internalErr(err))
 			return
@@ -745,13 +775,25 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 			})
 		}
 	}
-	docs, err := s.revocationDocuments(key, rows, r.URL.Query().Get("alsoRemoveApproved") == "true")
+	// The documents and the closing connections come from one plan, so the person signs for what they were shown.
+	plan, seq, head, err := devicechain.Plan(rows, key, revokeOptions{AlsoRemoveApproved: r.URL.Query().Get("alsoRemoveApproved") == "true"})
+	if err != nil {
+		s.fail(w, internalErr(err))
+		return
+	}
+	docs, err := s.revocationDocuments(p.UserID, rows, plan, seq, head)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	connections, err := meshConnections(ctx, q, p.UserID, plan)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	out := map[string]any{
 		"keyId": policy.KeyIDFor(key.PublicKey), "approvedDevices": approved, "grants": grants,
+		"connections": connections,
 	}
 	for k, v := range docs {
 		out[k] = v
@@ -793,13 +835,4 @@ func (s *Server) checkIssuedAtRecent(issued time.Time) error {
 		return unprocessable("issued_at_not_recent", "the document's issuedAt must be at most 2 minutes old and at most 30 seconds ahead of Connect's clock")
 	}
 	return nil
-}
-
-// adminUserIDs returns the trusted administrator set as the user IDs VerifyKeyRevocation takes.
-func adminUserIDs(admins map[uuid.UUID]bool) map[string]bool {
-	out := make(map[string]bool, len(admins))
-	for id := range admins {
-		out[id.String()] = true
-	}
-	return out
 }

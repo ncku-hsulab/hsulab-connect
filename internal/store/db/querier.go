@@ -182,9 +182,10 @@ type Querier interface {
 	ListActiveAccessChanges(ctx context.Context) ([]AccessChange, error)
 	// Administrators for lab signers: admin and ACTIVE in the directory mirror (I2 questions).
 	ListActiveAdminUsers(ctx context.Context) ([]DirectoryUser, error)
-	// Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay).
+	// Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay), in the order they were added:
+	// the relay takes a key that several members list for the first of them.
 	ListActiveCLIDeviceKeys(ctx context.Context) ([]UserDeviceKey, error)
-	// Grants bound to a device key, or introduced (signed) by it, that are still in force.
+	// Grants bound to a member's device key, or introduced (signed) by the member with it, that are still in force.
 	ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg ListActiveGrantsBoundOrSignedByKeyParams) ([]MachineGrant, error)
 	// Active grants a user holds directly (used when the user is disabled or deleted).
 	ListActiveGrantsForGrantee(ctx context.Context, userID uuid.NullUUID) ([]MachineGrant, error)
@@ -192,8 +193,9 @@ type Querier interface {
 	ListActiveGrantsForMachineAndGrantee(ctx context.Context, arg ListActiveGrantsForMachineAndGranteeParams) ([]MachineGrant, error)
 	// Active role grants for any of the given directory role IDs (membership from the directory mirror).
 	ListActiveGrantsForRoles(ctx context.Context, roleIds []uuid.UUID) ([]MachineGrant, error)
-	// Still-valid grants that a policy signer introduced (for the revocation preview).
-	ListActiveGrantsIntroducedBy(ctx context.Context, introducedByKeyID pgtype.Text) ([]MachineGrant, error)
+	// Still-valid grants that a member signed into a policy with one key. Another member's grants never count, even when both
+	// members use the key.
+	ListActiveGrantsIntroducedBy(ctx context.Context, arg ListActiveGrantsIntroducedByParams) ([]MachineGrant, error)
 	ListActiveLocalAccountsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineLocalAccount, error)
 	// The policy reductions of a machine still in force, in the order they were made.
 	ListActiveReductionsForMachine(ctx context.Context, machineID uuid.UUID) ([]AccessChange, error)
@@ -266,17 +268,21 @@ type Querier interface {
 	ListMachineSummaries(ctx context.Context, arg ListMachineSummariesParams) ([]ListMachineSummariesRow, error)
 	ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error)
 	ListMeshGroups(ctx context.Context) ([]MeshGroup, error)
+	// The newest connection rules of each personal machine of one owner.
+	ListMeshHeadsForOwner(ctx context.Context, ownerUserID uuid.UUID) ([]ListMeshHeadsForOwnerRow, error)
 	// One person's open rows of a kind, newest first.
 	ListOpenPendingDecisions(ctx context.Context, arg ListOpenPendingDecisionsParams) ([]PendingDecision, error)
 	ListPendingCommandMachines(ctx context.Context) ([]Machine, error)
 	// One person's rows of a kind in any state, newest first.
 	ListPendingDecisionsOf(ctx context.Context, arg ListPendingDecisionsOfParams) ([]PendingDecision, error)
 	ListPolicyVersions(ctx context.Context, arg ListPolicyVersionsParams) ([]MachinePolicyVersion, error)
+	// The versions a machine missed while it was offline, oldest first (GET /internal/policy-versions).
+	ListPolicyVersionsAfter(ctx context.Context, arg ListPolicyVersionsAfterParams) ([]ListPolicyVersionsAfterRow, error)
 	// Snapshot: the feed item of every removal still queued and inside its window (PROTOCOL.md 12.1a, T-B3
 	// follow-ups). The item carries the signed envelope, so a relay restart rebuilds the queue from current state.
 	ListQueuedAccountRemovalFeedItems(ctx context.Context) ([]ListQueuedAccountRemovalFeedItemsRow, error)
-	// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
-	// key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
+	// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse
+	// these for the user, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
 	ListRetiredDeviceKeys(ctx context.Context, userID uuid.UUID) ([][]byte, error)
 	// Revoked device keys (carried-over rows are not revocations, see CarryDeviceKey), in chain order per user.
 	ListRevokedDeviceKeys(ctx context.Context) ([]UserDeviceKey, error)
@@ -314,7 +320,8 @@ type Querier interface {
 	// Lookup starts at either the caller's grants or the caller's directory
 	// principal. Never expand policies to search for a user or a role.
 	MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]MeshNeighborEdgesRow, error)
-	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error)
+	// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.35).
+	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]UserDeviceKey, error)
 	MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID) ([]MeshNeighborNodesRow, error)
 	MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error)
 	MeshScopeChanged(ctx context.Context, machineID uuid.UUID) (bool, error)

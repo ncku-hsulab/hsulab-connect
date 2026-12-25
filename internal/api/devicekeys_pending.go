@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
@@ -47,46 +46,19 @@ func pendingStatus(req pending.DeviceLink, now time.Time) string {
 	return pendingStatusPending
 }
 
-// expectedLinkPayload is the canonical device link that the signer must sign for req under the current chain: the
-// chain head and chainSeq come from rows, and the new key, label and Noise key come from the request. An empty
-// chain is linked at chainSeq 1 with an empty prevHash, after the passkey root.
-func expectedLinkPayload(userID string, rows []db.UserDeviceKey, req pending.DeviceLink) ([]byte, error) {
-	seq := uint64(len(rows))
-	prev := ""
-	if len(rows) == 0 {
-		seq = 1
-	} else {
-		last, err := policy.DecodeEnvelope(rows[len(rows)-1].LinkEnvelope)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		raw, err := policy.DecodeBase64URL(last.Payload)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		// A MACHINE row is an approval bundle: its head is the hash of the MACHINE link it embeds (PROTOCOL.md 12.1a).
-		if prev, err = policy.ChainEntryHash(raw); err != nil {
-			return nil, internalErr(err)
-		}
+// expectedLink is the device link that the signer must sign for req under the current chain. The new key, label and
+// Noise key come from the request.
+func expectedLink(chain policy.DeviceChain, req pending.DeviceLink) policy.DeviceLink {
+	key := policy.SignerRef{
+		KeyID: policy.KeyIDFor(req.PublicKey), Type: policy.KeyTypeEd25519,
+		PublicKey: policy.EncodeBase64URL(req.PublicKey), Label: req.Label,
 	}
-	link := policy.DeviceLink{
-		Type: policy.TypeDeviceLink, UserID: userID, ChainSeq: seq, PrevHash: prev,
-		NewKey: policy.SignerRef{
-			KeyID: policy.KeyIDFor(req.PublicKey), Type: policy.KeyTypeEd25519,
-			PublicKey: policy.EncodeBase64URL(req.PublicKey), Label: req.Label,
-		},
-		NoiseKey: policy.EncodeBase64URL(req.NoiseKey), Label: req.Label,
-	}
-	// A passkey joins without a Noise key: passkeys never take part in Noise (Q4).
 	if req.Kind == pendingKindPasskey {
-		link.NewKey.Type = policy.KeyTypeWebAuthn
-		link.NoiseKey = ""
+		// A passkey joins without a Noise key: passkeys never take part in Noise (Q4).
+		key.Type = policy.KeyTypeWebAuthn
+		return nextLink(chain, key, "")
 	}
-	out, err := jcs.Marshal(link)
-	if err != nil {
-		return nil, internalErr(err)
-	}
-	return out, nil
+	return nextLink(chain, key, policy.EncodeBase64URL(req.NoiseKey))
 }
 
 // createPendingLink handles POST /device-keys/pending {publicKey, noiseKey, label} for a CLI key, or
@@ -168,7 +140,7 @@ func (s *Server) createPendingPasskeyLink(w http.ResponseWriter, r *http.Request
 		s.fail(w, unprocessable("device_key_label", "label must be 1..80 characters with no control characters"))
 		return
 	}
-	if err := requirePasskeyRegistered(p, cose); err != nil {
+	if err := requirePasskeyRegistered(r.Context(), s.st.Queries(), p.UserID, cose); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -304,33 +276,27 @@ func (s *Server) getPendingLink(w http.ResponseWriter, r *http.Request, p princi
 			s.fail(w, internalErr(err))
 			return
 		}
-		payload, err := expectedLinkPayload(p.UserID.String(), rows, req)
+		chain, err := s.chainOf(ctx, rows, p.UserID.String())
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
+		link := expectedLink(chain, req)
+		payload, err := jcs.Marshal(link)
+		if err != nil {
+			s.fail(w, internalErr(err))
+			return
+		}
 		out["draft"] = map[string]any{
 			"userId":     p.UserID.String(),
-			"chainSeq":   uint64(max(len(rows), 1)),
-			"prevHash":   prevHashOf(payload, rows),
+			"chainSeq":   link.ChainSeq,
+			"prevHash":   link.PrevHash,
 			"emptyChain": len(rows) == 0,
 			"payload":    policy.EncodeBase64URL(payload),
 			"challenge":  policy.HashBase64URL(payload),
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// prevHashOf returns the prevHash of an expected link: empty for an empty chain, else the hash of the chain head.
-func prevHashOf(payload []byte, rows []db.UserDeviceKey) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	var link struct {
-		PrevHash string `json:"prevHash"`
-	}
-	_ = json.Unmarshal(payload, &link)
-	return link.PrevHash
 }
 
 // linkPendingDevice handles POST /device-keys/pending/{code}/link {link, passkeyRoot?}. The link must be the
@@ -365,8 +331,8 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 	ctx := r.Context()
 	var out map[string]any
 	err = s.st.InTx(ctx, func(q *db.Queries) error {
-		if err := q.LockDeviceChain(ctx, p.UserID.String()); err != nil {
-			return internalErr(err)
+		if err := lockOwnChain(ctx, q, p); err != nil {
+			return err
 		}
 		code, ok := normalizeCode(r.PathValue("code"))
 		if !ok {
@@ -395,9 +361,13 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 		if err != nil {
 			return internalErr(err)
 		}
-		expected, err := expectedLinkPayload(p.UserID.String(), rows, req)
+		chain, err := s.chainOf(ctx, rows, p.UserID.String())
 		if err != nil {
 			return err
+		}
+		expected, err := jcs.Marshal(expectedLink(chain, req))
+		if err != nil {
+			return internalErr(err)
 		}
 		if !bytes.Equal(expected, mustDecodeB64(env.Payload)) {
 			return unprocessable("link_mismatch", "the signed link is not the link for this request; sign the draft that the server returned")
@@ -429,7 +399,7 @@ func (s *Server) linkPendingDevice(w http.ResponseWriter, r *http.Request, p pri
 			if body.PasskeyRoot != nil {
 				return conflict("chain_exists", "the chain already has a root; post the link without passkeyRoot")
 			}
-			key, err = s.storeChainLink(ctx, q, p, rows, env, req)
+			key, err = s.storeChainLink(ctx, q, p, rows, chain, env, req)
 			if err != nil {
 				return err
 			}
@@ -474,90 +444,30 @@ func decodePasskeyRoot(root passkeyRootBody) (cid, pub []byte, err error) {
 	return cid, pub, nil
 }
 
-// storeChainLink verifies env as the next link of a chain that exists and stores its CLI key. It runs inside
-// the caller's transaction, with the chain locked.
-func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope, req pending.DeviceLink) (db.UserDeviceKey, error) {
-	chain, err := s.chainOf(ctx, rows, p.UserID.String())
-	if err != nil {
-		return db.UserDeviceKey{}, err
-	}
+// storeChainLink verifies env as the next link of a chain that exists and stores the key that req asked for. chain is the
+// replay of rows. It runs inside the caller's transaction, with the chain locked.
+func (s *Server) storeChainLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, chain policy.DeviceChain, env policy.Envelope, req pending.DeviceLink) (db.UserDeviceKey, error) {
 	link, _, err := chain.AcceptLink(env, s.policyVerifier())
 	if err != nil {
 		return db.UserDeviceKey{}, rejectPolicy(err)
 	}
-	kind, wantType := "CLI", policy.KeyTypeEd25519
-	if req.Kind == pendingKindPasskey {
-		kind, wantType = "PASSKEY", policy.KeyTypeWebAuthn
-		// The passkey must still be registered to the account when the link is signed, not only when it was asked for.
-		if err := requirePasskeyRegistered(p, req.PublicKey); err != nil {
-			return db.UserDeviceKey{}, err
-		}
-	}
-	if link.NewKey.Type != wantType {
+	if linkKind(link) != req.Kind {
 		return db.UserDeviceKey{}, unprocessable("device_key_kind", "the signed link adds a different kind of key than the request")
 	}
 	if !validDeviceLabel(link.Label) {
 		return db.UserDeviceKey{}, unprocessable("device_key_label", "label must be 1..80 characters with no control characters")
 	}
-	newKey, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
-	if err != nil {
-		return db.UserDeviceKey{}, unprocessable("key_invalid", "the signed link names a key that is not base64url")
-	}
-	signerKeyID := env.Signatures[0].KeyID
-	var signedBy uuid.NullUUID
-	for _, k := range rows {
-		if !k.RevokedAt.Valid && policy.KeyIDFor(k.PublicKey) == signerKeyID {
-			signedBy = uuid.NullUUID{UUID: k.ID, Valid: true}
-			break
-		}
-	}
-	if !signedBy.Valid {
-		return db.UserDeviceKey{}, unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
-	}
-	sig, err := policy.DecodeBase64URL(env.Signatures[0].Signature)
-	if err != nil {
-		return db.UserDeviceKey{}, unprocessable("signature_encoding", "signature is not base64url")
-	}
-	canonical, err := chainentry.Entry(env)
-	if err != nil {
-		return db.UserDeviceKey{}, internalErr(err)
-	}
-	if err := refuseRevokedKey(ctx, q, p.UserID, newKey, "device_key_revoked"); err != nil {
-		return db.UserDeviceKey{}, err
-	}
-	key, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
-		UserID: p.UserID, Kind: kind, PublicKey: newKey, CredentialID: req.CredentialID, Label: link.Label,
-		SignedByID: signedBy, Signature: sig,
-		ChainSeq:     int32(link.ChainSeq), //nolint:gosec // chain positions are small
-		LinkEnvelope: canonical,
-	})
-	if err != nil {
-		if isUniqueViolation(err) {
-			return db.UserDeviceKey{}, conflict("device_key_duplicate", "this key is already in the chain")
-		}
-		return db.UserDeviceKey{}, internalErr(err)
-	}
-	if err := s.recordKeyAdded(ctx, q, p.UserID, key); err != nil {
-		return db.UserDeviceKey{}, err
-	}
-	if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
-		return db.UserDeviceKey{}, err
-	}
-	return key, nil
+	return s.insertLink(ctx, q, p, rows, env, link, req.CredentialID)
 }
 
 // storePasskeyRootLink verifies env as the first CLI link of an empty chain, signed by the passkey (cid, pub) whose
 // implicit root is rootEnv. It stores the root at chainSeq 0 and the CLI key at chainSeq 1 and queues the chain
 // notice. The caller's transaction holds the chain lock.
 func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p principal, rootEnv policy.Envelope, cid, pub []byte, env policy.Envelope) (db.UserDeviceKey, error) {
-	if err := requirePasskeyRegistered(p, pub); err != nil {
+	if err := requirePasskeyRegistered(ctx, q, p.UserID, pub); err != nil {
 		return db.UserDeviceKey{}, err
 	}
 	rootRaw, err := chainentry.Entry(rootEnv)
-	if err != nil {
-		return db.UserDeviceKey{}, internalErr(err)
-	}
-	linkCanonical, err := chainentry.Entry(env)
 	if err != nil {
 		return db.UserDeviceKey{}, internalErr(err)
 	}
@@ -576,14 +486,6 @@ func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p prin
 	if !validDeviceLabel(link.Label) {
 		return db.UserDeviceKey{}, unprocessable("device_key_label", "label must be 1..80 characters with no control characters")
 	}
-	newKey, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
-	if err != nil {
-		return db.UserDeviceKey{}, unprocessable("key_invalid", "the signed link names a key that is not base64url")
-	}
-	sig, err := policy.DecodeBase64URL(env.Signatures[0].Signature)
-	if err != nil {
-		return db.UserDeviceKey{}, unprocessable("signature_encoding", "signature is not base64url")
-	}
 	rootRow, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
 		UserID: p.UserID, Kind: "PASSKEY", PublicKey: pub, CredentialID: cid, Label: passkeyRootLabel,
 		ChainSeq: 0, LinkEnvelope: rootRaw,
@@ -594,28 +496,14 @@ func (s *Server) storePasskeyRootLink(ctx context.Context, q *db.Queries, p prin
 		}
 		return db.UserDeviceKey{}, internalErr(err)
 	}
-	linkRow, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
-		UserID: p.UserID, Kind: "CLI", PublicKey: newKey, Label: link.Label,
-		SignedByID: uuid.NullUUID{UUID: rootRow.ID, Valid: true}, Signature: sig,
-		ChainSeq:     int32(link.ChainSeq), //nolint:gosec // chain positions are small
-		LinkEnvelope: linkCanonical,
-	})
-	if err != nil {
-		if isUniqueViolation(err) {
-			return db.UserDeviceKey{}, conflict("device_key_duplicate", "this key is already in the chain")
-		}
-		return db.UserDeviceKey{}, internalErr(err)
-	}
 	if err := s.recordKeyAdded(ctx, q, p.UserID, rootRow); err != nil {
 		return db.UserDeviceKey{}, err
 	}
-	if err := s.recordKeyAdded(ctx, q, p.UserID, linkRow); err != nil {
+	linkRow, err := s.insertLink(ctx, q, p, []db.UserDeviceKey{rootRow}, env, link, nil)
+	if err != nil {
 		return db.UserDeviceKey{}, err
 	}
 	if err := s.recordChainCreated(ctx, q, p.UserID, rootRow, "passkey", link.Label); err != nil {
-		return db.UserDeviceKey{}, err
-	}
-	if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
 		return db.UserDeviceKey{}, err
 	}
 	return linkRow, nil

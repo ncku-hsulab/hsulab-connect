@@ -126,6 +126,8 @@ type fakeFeed struct {
 	snapshotUpTo int
 	// feedAfter records the after= value of every feed request.
 	feedAfter []uint64
+	// failPolicyVersions makes the next GET /internal/policy-versions fail.
+	failPolicyVersions atomic.Bool
 	// views are the AccessViews GET /internal/access-views answers, by owner.
 	views map[string]map[string]any
 }
@@ -154,6 +156,32 @@ func (f *fakeFeed) serveViews(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"views": out})
+}
+
+// servePolicyVersions answers GET /internal/policy-versions from the policy items, two at a time.
+func (f *fakeFeed) servePolicyVersions(w http.ResponseWriter, r *http.Request) {
+	if f.failPolicyVersions.CompareAndSwap(true, false) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	type policyItem struct {
+		Kind      string `json:"kind"`
+		MachineID string `json:"machineId"`
+		Version   uint64 `json:"version"`
+		Envelope  string `json:"envelope"`
+	}
+	out := []map[string]any{}
+	f.mu.Lock()
+	for _, raw := range f.items {
+		var it policyItem
+		if json.Unmarshal(raw, &it) == nil && it.Kind == "policy" && it.MachineID == r.URL.Query().Get("machine") && it.Version > after && len(out) < 2 {
+			out = append(out, map[string]any{"version": it.Version, "envelope": it.Envelope})
+		}
+	}
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"versions": out})
 }
 
 // serveSnapshot answers GET /internal/snapshot with the first snapshotUpTo items.
@@ -191,6 +219,10 @@ func (f *fakeFeed) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/internal/access-views" {
 		f.serveViews(w, r)
+		return
+	}
+	if r.URL.Path == "/internal/policy-versions" {
+		f.servePolicyVersions(w, r)
 		return
 	}
 	if r.Method == http.MethodPost {

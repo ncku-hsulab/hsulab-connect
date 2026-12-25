@@ -150,7 +150,7 @@ type edgeStateTarget struct {
 
 func projectEdgeState(kind string, targets []edgeStateTarget, keys []db.TerminalKey, changes []db.AccessChange, now time.Time) (EdgeState, error) {
 	out := EdgeState{Machines: []EdgeMachine{}, Routes: []EdgeRoute{}, TerminalKeys: []json.RawMessage{}, Changes: []json.RawMessage{}}
-	scope := terminalScope{machines: make(map[string]bool), users: make(map[string]bool), keys: make(map[string]bool), pairs: make(map[[2]string]bool)}
+	scope := terminalScope{machines: make(map[string]bool), users: make(map[string]bool), keys: make(map[[2]string]bool), pairs: make(map[[2]string]bool)}
 	// neighborFromHead has matched the signed card, including the owner's
 	// identity and key ID, to this transaction's directory row.
 	for _, target := range targets {
@@ -186,7 +186,7 @@ func projectEdgeState(kind string, targets []edgeStateTarget, keys []db.Terminal
 			continue
 		}
 		scope.users[u] = true
-		scope.keys[k.KeyID] = true
+		scope.keys[[2]string{u, k.KeyID}] = true
 		scope.pairs[[2]string{m, u}] = true
 		item := TerminalKeyItem(k)
 		// The edge consumes full replacements. Global feed progress must
@@ -218,8 +218,9 @@ func projectEdgeState(kind string, targets []edgeStateTarget, keys []db.Terminal
 }
 
 type terminalScope struct {
-	machines, users, keys map[string]bool
-	pairs                 map[[2]string]bool
+	machines, users map[string]bool
+	keys            map[[2]string]bool // user and key ID
+	pairs           map[[2]string]bool // machine and user
 }
 
 func (s terminalScope) includes(row db.AccessChange) bool {
@@ -228,7 +229,7 @@ func (s terminalScope) includes(row db.AccessChange) bool {
 	case accesschange.KindUserDisabled, accesschange.KindAdminRemoved:
 		return row.UserID.Valid && s.users[u]
 	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
-		return row.KeyID.Valid && s.keys[row.KeyID.String]
+		return row.KeyID.Valid && row.UserID.Valid && s.keys[[2]string{u, row.KeyID.String}]
 	}
 	if !row.MachineID.Valid || !s.machines[m] {
 		return false

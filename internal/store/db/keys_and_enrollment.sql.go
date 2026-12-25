@@ -558,10 +558,11 @@ func (q *Queries) InsertMachineEnrollmentMethodA(ctx context.Context, arg Insert
 }
 
 const listActiveCLIDeviceKeys = `-- name: ListActiveCLIDeviceKeys :many
-SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over, revocation_envelope FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY user_id, chain_generation, chain_seq
+SELECT id, user_id, kind, public_key, credential_id, label, signed_by_id, signature, chain_seq, revoked_at, created_at, link_envelope, revoked_at_chain_seq, chain_generation, carried_over, revocation_envelope FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY created_at, id
 `
 
-// Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay).
+// Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay), in the order they were added:
+// the relay takes a key that several members list for the first of them.
 func (q *Queries) ListActiveCLIDeviceKeys(ctx context.Context) ([]UserDeviceKey, error) {
 	rows, err := q.db.Query(ctx, listActiveCLIDeviceKeys)
 	if err != nil {
@@ -799,8 +800,8 @@ SELECT DISTINCT public_key FROM user_device_keys
 WHERE user_id = $1 AND revoked_at IS NOT NULL AND NOT carried_over
 `
 
-// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
-// key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
+// Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse
+// these for the user, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
 func (q *Queries) ListRetiredDeviceKeys(ctx context.Context, userID uuid.UUID) ([][]byte, error) {
 	rows, err := q.db.Query(ctx, listRetiredDeviceKeys, userID)
 	if err != nil {

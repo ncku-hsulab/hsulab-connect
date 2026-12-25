@@ -29,6 +29,8 @@ import (
 // Request: POST RevocationPath with the bridge credential, body RevocationBody:
 //
 //	{"revocations": [RevocationItem...]}
+//
+// The answer is the one of ChainRootsPath: Portal names each entry it did not store in "refused" and stores the others.
 const RevocationPath = "/api/v1/connect-bridge/revocations"
 
 // ChainRootsPath is Portal's bridge endpoint for each user's current chain root. Connect sends the full set on every flush,
@@ -142,91 +144,136 @@ func (s *Sender) Run(ctx context.Context) {
 	}
 }
 
-// Flush sends the full revocation set and then the chain roots, each when the gate is open. It returns how long to wait
-// before the next try (the gate, or a retry after a failure).
+// Flush sends all signed revocations and then the chain roots, when the gate is open. A set that cannot be read or a body
+// that Portal refuses holds back none of the others (PROTOCOL.md 12.35, rule 10). It returns how long to wait before the
+// next try: 0 when Portal took everything.
 func (s *Sender) Flush(ctx context.Context) time.Duration {
 	now := s.now()
 	if now.Before(s.gate) {
 		return s.gate.Sub(now)
 	}
-	recs, err := devicechain.LoadRevokedKeys(ctx, s.st.Queries())
+	revocations, err := s.revocations(ctx)
+	complete := err == nil
 	if err != nil {
 		s.log.Warn("revocation read failed", "error", err.Error())
-		return s.retry(now, 0)
 	}
-	rev := RevocationBody{Revocations: make([]RevocationItem, 0, len(recs))}
-	for _, r := range recs {
-		// Only signed documents are pushed (C-2): an unsigned revocation has no document Portal can check.
-		if r.Envelope == nil {
-			continue
-		}
-		rev.Revocations = append(rev.Revocations, RevocationItem{
-			UserID: r.UserID.String(), KeyID: r.KeyID, ChainSeq: r.ChainSeq, HeadHash: r.HeadHash,
-			Envelope: r.Envelope,
-		})
-	}
-	raw, err := json.Marshal(rev)
+	roots, err := s.chainRoots(ctx)
 	if err != nil {
-		s.log.Error("revocation body failed", "error", err.Error())
-		return s.retry(now, 0)
-	}
-	if wait, ok := s.deliver(ctx, now, RevocationPath, raw, "revocations", len(rev.Revocations)); !ok {
-		return wait
-	}
-	roots, err := s.st.Queries().ListCurrentChainRoots(ctx)
-	if err != nil {
+		complete = false
 		s.log.Warn("chain root read failed", "error", err.Error())
+	}
+	for _, b := range append(revocations, roots...) {
+		switch taken, wait := s.deliver(ctx, now, b); {
+		case wait > 0:
+			return wait
+		case !taken:
+			complete = false
+		}
+	}
+	if !complete {
 		return s.retry(now, 0)
 	}
-	cr := ChainRootsBody{ChainRoots: make([]ChainRootItem, 0, len(roots))}
-	for _, r := range roots {
-		cr.ChainRoots = append(cr.ChainRoots, ChainRootItem{
-			UserID: r.UserID.String(), RootKeyID: policy.KeyIDFor(r.PublicKey), Generation: r.ChainGeneration,
-		})
-	}
-	rawRoots, err := json.Marshal(cr)
-	if err != nil {
-		s.log.Error("chain roots body failed", "error", err.Error())
-		return s.retry(now, 0)
-	}
-	if wait, ok := s.deliver(ctx, now, ChainRootsPath, rawRoots, "chain roots", len(cr.ChainRoots)); !ok {
-		return wait
-	}
+	s.failures = 0
 	return 0
 }
 
-// deliver posts one body and applies Portal's answer to the gate. It reports ok only for a 2xx answer; otherwise it returns
-// the wait before the next try.
-func (s *Sender) deliver(ctx context.Context, now time.Time, path string, raw []byte, what string, count int) (time.Duration, bool) {
-	resp, err := s.portal.Post(ctx, path, raw)
+// body is one request to Portal.
+type body struct {
+	path, what string
+	raw        []byte
+	count      int
+}
+
+// maxRevocationsBody bounds the documents of one request, because Portal bounds a request body (at least 2 MiB). A
+// revocation carries its signer's chain, about 1.3 KB a link; a larger one than this is sent alone.
+const maxRevocationsBody = 1 << 20
+
+// revocations returns the signed revocations, at least one body: an empty set tells Portal that nothing is revoked. An
+// unsigned revocation has no document that Portal can check, so it is left out (C-2).
+func (s *Sender) revocations(ctx context.Context) ([]body, error) {
+	recs, err := devicechain.LoadRevokedKeys(ctx, s.st.Queries())
 	if err != nil {
-		s.log.Warn(what+" delivery failed", "error", err.Error())
-		return s.retry(now, 0), false
+		return nil, err
+	}
+	var out []body
+	batch, size := []RevocationItem{}, 0
+	flush := func() error {
+		raw, err := json.Marshal(RevocationBody{Revocations: batch})
+		out = append(out, body{path: RevocationPath, what: "revocations", raw: raw, count: len(batch)})
+		batch, size = []RevocationItem{}, 0
+		return err
+	}
+	for _, r := range recs {
+		if r.Envelope == nil {
+			continue
+		}
+		if len(batch) > 0 && size+len(r.Envelope) > maxRevocationsBody {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		batch = append(batch, RevocationItem{
+			UserID: r.UserID.String(), KeyID: r.KeyID, ChainSeq: r.ChainSeq, HeadHash: r.HeadHash,
+			Envelope: r.Envelope,
+		})
+		size += len(r.Envelope)
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// chainRoots returns every user's current chain root, and no body without one: Portal refuses an empty list, and a root
+// is never taken back, so there is nothing to say.
+func (s *Sender) chainRoots(ctx context.Context) ([]body, error) {
+	roots, err := s.st.Queries().ListCurrentChainRoots(ctx)
+	if err != nil || len(roots) == 0 {
+		return nil, err
+	}
+	items := make([]ChainRootItem, 0, len(roots))
+	for _, r := range roots {
+		items = append(items, ChainRootItem{
+			UserID: r.UserID.String(), RootKeyID: policy.KeyIDFor(r.PublicKey), Generation: r.ChainGeneration,
+		})
+	}
+	raw, err := json.Marshal(ChainRootsBody{ChainRoots: items})
+	if err != nil {
+		return nil, err
+	}
+	return []body{{path: ChainRootsPath, what: "chain roots", raw: raw, count: len(items)}}, nil
+}
+
+// deliver posts one body and reports whether Portal took it. A wait above 0 means that Portal takes no body now: it is
+// unreachable, refuses the credential, lacks the endpoint or limits the rate.
+func (s *Sender) deliver(ctx context.Context, now time.Time, b body) (taken bool, wait time.Duration) {
+	resp, err := s.portal.Post(ctx, b.path, b.raw)
+	if err != nil {
+		s.log.Warn(b.what+" delivery failed", "error", err.Error())
+		return false, s.retry(now, 0)
 	}
 	switch {
 	case resp.Status >= 200 && resp.Status < 300:
-		s.failures = 0
-		s.gate = now
-		s.noteRefused(path, what, resp.Body)
-		s.log.Info(what+" delivered", "count", count)
-		return 0, true
+		s.noteRefused(b.path, b.what, resp.Body)
+		s.log.Info(b.what+" delivered", "count", b.count)
+		return true, 0
 	case resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden:
-		s.log.Error(what+" credential rejected by portal", "code", "credential_rejected", "status", resp.Status)
+		s.log.Error(b.what+" credential rejected by portal", "code", "credential_rejected", "status", resp.Status)
 		s.gate = now.Add(pause)
-		return pause, false
+		return false, pause
 	case resp.Status == http.StatusNotFound || resp.Status == http.StatusNotImplemented:
 		// Portal does not have the endpoint yet. The data is kept and sent again later.
-		s.log.Warn("portal does not accept "+what+" yet", "status", resp.Status)
+		s.log.Warn("portal does not accept "+b.what+" yet", "status", resp.Status)
 		s.gate = now.Add(pause)
-		return pause, false
+		return false, pause
 	case resp.Status == http.StatusTooManyRequests:
-		return s.retry(now, resp.RetryAfter), false
-	case resp.Status == http.StatusBadRequest:
-		s.log.Error(what+" refused by portal (bug or version mismatch), retrying", "code", "invalid_request", "count", count)
-		return s.retry(now, 0), false
+		return false, s.retry(now, resp.RetryAfter)
+	case resp.Status == http.StatusBadRequest || resp.Status == http.StatusRequestEntityTooLarge:
+		s.log.Error(b.what+" refused by portal (bug or version mismatch), retrying", "code", "invalid_request", "status", resp.Status, "count", b.count)
+		return false, 0
 	default:
-		s.log.Warn(what+" delivery answered unexpectedly", "status", resp.Status)
-		return s.retry(now, 0), false
+		s.log.Warn(b.what+" delivery answered unexpectedly", "status", resp.Status)
+		return false, 0
 	}
 }
 

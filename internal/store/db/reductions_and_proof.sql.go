@@ -55,7 +55,7 @@ func (q *Queries) InsertRouteState(ctx context.Context, arg InsertRouteStatePara
 }
 
 const listActiveAdminUsers = `-- name: ListActiveAdminUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users WHERE admin AND status = 'ACTIVE' ORDER BY username, id
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation, retired_root_key_id FROM directory_users WHERE admin AND status = 'ACTIVE' ORDER BY username, id
 `
 
 // Administrators for lab signers: admin and ACTIVE in the directory mirror (I2 questions).
@@ -81,6 +81,7 @@ func (q *Queries) ListActiveAdminUsers(ctx context.Context) ([]DirectoryUser, er
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
 			&i.Automation,
+			&i.RetiredRootKeyID,
 		); err != nil {
 			return nil, err
 		}

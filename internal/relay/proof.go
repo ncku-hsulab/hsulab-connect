@@ -16,7 +16,12 @@ import (
 // snapshot and its key set. The relay reads the last envelope connect-api verified and forwards the
 // bytes unchanged. The daemon verifies the Portal signature itself; the relay is not trusted for it.
 const (
-	proofMaxBytes = 1 << 20
+	// proofMaxBytes bounds the connect-api answer. The snapshot holds every signed revocation with its signer's chain,
+	// about 1.3 KB a link: 16 MiB hold 40 revocations by chains of 300 links. The body travels as a JSON string, and the
+	// factor leaves room for its escaping.
+	proofMaxBytes = 2 * maxFrameBytes
+	// proofMaxBody is the largest snapshot that fits a frame with its signature and key ID.
+	proofMaxBody = maxFrameBytes - 4<<10
 	// proofSigLen is the length of an Ed25519 signature.
 	proofSigLen = 64
 )
@@ -41,7 +46,7 @@ func (r *Relay) serveDirectoryProof(c *carrier) {
 		defer cancel()
 		doc, err := r.sharedDirectoryProof(ctx)
 		if err != nil {
-			r.log.Warn("directory proof not served", "code", "directory_proof_unavailable", "machine", c.machineID)
+			r.log.Warn("directory proof not served", "code", "directory_proof_unavailable", "machine", c.machineID, "error", err.Error())
 			return
 		}
 		_ = c.send(&controlv1.Envelope{Body: &controlv1.Envelope_DirectoryProof{DirectoryProof: &controlv1.DirectoryProof{
@@ -129,6 +134,9 @@ func (r *Relay) fetchDirectoryProof(ctx context.Context) (proofBundle, error) {
 	sig, err := policy.DecodeBase64URL(doc.Signature)
 	if err != nil || len(sig) != proofSigLen || doc.Body == "" || doc.KID == "" || len(doc.JWKS) == 0 {
 		return proofBundle{}, errors.New("directory proof invalid")
+	}
+	if len(doc.Body) > proofMaxBody {
+		return proofBundle{}, errors.New("directory proof larger than a control frame")
 	}
 	return proofBundle{body: []byte(doc.Body), signature: sig, kid: doc.KID, jwks: doc.JWKS}, nil
 }

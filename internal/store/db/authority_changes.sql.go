@@ -279,7 +279,7 @@ func (q *Queries) ListAuthorityOffersForUser(ctx context.Context, userID uuid.Nu
 }
 
 const listDirectoryUsersByUsername = `-- name: ListDirectoryUsersByUsername :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users WHERE username = $1 ORDER BY id
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation, retired_root_key_id FROM directory_users WHERE username = $1 ORDER BY id
 `
 
 func (q *Queries) ListDirectoryUsersByUsername(ctx context.Context, username string) ([]DirectoryUser, error) {
@@ -304,6 +304,7 @@ func (q *Queries) ListDirectoryUsersByUsername(ctx context.Context, username str
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
 			&i.Automation,
+			&i.RetiredRootKeyID,
 		); err != nil {
 			return nil, err
 		}

@@ -9,7 +9,7 @@ import (
 )
 
 // Terminal keys (PROTOCOL.md 12.8). connect-api feeds every registered browser terminal key as a
-// terminal_key item, and its revocation as a device_key revocation with the same key ID. The relay
+// terminal_key item, and its revocation as a session_key change with the same user and key ID. The relay
 // keeps the public half to check BrowserHello signatures; it never verifies the terminal document
 // itself (the target does).
 
@@ -92,7 +92,7 @@ func (d *directory) terminalKey(keyID string, now time.Time) (terminalKeyRec, bo
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	rec, ok := d.terminalKeys[keyID]
-	if !ok || d.revokedKeys[keyID] {
+	if !ok || d.revokedKeys[memberKey{rec.userID, keyID}] {
 		return terminalKeyRec{}, false
 	}
 	if !now.Before(rec.expiresAt) {

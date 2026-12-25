@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 		address string
 		b       docs.Enrollment
 		root    string
+		signer  string // the root when empty
 		version int64
 		head    string
 	}
@@ -70,7 +72,11 @@ func TestMeshNeighborProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		env := policy.NewEnvelope(payload, policy.Signature{Type: policy.KeyTypeWebAuthn, KeyID: s.root})
+		sig := policy.Signature{Type: policy.KeyTypeWebAuthn, KeyID: s.root}
+		if s.signer != "" {
+			sig = policy.Signature{Type: policy.KeyTypeEd25519, KeyID: s.signer}
+		}
+		env := policy.NewEnvelope(payload, sig)
 		env.Chains = []policy.ChainProof{{Links: []policy.Envelope{{Payload: "private-chain"}}}}
 		raw, err := env.Canonical()
 		if err != nil {
@@ -96,6 +102,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 			}
 		}
 	}
+	var links atomic.Int32 // links expected for a signer that is not the root
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == meshsigner.GroupApprovalPath {
 			testGroupReceipt(w, r)
@@ -109,7 +116,7 @@ func TestMeshNeighborProjection(t *testing.T) {
 			UserID, RootKeyID, KeyID string
 			Links                    []policy.Envelope
 		}
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Links == nil || len(in.Links) != 0 || in.KeyID != in.RootKeyID {
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Links == nil || (len(in.Links) != 0 || in.KeyID != in.RootKeyID) && len(in.Links) != int(links.Load()) {
 			t.Error("root disclosed a chain")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -249,6 +256,69 @@ func TestMeshNeighborProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(0)
+	})
+	t.Run("revoked root", func(t *testing.T) {
+		cli, node := []byte("a CLI key of the same owner 32 by"), []byte("a machine the root enrolled 32 by")
+		link := func(seq int, pub []byte, kind string) []byte {
+			t.Helper()
+			raw, err := jcs.Marshal(policy.DeviceLink{Type: policy.TypeDeviceLink, Kind: kind, UserID: b.b.Owner, ChainSeq: uint64(seq), NewKey: policy.SignerRef{KeyID: policy.KeyIDFor(pub)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := policy.NewEnvelope(raw)
+			if seq > 0 {
+				env.Signatures = []policy.Signature{{Type: policy.KeyTypeWebAuthn, KeyID: b.root}}
+			}
+			stored, err := env.Canonical()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		}
+		keys, err := q.ListDeviceKeysForUser(ctx, b.m.OwnerUserID)
+		if err != nil || len(keys) != 1 {
+			t.Fatal("chain fixture", err)
+		}
+		exec("UPDATE user_device_keys SET link_envelope=$2 WHERE id=$1", keys[0].ID, link(0, keys[0].PublicKey, ""))
+		exec("INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq,link_envelope,signed_by_id,signature) VALUES ($1,'CLI',$2,'cli',1,$3,$4,'x')", b.m.OwnerUserID, cli, link(1, cli, ""), keys[0].ID)
+		exec("INSERT INTO user_device_keys(user_id,kind,public_key,label,chain_seq,link_envelope,signed_by_id,signature) VALUES ($1,'MACHINE',$2,'node',2,$3,$4,'x')", b.m.OwnerUserID, node, link(2, node, policy.KindMachine), keys[0].ID)
+		term := docs.DefaultGrant(uuid.NewString(), docs.Grantee{Type: "web-terminal"}, docs.Ports{Ranges: []docs.Range{{Proto: "TCP", From: 22, To: 22}}}, time.Now())
+		term.SSHAccounts = []string{"private-account"}
+		share := user
+		share.ID = uuid.NewString()
+		check := func(want bool, what string) {
+			t.Helper()
+			discovery, err := meshNeighbors(ctx, q, client, a.m.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edges, err := edgeNeighbors(ctx, q, client, "web-terminal")
+			if err != nil {
+				t.Fatal(err)
+			}
+			heads, err := NetworkHeads(ctx, q, []uuid.UUID{b.m.ID}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, mapped := heads[b.m.ID]
+			if (len(discovery.neighbors) == 1) != want || (len(edges) == 1) != want || mapped != want {
+				t.Fatalf("%s: neighbors %d, edges %d, on the map %v", what, len(discovery.neighbors), len(edges), mapped)
+			}
+			if want && (discovery.neighbors[0].RootKeyId != b.root || head.Root != b.root) {
+				t.Fatalf("%s: the root no longer names the chain", what)
+			}
+		}
+		put(a)
+		put(b, share, term)
+		check(true, "live root")
+		exec("UPDATE user_device_keys SET revoked_at=now(),revoked_at_chain_seq=3 WHERE id=$1", keys[0].ID)
+		links.Store(3) // The root approved the device, so its proof reaches the revocation.
+		check(false, "newest rules by the revoked root")
+		b.signer = policy.KeyIDFor(cli)
+		put(b, share, term)
+		check(true, "signed again by a live key")
+		exec("UPDATE user_device_keys SET revoked_at=now(),revoked_at_chain_seq=3 WHERE user_id=$1 AND kind='CLI'", b.m.OwnerUserID)
+		check(false, "newest rules by a revoked device")
 	})
 	exec("UPDATE directory_users SET role_ids=ARRAY[$1::uuid] WHERE id=$2", role, b.m.OwnerUserID)
 	exec("UPDATE machines SET owner_user_id=$1 WHERE id=$2", uuid.New(), b.m.ID)

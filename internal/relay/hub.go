@@ -86,6 +86,10 @@ type carrier struct {
 	machineID string
 	userID    string
 
+	// policySent is the policy version the daemon named in Hello, and then the last one it was sent (policies.go).
+	policyMu   sync.Mutex
+	policySent uint64
+
 	// welcomedCh is closed once Welcome has been written (or failed to be).
 	welcomedCh chan struct{}
 
@@ -303,7 +307,7 @@ func (h *hub) attach(c *carrier, hello *controlv1.Hello) attachResult {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c.client == clientEdge {
-		if c.edgeScope.Load() == nil || h.r.dir.requesterReason(c.keyID, "") != "" {
+		if c.edgeScope.Load() == nil {
 			return attachResult{goodbye: goodbyeUnknownKey}
 		}
 		h.carriers[c] = struct{}{}

@@ -45,7 +45,7 @@ func (q *Queries) DeleteFinishedGrantsBefore(ctx context.Context, cutoff pgtype.
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants WHERE id = $1
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants WHERE id = $1
 `
 
 func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (MachineGrant, error) {
@@ -66,6 +66,7 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (MachineGrant, err
 		&i.RevokedByID,
 		&i.CreatedAt,
 		&i.IntroducedByKeyID,
+		&i.IntroducedByUserID,
 	)
 	return i, err
 }
@@ -78,7 +79,7 @@ INSERT INTO machine_grants (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10
 )
-RETURNING id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id
+RETURNING id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id
 `
 
 type InsertGrantParams struct {
@@ -123,12 +124,13 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Machi
 		&i.RevokedByID,
 		&i.CreatedAt,
 		&i.IntroducedByKeyID,
+		&i.IntroducedByUserID,
 	)
 	return i, err
 }
 
 const listActiveGrantsForGrantee = `-- name: ListActiveGrantsForGrantee :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE grantee_user_id = $1 AND revoked_at IS NULL
 `
 
@@ -157,6 +159,7 @@ func (q *Queries) ListActiveGrantsForGrantee(ctx context.Context, userID uuid.Nu
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -169,7 +172,7 @@ func (q *Queries) ListActiveGrantsForGrantee(ctx context.Context, userID uuid.Nu
 }
 
 const listActiveGrantsForMachine = `-- name: ListActiveGrantsForMachine :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE machine_id = $1
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
@@ -200,6 +203,7 @@ func (q *Queries) ListActiveGrantsForMachine(ctx context.Context, machineID uuid
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -212,7 +216,7 @@ func (q *Queries) ListActiveGrantsForMachine(ctx context.Context, machineID uuid
 }
 
 const listActiveGrantsForRoles = `-- name: ListActiveGrantsForRoles :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE grantee_role_id = ANY ($1::uuid[])
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
@@ -244,6 +248,7 @@ func (q *Queries) ListActiveGrantsForRoles(ctx context.Context, roleIds []uuid.U
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -256,16 +261,22 @@ func (q *Queries) ListActiveGrantsForRoles(ctx context.Context, roleIds []uuid.U
 }
 
 const listActiveGrantsIntroducedBy = `-- name: ListActiveGrantsIntroducedBy :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
-WHERE introduced_by_key_id = $1
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
+WHERE introduced_by_user_id = $1 AND introduced_by_key_id = $2
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
 ORDER BY machine_id, id
 `
 
-// Still-valid grants that a policy signer introduced (for the revocation preview).
-func (q *Queries) ListActiveGrantsIntroducedBy(ctx context.Context, introducedByKeyID pgtype.Text) ([]MachineGrant, error) {
-	rows, err := q.db.Query(ctx, listActiveGrantsIntroducedBy, introducedByKeyID)
+type ListActiveGrantsIntroducedByParams struct {
+	IntroducedByUserID uuid.NullUUID
+	IntroducedByKeyID  pgtype.Text
+}
+
+// Still-valid grants that a member signed into a policy with one key. Another member's grants never count, even when both
+// members use the key.
+func (q *Queries) ListActiveGrantsIntroducedBy(ctx context.Context, arg ListActiveGrantsIntroducedByParams) ([]MachineGrant, error) {
+	rows, err := q.db.Query(ctx, listActiveGrantsIntroducedBy, arg.IntroducedByUserID, arg.IntroducedByKeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +299,7 @@ func (q *Queries) ListActiveGrantsIntroducedBy(ctx context.Context, introducedBy
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -300,7 +312,7 @@ func (q *Queries) ListActiveGrantsIntroducedBy(ctx context.Context, introducedBy
 }
 
 const listGrantsEndedForNotice = `-- name: ListGrantsEndedForNotice :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE grantee_user_id IS NOT NULL
   AND (
     (revoked_at IS NOT NULL AND revoked_at > $1)
@@ -334,6 +346,7 @@ func (q *Queries) ListGrantsEndedForNotice(ctx context.Context, since pgtype.Tim
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -346,7 +359,7 @@ func (q *Queries) ListGrantsEndedForNotice(ctx context.Context, since pgtype.Tim
 }
 
 const listGrantsForMachine = `-- name: ListGrantsForMachine :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants WHERE machine_id = $1 ORDER BY created_at
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants WHERE machine_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListGrantsForMachine(ctx context.Context, machineID uuid.UUID) ([]MachineGrant, error) {
@@ -373,6 +386,7 @@ func (q *Queries) ListGrantsForMachine(ctx context.Context, machineID uuid.UUID)
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -385,7 +399,7 @@ func (q *Queries) ListGrantsForMachine(ctx context.Context, machineID uuid.UUID)
 }
 
 const listGrantsForMachines = `-- name: ListGrantsForMachines :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants WHERE machine_id = ANY ($1::uuid[]) ORDER BY machine_id, created_at
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants WHERE machine_id = ANY ($1::uuid[]) ORDER BY machine_id, created_at
 `
 
 // The grants of every listed machine in one read (GET /machines).
@@ -413,6 +427,7 @@ func (q *Queries) ListGrantsForMachines(ctx context.Context, machineIds []uuid.U
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -425,7 +440,7 @@ func (q *Queries) ListGrantsForMachines(ctx context.Context, machineIds []uuid.U
 }
 
 const listGrantsNeedingExpiryNotice = `-- name: ListGrantsNeedingExpiryNotice :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE revoked_at IS NULL
   AND grantee_user_id IS NOT NULL
   AND expires_at > now()
@@ -458,6 +473,7 @@ func (q *Queries) ListGrantsNeedingExpiryNotice(ctx context.Context) ([]MachineG
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -473,7 +489,7 @@ const revokeGrant = `-- name: RevokeGrant :one
 UPDATE machine_grants
 SET revoked_at = now(), revoked_by_id = $1
 WHERE id = $2 AND machine_id = $3 AND revoked_at IS NULL
-RETURNING id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id
+RETURNING id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id
 `
 
 type RevokeGrantParams struct {
@@ -501,6 +517,7 @@ func (q *Queries) RevokeGrant(ctx context.Context, arg RevokeGrantParams) (Machi
 		&i.RevokedByID,
 		&i.CreatedAt,
 		&i.IntroducedByKeyID,
+		&i.IntroducedByUserID,
 	)
 	return i, err
 }
@@ -509,7 +526,7 @@ const revokeGrantsByDeviceKey = `-- name: RevokeGrantsByDeviceKey :many
 UPDATE machine_grants
 SET revoked_at = now(), revoked_by_id = $1
 WHERE device_key_id = $2 AND revoked_at IS NULL
-RETURNING id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id
+RETURNING id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id
 `
 
 type RevokeGrantsByDeviceKeyParams struct {
@@ -541,6 +558,7 @@ func (q *Queries) RevokeGrantsByDeviceKey(ctx context.Context, arg RevokeGrantsB
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -553,17 +571,18 @@ func (q *Queries) RevokeGrantsByDeviceKey(ctx context.Context, arg RevokeGrantsB
 }
 
 const setGrantIntroducedBy = `-- name: SetGrantIntroducedBy :exec
-UPDATE machine_grants SET introduced_by_key_id = $1
-WHERE id = $2 AND introduced_by_key_id IS NULL
+UPDATE machine_grants SET introduced_by_key_id = $1, introduced_by_user_id = $2
+WHERE id = $3 AND introduced_by_key_id IS NULL
 `
 
 type SetGrantIntroducedByParams struct {
-	IntroducedByKeyID pgtype.Text
-	ID                uuid.UUID
+	IntroducedByKeyID  pgtype.Text
+	IntroducedByUserID uuid.NullUUID
+	ID                 uuid.UUID
 }
 
 func (q *Queries) SetGrantIntroducedBy(ctx context.Context, arg SetGrantIntroducedByParams) error {
-	_, err := q.db.Exec(ctx, setGrantIntroducedBy, arg.IntroducedByKeyID, arg.ID)
+	_, err := q.db.Exec(ctx, setGrantIntroducedBy, arg.IntroducedByKeyID, arg.IntroducedByUserID, arg.ID)
 	return err
 }
 
