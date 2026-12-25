@@ -97,18 +97,19 @@ type DirectoryState struct {
 }
 
 type DirectoryUser struct {
-	ID            uuid.UUID
-	Username      string
-	Email         pgtype.Text
-	Name          pgtype.Text
-	Picture       pgtype.Text
-	Status        string
-	RoleIds       []uuid.UUID
-	UpdatedAt     pgtype.Timestamptz
-	Admin         bool
-	HasPasskey    bool
-	PasskeyKeyIds []string
-	Automation    bool
+	ID               uuid.UUID
+	Username         string
+	Email            pgtype.Text
+	Name             pgtype.Text
+	Picture          pgtype.Text
+	Status           string
+	RoleIds          []uuid.UUID
+	UpdatedAt        pgtype.Timestamptz
+	Admin            bool
+	HasPasskey       bool
+	PasskeyKeyIds    []string
+	Automation       bool
+	RetiredRootKeyID pgtype.Text
 }
 
 type FeedItem struct {

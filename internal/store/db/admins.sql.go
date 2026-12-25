@@ -10,7 +10,7 @@ import (
 )
 
 const listAdminUsers = `-- name: ListAdminUsers :many
-SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation FROM directory_users WHERE admin AND status = 'ACTIVE' AND NOT automation ORDER BY id
+SELECT id, username, email, name, picture, status, role_ids, updated_at, admin, has_passkey, passkey_key_ids, automation, retired_root_key_id FROM directory_users WHERE admin AND status = 'ACTIVE' AND NOT automation ORDER BY id
 `
 
 // Trusted administrator candidates: ACTIVE, admin in Portal's directory, and not an automation account (internal/adminset).
@@ -36,6 +36,7 @@ func (q *Queries) ListAdminUsers(ctx context.Context) ([]DirectoryUser, error) {
 			&i.HasPasskey,
 			&i.PasskeyKeyIds,
 			&i.Automation,
+			&i.RetiredRootKeyID,
 		); err != nil {
 			return nil, err
 		}

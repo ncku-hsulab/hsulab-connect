@@ -92,6 +92,9 @@ type user struct {
 	// PasskeyKeyIDs lists the signing-capable passkeys of the user (P1 users[].passkeyKeyIds, PROTOCOL.md 12.1a). Each
 	// is sha256:<hex SHA-256 of the COSE_Key bytes>. Absent means none: a chain root needs a listed passkey.
 	PasskeyKeyIDs []string `json:"passkeyKeyIds"`
+	// RetiredRootKeyID is the listed key that is no longer a passkey of the user: the chain root they removed in Portal
+	// (P1 users[].retiredRootKeyId, PROTOCOL.md 12.35, rule 5).
+	RetiredRootKeyID *string `json:"retiredRootKeyId"`
 	// Automation marks an automation test account (P1 users[].automation, PROTOCOL.md 12.1, 2026-12-04). Absent means
 	// false. Its chain-key uploads are reported to Portal, and its chain is revoked when it leaves ACTIVE (D2).
 	Automation *bool `json:"automation"`
@@ -628,10 +631,14 @@ func (c *Client) upsertUser(ctx context.Context, q *db.Queries, u user) error {
 		}
 		passkeys = append(passkeys, kid)
 	}
+	if u.RetiredRootKeyID != nil && !passkeyKeyIDPattern.MatchString(*u.RetiredRootKeyID) {
+		return fmt.Errorf("user %s: retiredRootKeyId is not a key ID", u.ID)
+	}
 	return q.UpsertDirectoryUser(ctx, db.UpsertDirectoryUserParams{
 		ID: id, Username: u.Username, Email: textPtr(u.Email), Name: textPtr(u.Name), Picture: textPtr(u.Picture),
 		Status: u.Status, RoleIds: roles, Admin: admin, HasPasskey: hasPasskey, PasskeyKeyIds: passkeys,
-		Automation: u.Automation != nil && *u.Automation,
+		RetiredRootKeyID: textPtr(u.RetiredRootKeyID),
+		Automation:       u.Automation != nil && *u.Automation,
 	})
 }
 

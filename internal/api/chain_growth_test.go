@@ -314,11 +314,11 @@ func TestMigrationFlattensChainEntries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The policy handler records the member who signed a grant (00054).
-	if _, err = st.Pool().Exec(t.Context(), "ALTER TABLE machine_grants ADD COLUMN introduced_by_user_id uuid"); err != nil {
+	// The policy handler records the member who signed a grant (00054), and the directory names a retired root (00055).
+	if _, err = st.Pool().Exec(t.Context(), "ALTER TABLE machine_grants ADD COLUMN introduced_by_user_id uuid; ALTER TABLE directory_users ADD COLUMN retired_root_key_id text"); err != nil {
 		t.Fatal(err)
 	}
-	down += "; ALTER TABLE machine_grants DROP COLUMN introduced_by_user_id;"
+	down += "; ALTER TABLE machine_grants DROP COLUMN introduced_by_user_id; ALTER TABLE directory_users DROP COLUMN retired_root_key_id;"
 	f := newFixtureOn(t, st, nil, nil, nil)
 	ctx := t.Context()
 	var machines []uuid.UUID
