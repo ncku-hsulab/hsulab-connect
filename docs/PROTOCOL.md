@@ -3782,3 +3782,42 @@ over control when the old one ended, but without the catch-up: the machine showe
   change, after the old carrier times out (`TestPromotedCarrierCatchesUp`).
 
 No message format, signed document or migration changes.
+
+### 12.34 Revoking a signer keeps the machines connected (2026-12-25, owner approved)
+
+Revoking a device or Passkey stopped Connect on all of its owner's personal machines, and signing again did not help.
+Four checks applied the revocation to things the key had done before it: every old version of the connection rules, the
+links of a chain proof stored before the revocation, the chain root as a live credential, and the root's registration in
+Portal. The owner: 「修成你覺得最好的方式」, 「passkey 也要始終能新增啊」.
+
+**Principles.** A revoked key signs nothing new. What it did before stands once a live key has signed after it. The chain
+root names the chain; it need not stay a live key.
+
+1. **Newest signature.** Every version of `hsulab.machine-policy/2` holds the complete rules and names the hash of the
+   version before it, so the signature of the newest version covers the history. Only that signature must come from a key
+   that is not revoked. Earlier versions, and the enrollment bundle (genesis) that the rules name by machine key, need
+   valid signatures but are not checked against revocations.
+2. **One machine at a time.** A machine whose own documents do not verify is left out of the view (`Snapshot.Refused`). It
+   does not stop the others. A fault of the view or of the local machine still refuses the view.
+3. **Current chain proofs.** The signature does not cover the chain proof next to it. Connect replaces the proof of a
+   personal machine's newest version with the owner's full current chain when it builds a view, so the position rule of
+   12.1a (`revokedAtChainSeq`, `revokedAtHeadHash`) can always be checked. The stored envelope stays as signed.
+4. **The root is an anchor.** A revoked chain root still identifies its chain. The daemon and Portal check the revocation
+   of the key that signed, not of the root, for neighbours and signer proofs. A chain link signed by a revoked key counts
+   when its position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
+5. **A removed root Passkey.** When a member removes the Passkey that is their chain root, Portal keeps its public key
+   with the chain root (`ConnectChainRoot.retiredPublicKey`). While that key is revoked for signing, Portal keeps listing
+   its ID in `passkeyKeyIds`, so the chain stays bound to the member. A removed root that is not revoked is not listed:
+   the chain stops, as before. A new chain root clears it.
+6. **`POST /connect-bridge/mesh-signer`.** `links` may continue past the signer's link, up to the full chain. `keyId`
+   names a link at any position. Connect sends the full chain when any key of the chain is revoked, else the minimal
+   prefix as before. Portal is deployed first.
+7. **Signing again.** `GET /machines/{id}/policy/draft?format=mesh` sets `signerRevoked: true` when the key that signed the
+   newest version is revoked. The clients then ask the owner to confirm the connection again. `GET
+   /device-keys/{id}/revoke-preview` lists `connections`: `[{machineId, name}]`, the machines whose newest rules a key of
+   the revocation signed (with `alsoRemoveApproved`, those of the approved devices too), so the owner can sign them with
+   another key first.
+
+**Not changed.** A machine whose newest rules a revoked key signed stays closed until a live key signs them: a stolen key
+must not keep its last word. New signatures, sessions, certificates and `hsulab.machine-policy/1` acceptance keep their
+rules. No signed document type changes.
