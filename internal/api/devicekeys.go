@@ -188,45 +188,14 @@ func (s *Server) createDeviceKey(w http.ResponseWriter, r *http.Request, p princ
 		if link.Label != body.Label {
 			return unprocessable("label_mismatch", "label differs from the signed link")
 		}
-		signedBy, signature, err := linkSigner(rows, env)
-		if err != nil {
-			return err
-		}
-		linkRaw, err := chainentry.Entry(env)
-		if err != nil {
-			return internalErr(err)
-		}
-		arg := db.InsertDeviceKeyParams{
-			UserID:       p.UserID,
-			Kind:         body.Kind,
-			PublicKey:    pub,
-			Label:        body.Label,
-			SignedByID:   signedBy,
-			Signature:    signature,
-			ChainSeq:     int32(link.ChainSeq), //nolint:gosec // values bounded by validation or by the database type
-			LinkEnvelope: linkRaw,
-		}
+		var credentialID []byte
 		if body.CredentialID != "" {
-			cid, err := policy.DecodeBase64URL(body.CredentialID)
-			if err != nil {
+			if credentialID, err = policy.DecodeBase64URL(body.CredentialID); err != nil {
 				return unprocessable("credential_id", "credentialId must be base64url")
 			}
-			arg.CredentialID = cid
 		}
-		if err := refuseRevokedKey(ctx, q, p.UserID, pub, "device_key_revoked"); err != nil {
-			return err
-		}
-		key, err := q.InsertDeviceKey(ctx, arg)
+		key, err := s.insertLink(ctx, q, p, rows, env, link, credentialID)
 		if err != nil {
-			if isUniqueViolation(err) {
-				return conflict("device_key_duplicate", "this key is already in the chain")
-			}
-			return internalErr(err)
-		}
-		if err := s.recordKeyAdded(ctx, q, p.UserID, key); err != nil {
-			return err
-		}
-		if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
 			return err
 		}
 		out = deviceKeyJSON(key)
@@ -250,6 +219,52 @@ func linkKind(link policy.DeviceLink) string {
 	return "CLI"
 }
 
+// insertLink stores a link that the caller's chain accepted, and feeds and audits the key it adds. rows is that chain.
+// Every link except a MACHINE link is stored here, so no route can skip these checks.
+func (s *Server) insertLink(ctx context.Context, q *db.Queries, p principal, rows []db.UserDeviceKey, env policy.Envelope, link policy.DeviceLink, credentialID []byte) (db.UserDeviceKey, error) {
+	pub, err := policy.DecodeBase64URL(link.NewKey.PublicKey)
+	if err != nil {
+		return db.UserDeviceKey{}, unprocessable("key_invalid", "the signed link names a key that is not base64url")
+	}
+	kind := linkKind(link)
+	if kind == "PASSKEY" {
+		// A signature has no end date, a registration has: a signed link may be older than the removal of its Passkey.
+		if err := requirePasskeyRegistered(p, pub); err != nil {
+			return db.UserDeviceKey{}, err
+		}
+	}
+	signedBy, signature, err := linkSigner(rows, env)
+	if err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	if err := refuseRevokedKey(ctx, q, p.UserID, pub, "device_key_revoked"); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	entry, err := chainentry.Entry(env)
+	if err != nil {
+		return db.UserDeviceKey{}, internalErr(err)
+	}
+	key, err := q.InsertDeviceKey(ctx, db.InsertDeviceKeyParams{
+		UserID: p.UserID, Kind: kind, PublicKey: pub, CredentialID: credentialID, Label: link.Label,
+		SignedByID: signedBy, Signature: signature,
+		ChainSeq:     int32(link.ChainSeq), //nolint:gosec // chain positions are small
+		LinkEnvelope: entry,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return db.UserDeviceKey{}, conflict("device_key_duplicate", "this key is already in the chain")
+		}
+		return db.UserDeviceKey{}, internalErr(err)
+	}
+	if err := s.recordKeyAdded(ctx, q, p.UserID, key); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	if err := s.recordAutomationSigned(ctx, q, env, nil); err != nil {
+		return db.UserDeviceKey{}, err
+	}
+	return key, nil
+}
+
 // linkSigner returns the row of the key that signed a link the chain accepted, and its signature. A link that Portal
 // signed has no such row: Portal's key is not in the chain (PROTOCOL.md 12.35).
 func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []byte, error) {
@@ -261,7 +276,7 @@ func linkSigner(rows []db.UserDeviceKey, env policy.Envelope) (uuid.NullUUID, []
 	if sig.Type == policy.SignaturePortal {
 		return uuid.NullUUID{}, signature, nil
 	}
-	key, live := devicechain.LiveSigner(rows, sig.KeyID)
+	key, live := devicechain.LiveSignerOf(rows, env)
 	if !live {
 		return uuid.NullUUID{}, nil, unprocessable("signer_not_in_chain", "the signing key is not an active chain key")
 	}

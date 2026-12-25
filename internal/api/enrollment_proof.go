@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"sort"
 
-	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
 )
 
@@ -38,14 +37,4 @@ func (s *Server) machineProofFor(ctx context.Context, enr db.MachineEnrollment) 
 		proof = append(proof, json.RawMessage(r.LinkEnvelope))
 	}
 	return proof, true, nil
-}
-
-// headHash is the chain head hash of a stored chain entry payload (see policy.ChainEntryHash). A panic here is a
-// stored-row fault, as elsewhere: callers have already replayed the chain.
-func headHash(payload []byte) string {
-	h, err := policy.ChainEntryHash(payload)
-	if err != nil {
-		panic(err)
-	}
-	return h
 }

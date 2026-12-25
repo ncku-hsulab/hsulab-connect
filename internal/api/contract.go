@@ -815,7 +815,7 @@ func (s *Server) deviceKeyGrants(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // passkeyLinkDraft handles POST /device-keys/link-draft. It returns the unsigned device-link document that
-// adds a passkey to the caller's live chain. The client signs it with a chain key.
+// adds a passkey to the caller's chain. A chain key signs it, or Portal does (PROTOCOL.md 12.35).
 func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p principal) {
 	var body struct {
 		Kind         string `json:"kind"`
@@ -844,6 +844,12 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, unprocessable("credential_id", "credentialId must be base64url"))
 		return
 	}
+	// The same check as insertLink, made before anyone signs. It can fail for a moment after a registration, until
+	// Portal's directory snapshot arrives.
+	if err := requirePasskeyRegistered(p, cose); err != nil {
+		s.fail(w, err)
+		return
+	}
 	ctx := r.Context()
 	rows, err := s.st.Queries().ListDeviceKeysForUser(ctx, p.UserID)
 	if err != nil {
@@ -854,23 +860,14 @@ func (s *Server) passkeyLinkDraft(w http.ResponseWriter, r *http.Request, p prin
 		s.fail(w, unprocessable("no_signer_chain", "the caller has no chain root"))
 		return
 	}
-	last := rows[len(rows)-1]
-	lastEnv, err := policy.DecodeEnvelope(last.LinkEnvelope)
+	chain, err := s.chainOf(ctx, rows, p.UserID.String())
 	if err != nil {
-		s.fail(w, internalErr(err))
+		s.fail(w, err)
 		return
 	}
-	lastPayload, err := policy.DecodeBase64URL(lastEnv.Payload)
-	if err != nil {
-		s.fail(w, internalErr(err))
-		return
-	}
-	link := policy.DeviceLink{
-		Type: policy.TypeDeviceLink, UserID: p.UserID.String(), ChainSeq: uint64(len(rows)),
-		PrevHash: headHash(lastPayload),
-		NewKey:   policy.SignerRef{KeyID: policy.KeyIDFor(cose), Type: policy.KeyTypeWebAuthn, PublicKey: body.PublicKey, Label: body.Label},
-		Label:    body.Label,
-	}
+	link := nextLink(chain, policy.SignerRef{
+		KeyID: policy.KeyIDFor(cose), Type: policy.KeyTypeWebAuthn, PublicKey: policy.EncodeBase64URL(cose), Label: body.Label,
+	}, "")
 	payload, err := jcs.Marshal(link)
 	if err != nil {
 		s.fail(w, internalErr(err))
@@ -920,12 +917,10 @@ func (s *Server) resetChain(w http.ResponseWriter, r *http.Request, p principal)
 		if err := adminnotify.KeysRevoked(ctx, q, p.UserID, devicechain.RevokedKeyIDs(rows, policy.KeyIDFor(pub))); err != nil {
 			return internalErr(err)
 		}
-		// The root the reset replaces: the chainSeq 0 entry of the newest generation (nil on a first chain).
+		// The root the reset replaces (nil on a first chain).
 		var previousRoot *db.UserDeviceKey
-		for i := range rows {
-			if rows[i].ChainSeq == 0 && (previousRoot == nil || rows[i].ChainGeneration > previousRoot.ChainGeneration) {
-				previousRoot = &rows[i]
-			}
+		if replaced, ok := devicechain.Root(rows); ok {
+			previousRoot = &replaced
 		}
 		gen, err := q.NewestChainGeneration(ctx, p.UserID)
 		if err != nil {
