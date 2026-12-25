@@ -395,7 +395,7 @@ func (q *Queries) ListEndedGrantIDs(ctx context.Context, machineID uuid.UUID) ([
 }
 
 const listGrantsExpiredUnrecorded = `-- name: ListGrantsExpiredUnrecorded :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants g
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants g
 WHERE g.revoked_at IS NULL AND g.expires_at IS NOT NULL AND g.expires_at <= $1
   AND NOT EXISTS (SELECT 1 FROM access_changes c WHERE c.kind = 'grant_expired' AND c.grant_id = g.id)
 ORDER BY g.expires_at, g.id
@@ -432,6 +432,7 @@ func (q *Queries) ListGrantsExpiredUnrecorded(ctx context.Context, arg ListGrant
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}

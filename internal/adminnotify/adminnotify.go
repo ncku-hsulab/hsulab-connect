@@ -16,7 +16,7 @@ import (
 )
 
 // KeysRevoked enqueues one connect.admin_key_revoked event per (revoked key, trusted administrator) when userID is a trusted
-// administrator and keyIDs were just revoked. The event ID names the key and the recipient, so a repeated call adds nothing
+// administrator and keyIDs were just revoked. The event ID names the member, the key and the recipient, so a repeated call adds nothing
 // (the outbox ignores a known ID).
 func KeysRevoked(ctx context.Context, q *db.Queries, userID uuid.UUID, keyIDs []string) error {
 	if len(keyIDs) == 0 {
@@ -38,7 +38,7 @@ func KeysRevoked(ctx context.Context, q *db.Queries, userID uuid.UUID, keyIDs []
 	for _, keyID := range keyIDs {
 		for _, admin := range admins {
 			if err := notifybridge.Enqueue(ctx, q, notifybridge.Event{
-				ID:        fmt.Sprintf("%s:%s:%s", notifybridge.TopicAdminKeyRevoked, keyID, admin),
+				ID:        fmt.Sprintf("%s:%s:%s:%s", notifybridge.TopicAdminKeyRevoked, userID, keyID, admin),
 				Topic:     notifybridge.TopicAdminKeyRevoked,
 				Recipient: admin,
 				Data:      map[string]any{"userId": userID.String(), "keyId": keyID},

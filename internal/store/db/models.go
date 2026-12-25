@@ -231,20 +231,21 @@ type MachineEnrollment struct {
 }
 
 type MachineGrant struct {
-	ID                uuid.UUID
-	MachineID         uuid.UUID
-	GranteeUserID     uuid.NullUUID
-	GranteeRoleID     uuid.NullUUID
-	Permissions       []string
-	SshAccounts       []string
-	DeviceKeyID       uuid.NullUUID
-	ExpiresAt         pgtype.Timestamptz
-	PolicyVersion     int64
-	RequestID         uuid.NullUUID
-	RevokedAt         pgtype.Timestamptz
-	RevokedByID       uuid.NullUUID
-	CreatedAt         pgtype.Timestamptz
-	IntroducedByKeyID pgtype.Text
+	ID                 uuid.UUID
+	MachineID          uuid.UUID
+	GranteeUserID      uuid.NullUUID
+	GranteeRoleID      uuid.NullUUID
+	Permissions        []string
+	SshAccounts        []string
+	DeviceKeyID        uuid.NullUUID
+	ExpiresAt          pgtype.Timestamptz
+	PolicyVersion      int64
+	RequestID          uuid.NullUUID
+	RevokedAt          pgtype.Timestamptz
+	RevokedByID        uuid.NullUUID
+	CreatedAt          pgtype.Timestamptz
+	IntroducedByKeyID  pgtype.Text
+	IntroducedByUserID uuid.NullUUID
 }
 
 type MachineLocalAccount struct {

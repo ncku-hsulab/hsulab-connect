@@ -642,7 +642,7 @@ func changeKindLabel(kind string) string {
 func validChange(rec changeRec) bool {
 	switch rec.kind {
 	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
-		return rec.keyID != ""
+		return rec.keyID != "" && rec.userID != ""
 	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
 		return rec.grantID != "" && rec.machineID != ""
 	case accesschange.KindUserDisabled, accesschange.KindAdminRemoved:
@@ -693,13 +693,13 @@ func (r *Relay) changeEffects(rec changeRec) []func() {
 	}
 	match := r.changeMatch(rec)
 	msg := changeMessage(rec)
-	machineID, keyID := rec.machineID, rec.keyID
+	machineID, keyID, user := rec.machineID, rec.keyID, rec.userID
 	return []func(){func() {
 		if match != nil {
 			r.hub.cutPipes(match, reason)
 		}
 		if rec.kind == accesschange.KindDeviceKey || rec.kind == accesschange.KindSessionKey {
-			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID }, goodbyeRevoked)
+			r.hub.dropCarriers(func(c *carrier) bool { return c.keyID == keyID && c.userID == user }, goodbyeRevoked)
 		}
 		switch {
 		case machineID != "":
@@ -720,8 +720,8 @@ func (r *Relay) changeMatch(rec changeRec) func(*pipe) bool {
 	machineID := rec.machineID
 	switch rec.kind {
 	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
-		keyID := rec.keyID
-		return func(pp *pipe) bool { return pp.keyID == keyID }
+		keyID, user := rec.keyID, rec.userID
+		return func(pp *pipe) bool { return pp.keyID == keyID && pp.userID == user }
 	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
 		grant := rec.grantID
 		return func(pp *pipe) bool { return pp.grantID == grant }

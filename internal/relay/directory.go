@@ -2,6 +2,7 @@ package relay
 
 import (
 	"crypto/ed25519"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -20,8 +21,11 @@ type directory struct {
 
 	machines     map[string]*machineRec
 	machineByKey map[string]string
-	devices      map[string]deviceRec
-	revokedKeys  map[string]bool
+	// devices lists the members whose chains hold a CLI device key, by key ID, in the order the relay learned them. One
+	// computer may use the same key for two accounts.
+	devices map[string][]string
+	// revokedKeys holds a revocation for the member whose chain it names only (PROTOCOL.md 12.35, rule 5).
+	revokedKeys map[memberKey]bool
 	// revokedGrants never resets: a revoked grant is never accepted again.
 	revokedGrants map[string]bool
 	disabledUsers map[string]bool
@@ -81,12 +85,8 @@ type serviceInfo struct {
 	publicRoute bool
 }
 
-// deviceRec is a CLI device key (Ed25519) in a user's chain.
-type deviceRec struct {
-	keyID   string
-	userID  string
-	revoked bool
-}
+// memberKey is a key as one member uses it.
+type memberKey struct{ userID, keyID string }
 
 // routeRec is an app route attached to a machine.
 type routeRec struct {
@@ -119,8 +119,8 @@ func newDirectory() *directory {
 	return &directory{
 		machines:        make(map[string]*machineRec),
 		machineByKey:    make(map[string]string),
-		devices:         make(map[string]deviceRec),
-		revokedKeys:     make(map[string]bool),
+		devices:         make(map[string][]string),
+		revokedKeys:     make(map[memberKey]bool),
 		revokedGrants:   make(map[string]bool),
 		disabledUsers:   make(map[string]bool),
 		routes:          make(map[string]routeRec),
@@ -150,7 +150,8 @@ type machineIdentity struct {
 	revoked bool
 }
 
-// identifyMachine looks up a machine by its key ID.
+// identifyMachine looks up a machine by its key ID. Only its owner's chain can revoke its key: a lab machine has no owner,
+// so it ends by removal alone (PROTOCOL.md 12.7).
 func (d *directory) identifyMachine(keyID string) (machineIdentity, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -159,35 +160,35 @@ func (d *directory) identifyMachine(keyID string) (machineIdentity, bool) {
 		return machineIdentity{}, false
 	}
 	m := d.machines[id]
-	return machineIdentity{id: id, owner: m.owner, removed: m.removed, revoked: d.revokedKeys[keyID]}, true
+	return machineIdentity{id: id, owner: m.owner, removed: m.removed, revoked: d.revokedKeys[memberKey{m.owner, keyID}]}, true
 }
 
-// identifyDevice returns the user of an active CLI device key. A key of a disabled user or a
-// revoked key is reported through its reason, so that Goodbye can say why.
+// identifyDevice returns the member a CLI device key acts for: the first one that lists the key and may use it. When none
+// may, the reason of the first one tells Goodbye why.
 func (d *directory) identifyDevice(keyID string) (userID string, reason string, ok bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	dev, known := d.devices[keyID]
-	revoked := d.revokedKeys[keyID]
-	if !known && !revoked {
+	users := d.devices[keyID]
+	if len(users) == 0 {
 		return "", "", false
 	}
-	// A key can be revoked before the relay ever saw it in a chain; it is still a registered key
-	// (so it gets a reason and no penalty), but it has no user.
-	switch {
-	case dev.revoked || revoked:
-		return dev.userID, goodbyeRevoked, true
-	case d.disabledUsers[dev.userID]:
-		return dev.userID, goodbyeUserDisabled, true
+	for _, user := range users {
+		if d.requesterReasonLocked(keyID, user) == "" {
+			return user, "", true
+		}
 	}
-	return dev.userID, "", true
+	return users[0], d.requesterReasonLocked(keyID, users[0]), true
 }
 
 // requesterReason reports why a requester may no longer open streams, or "" when it may.
 func (d *directory) requesterReason(keyID, userID string) string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	if d.revokedKeys[keyID] {
+	return d.requesterReasonLocked(keyID, userID)
+}
+
+func (d *directory) requesterReasonLocked(keyID, userID string) string {
+	if d.revokedKeys[memberKey{userID, keyID}] {
 		return goodbyeRevoked
 	}
 	if d.disabledUsers[userID] {
@@ -252,11 +253,10 @@ func (d *directory) putChange(rec changeRec) {
 	d.changes[rec.id] = rec
 	switch rec.kind {
 	case accesschange.KindDeviceKey, accesschange.KindSessionKey:
-		d.revokedKeys[rec.keyID] = true
-		if dev, ok := d.devices[rec.keyID]; ok {
-			dev.revoked = true
-			d.devices[rec.keyID] = dev
-		}
+		d.revokedKeys[memberKey{rec.userID, rec.keyID}] = true
+		// A key can be revoked before the relay saw it in a chain. It is still a known key, so it gets a reason and no
+		// penalty.
+		d.addDeviceLocked(rec.keyID, rec.userID)
 	case accesschange.KindGrantRevoked, accesschange.KindGrantExpired:
 		d.revokedGrants[rec.grantID] = true
 	case accesschange.KindUserDisabled:
@@ -265,7 +265,7 @@ func (d *directory) putChange(rec changeRec) {
 		m := d.machineLocked(rec.machineID)
 		m.removed = true
 		if m.keyID != "" {
-			d.revokedKeys[m.keyID] = true
+			d.revokedKeys[memberKey{m.owner, m.keyID}] = true
 		}
 	}
 }
@@ -473,12 +473,16 @@ func (d *directory) setMachineKey(machineID, keyID string, pub ed25519.PublicKey
 	d.machineByKey[keyID] = machineID
 }
 
-// addDevice records an active CLI device key of a user.
+// addDevice records a CLI device key of a user.
 func (d *directory) addDevice(keyID, userID string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.devices[keyID]; !ok {
-		d.devices[keyID] = deviceRec{keyID: keyID, userID: userID}
+	d.addDeviceLocked(keyID, userID)
+}
+
+func (d *directory) addDeviceLocked(keyID, userID string) {
+	if !slices.Contains(d.devices[keyID], userID) {
+		d.devices[keyID] = append(d.devices[keyID], userID)
 	}
 }
 

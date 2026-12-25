@@ -314,6 +314,11 @@ func TestMigrationFlattensChainEntries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The policy handler records the member who signed a grant (00054).
+	if _, err = st.Pool().Exec(t.Context(), "ALTER TABLE machine_grants ADD COLUMN introduced_by_user_id uuid"); err != nil {
+		t.Fatal(err)
+	}
+	down += "; ALTER TABLE machine_grants DROP COLUMN introduced_by_user_id;"
 	f := newFixtureOn(t, st, nil, nil, nil)
 	ctx := t.Context()
 	var machines []uuid.UUID

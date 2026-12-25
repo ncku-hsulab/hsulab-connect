@@ -429,7 +429,8 @@ func (s *Server) applyPolicyEffects(ctx context.Context, q *db.Queries, p princi
 
 // mirrorPolicy copies services and grants of an accepted document into the mirror tables. Grants
 // that disappear from the document are revoked on the server and reported on the feed.
-// signedBy is the key ID of the signer that introduced this version. Grants new in it record it.
+// signedBy is the key ID of the signer that introduced this version, and actor the member who uploaded it. Grants new in
+// it record both.
 // replaced are the signers a local reset-lock version replaced; they are notified of grants it adds.
 func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machineID uuid.UUID, doc policy.MachinePolicy, before []db.MachineGrant, requestGrants map[string]uuid.UUID, version uint64, signedBy string, replaced []policy.SignerChain) error {
 	if err := q.DeleteMachineServices(ctx, machineID); err != nil {
@@ -491,7 +492,9 @@ func (s *Server) mirrorPolicy(ctx context.Context, q *db.Queries, actor, machine
 				return err
 			}
 		}
-		if err := q.SetGrantIntroducedBy(ctx, db.SetGrantIntroducedByParams{ID: gid, IntroducedByKeyID: pgtype.Text{String: signedBy, Valid: signedBy != ""}}); err != nil {
+		if err := q.SetGrantIntroducedBy(ctx, db.SetGrantIntroducedByParams{
+			ID: gid, IntroducedByKeyID: pgtype.Text{String: signedBy, Valid: signedBy != ""}, IntroducedByUserID: uuid.NullUUID{UUID: actor, Valid: true},
+		}); err != nil {
 			return internalErr(err)
 		}
 	}

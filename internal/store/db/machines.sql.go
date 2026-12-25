@@ -455,21 +455,22 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 }
 
 const listActiveGrantsBoundOrSignedByKey = `-- name: ListActiveGrantsBoundOrSignedByKey :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants
 WHERE revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
-  AND (device_key_id = $1 OR introduced_by_key_id = $2)
+  AND (device_key_id = $1 OR (introduced_by_user_id = $2 AND introduced_by_key_id = $3))
 ORDER BY machine_id, id
 `
 
 type ListActiveGrantsBoundOrSignedByKeyParams struct {
 	DeviceKeyID uuid.NullUUID
+	UserID      uuid.NullUUID
 	KeyID       pgtype.Text
 }
 
-// Grants bound to a device key, or introduced (signed) by it, that are still in force.
+// Grants bound to a member's device key, or introduced (signed) by the member with it, that are still in force.
 func (q *Queries) ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg ListActiveGrantsBoundOrSignedByKeyParams) ([]MachineGrant, error) {
-	rows, err := q.db.Query(ctx, listActiveGrantsBoundOrSignedByKey, arg.DeviceKeyID, arg.KeyID)
+	rows, err := q.db.Query(ctx, listActiveGrantsBoundOrSignedByKey, arg.DeviceKeyID, arg.UserID, arg.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +493,7 @@ func (q *Queries) ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg Li
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -504,7 +506,7 @@ func (q *Queries) ListActiveGrantsBoundOrSignedByKey(ctx context.Context, arg Li
 }
 
 const listActiveGrantsForMachineAndGrantee = `-- name: ListActiveGrantsForMachineAndGrantee :many
-SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id FROM machine_grants WHERE machine_id = $1 AND grantee_user_id = $2 AND revoked_at IS NULL
+SELECT id, machine_id, grantee_user_id, grantee_role_id, permissions, ssh_accounts, device_key_id, expires_at, policy_version, request_id, revoked_at, revoked_by_id, created_at, introduced_by_key_id, introduced_by_user_id FROM machine_grants WHERE machine_id = $1 AND grantee_user_id = $2 AND revoked_at IS NULL
 `
 
 type ListActiveGrantsForMachineAndGranteeParams struct {
@@ -536,6 +538,7 @@ func (q *Queries) ListActiveGrantsForMachineAndGrantee(ctx context.Context, arg 
 			&i.RevokedByID,
 			&i.CreatedAt,
 			&i.IntroducedByKeyID,
+			&i.IntroducedByUserID,
 		); err != nil {
 			return nil, err
 		}

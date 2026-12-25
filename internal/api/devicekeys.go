@@ -765,7 +765,10 @@ func (s *Server) revocationPreview(w http.ResponseWriter, r *http.Request, p pri
 	}
 	var grants []map[string]any
 	for _, kid := range all {
-		gs, err := q.ListActiveGrantsIntroducedBy(ctx, pgtype.Text{String: policy.KeyIDFor(keyPublic(rows, kid)), Valid: true})
+		gs, err := q.ListActiveGrantsIntroducedBy(ctx, db.ListActiveGrantsIntroducedByParams{
+			IntroducedByUserID: uuid.NullUUID{UUID: p.UserID, Valid: true},
+			IntroducedByKeyID:  pgtype.Text{String: policy.KeyIDFor(keyPublic(rows, kid)), Valid: true},
+		})
 		if err != nil {
 			s.fail(w, internalErr(err))
 			return

@@ -220,11 +220,11 @@ USING (
 WHERE s.id = old.id;
 
 -- name: ListActiveGrantsBoundOrSignedByKey :many
--- Grants bound to a device key, or introduced (signed) by it, that are still in force.
+-- Grants bound to a member's device key, or introduced (signed) by the member with it, that are still in force.
 SELECT * FROM machine_grants
 WHERE revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
-  AND (device_key_id = @device_key_id OR introduced_by_key_id = @key_id)
+  AND (device_key_id = @device_key_id OR (introduced_by_user_id = @user_id AND introduced_by_key_id = @key_id))
 ORDER BY machine_id, id;
 
 -- name: SearchActiveDirectoryUsers :many

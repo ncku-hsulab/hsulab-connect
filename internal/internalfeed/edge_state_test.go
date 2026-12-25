@@ -73,8 +73,8 @@ func TestEdgeStateProjection(t *testing.T) {
 	changes := []db.AccessChange{
 		{Kind: accesschange.KindGrantRevoked, MachineID: id(m), GrantID: id(uuid.New()), Reason: "private", Envelope: []byte("private")},
 		{Kind: accesschange.KindRemoveGranteeAccount, MachineID: id(m), Target: u.String() + ":student"},
-		{Kind: accesschange.KindDeviceKey, KeyID: pgtype.Text{String: "terminal", Valid: true}},
-		{Kind: accesschange.KindSessionKey, KeyID: pgtype.Text{String: "terminal", Valid: true}},
+		{Kind: accesschange.KindDeviceKey, UserID: id(u), KeyID: pgtype.Text{String: "terminal", Valid: true}},
+		{Kind: accesschange.KindSessionKey, UserID: id(u), KeyID: pgtype.Text{String: "terminal", Valid: true}},
 		{Kind: accesschange.KindAdminRemoved, UserID: id(u)},
 		{Kind: accesschange.KindUserDisabled, UserID: id(u)},
 		{Kind: accesschange.KindRemoveGranteeAccount, MachineID: id(m), Target: other.String() + ":private"},
@@ -83,6 +83,7 @@ func TestEdgeStateProjection(t *testing.T) {
 		{Kind: accesschange.KindUserDisabled, UserID: id(other)},
 		{Kind: accesschange.KindUnpublishRoute, MachineID: id(m), Target: "private"},
 		{Kind: accesschange.KindDeviceKey, UserID: id(u), KeyID: pgtype.Text{String: "private", Valid: true}},
+		{Kind: accesschange.KindDeviceKey, UserID: id(other), KeyID: pgtype.Text{String: "terminal", Valid: true}},
 	}
 	for i := range changes {
 		changes[i].ID = uuid.New()

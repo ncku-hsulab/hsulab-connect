@@ -644,9 +644,9 @@ func readRawLimit(r *http.Request, limit int) ([]byte, error) {
 	return raw, nil
 }
 
-// refuseRevokedKey refuses a key that was revoked before in any of the user's generations. Revocations reach every
-// relay and daemon by key ID (PROTOCOL.md 12.1a), so such a key in a chain would be refused there later instead of
-// here, after the person had already approved it.
+// refuseRevokedKey refuses a key that was revoked before in any of the user's generations. Relays and daemons keep a
+// member's revocations for good, so such a key in the member's chain would be refused there later instead of here, after
+// the person had already approved it.
 func refuseRevokedKey(ctx context.Context, q *db.Queries, userID uuid.UUID, publicKey []byte, code string) error {
 	revoked, err := q.DeviceKeyEverRevoked(ctx, db.DeviceKeyEverRevokedParams{UserID: userID, PublicKey: publicKey})
 	if err != nil {

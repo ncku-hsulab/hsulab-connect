@@ -117,10 +117,10 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 	if err != nil {
 		return nil, 0, err
 	}
-	// Q15: the key is inactive everywhere, so it is one global access change. The head is the canonical chain head at
+	// Q15: the key is inactive for its member on every machine, so it is one global access change. The head is the canonical chain head at
 	// the revocation position, so a relay or daemon can refuse links by the key that sit on a fork (PROTOCOL.md 12.1a).
 	if _, err := accesschange.Record(ctx, q, accesschange.Change{
-		Kind: accesschange.KindDeviceKey, KeyID: keyID, ChainSeq: int32(seq), HeadHash: head, //nolint:gosec // chain lengths are small
+		Kind: accesschange.KindDeviceKey, UserID: key.UserID, KeyID: keyID, ChainSeq: int32(seq), HeadHash: head, //nolint:gosec // chain lengths are small
 		Reason: opts.Reason, Envelope: envelope, Actor: actor,
 	}); err != nil {
 		return nil, 0, err
@@ -147,7 +147,9 @@ func RevokeKey(ctx context.Context, q *db.Queries, actor uuid.UUID, key db.UserD
 		}
 	}
 	if opts.AlsoRevokeGrants {
-		introduced, err := q.ListActiveGrantsIntroducedBy(ctx, pgtype.Text{String: keyID, Valid: true})
+		introduced, err := q.ListActiveGrantsIntroducedBy(ctx, db.ListActiveGrantsIntroducedByParams{
+			IntroducedByUserID: uuid.NullUUID{UUID: key.UserID, Valid: true}, IntroducedByKeyID: pgtype.Text{String: keyID, Valid: true},
+		})
 		if err != nil {
 			return nil, 0, err
 		}
@@ -209,7 +211,7 @@ func revokeSessionKeysOfPasskey(ctx context.Context, q *db.Queries, userID uuid.
 	}
 	signers := []string{passkeyKeyID}
 	for _, k := range keys {
-		if err := sessionkeys.FeedRevocation(ctx, q, k.KeyID, pos); err != nil {
+		if err := sessionkeys.FeedRevocation(ctx, q, k, pos); err != nil {
 			return err
 		}
 		signers = append(signers, k.KeyID)

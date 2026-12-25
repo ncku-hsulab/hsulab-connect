@@ -84,8 +84,8 @@ SELECT EXISTS (
 );
 
 -- name: ListRetiredDeviceKeys :many
--- Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse these by
--- key ID, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
+-- Every key of the user that was revoked in any generation (not carried over): relays and daemons refuse
+-- these for the user, so the dashboard shows them as 已停止簽署 and never offers them as a new root.
 SELECT DISTINCT public_key FROM user_device_keys
 WHERE user_id = @user_id AND revoked_at IS NOT NULL AND NOT carried_over;
 
@@ -152,8 +152,9 @@ UPDATE directory_users SET admin = @admin WHERE id = @id;
 SELECT * FROM join_tokens WHERE id = @id;
 
 -- name: ListActiveCLIDeviceKeys :many
--- Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay).
-SELECT * FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY user_id, chain_generation, chain_seq;
+-- Ed25519 CLI device keys that may still sign links (feed user_chain items for the relay), in the order they were added:
+-- the relay takes a key that several members list for the first of them.
+SELECT * FROM user_device_keys WHERE kind = 'CLI' AND revoked_at IS NULL ORDER BY created_at, id;
 
 -- name: LockDeviceChain :exec
 -- Serializes appends to one user's chain for the rest of the transaction, so two links cannot take the

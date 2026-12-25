@@ -303,7 +303,7 @@ func (h *hub) attach(c *carrier, hello *controlv1.Hello) attachResult {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c.client == clientEdge {
-		if c.edgeScope.Load() == nil || h.r.dir.requesterReason(c.keyID, "") != "" {
+		if c.edgeScope.Load() == nil {
 			return attachResult{goodbye: goodbyeUnknownKey}
 		}
 		h.carriers[c] = struct{}{}

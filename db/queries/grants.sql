@@ -99,13 +99,14 @@ WHERE grantee_user_id IS NOT NULL
 ORDER BY id;
 
 -- name: SetGrantIntroducedBy :exec
-UPDATE machine_grants SET introduced_by_key_id = @introduced_by_key_id
+UPDATE machine_grants SET introduced_by_key_id = @introduced_by_key_id, introduced_by_user_id = @introduced_by_user_id
 WHERE id = @id AND introduced_by_key_id IS NULL;
 
 -- name: ListActiveGrantsIntroducedBy :many
--- Still-valid grants that a policy signer introduced (for the revocation preview).
+-- Still-valid grants that a member signed into a policy with one key. Another member's grants never count, even when both
+-- members use the key.
 SELECT * FROM machine_grants
-WHERE introduced_by_key_id = @introduced_by_key_id
+WHERE introduced_by_user_id = @introduced_by_user_id AND introduced_by_key_id = @introduced_by_key_id
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
 ORDER BY machine_id, id;

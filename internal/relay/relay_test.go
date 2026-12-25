@@ -176,7 +176,7 @@ func TestRevokedDeviceCutsStreamsWithinBudget(t *testing.T) {
 	}
 
 	start := time.Now()
-	r.feed.addChange(mid, map[string]any{"changeKind": "device_key", "keyId": cli.keyID, "grantId": grantOne})
+	r.feed.addChange(mid, map[string]any{"changeKind": "device_key", "userId": ownerA, "keyId": cli.keyID, "grantId": grantOne})
 	_ = s.SetDeadline(time.Now().Add(2 * time.Second))
 	if _, err := s.Read(make([]byte, 1)); err == nil {
 		t.Fatal("stream still open after revocation")
