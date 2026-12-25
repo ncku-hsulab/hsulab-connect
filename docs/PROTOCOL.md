@@ -3807,12 +3807,15 @@ root names the chain; it need not stay a live key.
    position is below `revokedAtChainSeq` and the chain replays through `revokedAtHeadHash`.
 5. **Removing a Passkey** in Portal is never refused. It ends the Passkey's sign-in at once, and from then on Connect
    accepts nothing new it signs: no device link, rules, delegation, join token or revocation, and Portal attests no proof
-   by it. What it signed before stands, so machines stay connected, until the key is revoked. The dashboard revokes it
+   by it. A browser key that it delegated signs nothing new either. What it signed before stands, so the member's own
+   machines stay connected, until the key is revoked. Connections shared with other members need Portal's proof of the
+   signer, so they need a new signature: the mesh draft reports the rules of such a machine as in rule 7. The dashboard revokes it
    first whenever another Passkey can confirm that; otherwise the Passkey page keeps listing it, with the action that stops
    it. When the removed Passkey is the chain root, Portal keeps its public key with the root
    (`ConnectChainRoot.retiredPublicKey`) and keeps listing its ID in `passkeyKeyIds` and in the trust anchors, revoked or
    not, so the chain stays bound to the member. The directory names it in `users[].retiredRootKeyId` (additive): it is
-   bound, but not registered. A new chain root clears it. Portal counts the links of any other removed Passkey only once it
+   bound, but not registered. A new chain root clears it. When the directory does not list a chain's Passkey root at all,
+   Connect adds no key to that chain (409 `chain_root_unbound`) and the dashboard offers to start a new one. Portal counts the links of any other removed Passkey only once it
    is revoked.
    **A revocation counts only for the member whose chain it names**, in Portal, Connect, the relay and hsulabd: one
    computer may use the same key for two accounts, and nobody can revoke another member's key by listing it. Internal
@@ -3823,7 +3826,7 @@ root names the chain; it need not stay a live key.
    a link in it (`devicechain.ProofLengths`), and no links for a root that signs itself. `keyId` names a link at any
    position. Portal is deployed first.
 7. **Signing again.** The mesh draft sets `signerRevoked: true` when the key that signed a personal machine's newest rules
-   is not live, and then also `enrollmentChanged: true`, which released clients already treat as "review everything". No
+   is revoked or is a removed Passkey (rule 5), and then also `enrollmentChanged: true`, which released clients already treat as "review everything". No
    client may sign such a draft without showing the complete rules to a person: they may hold what a stolen key added.
    `GET /device-keys/{id}/revoke-preview` lists `connections`: `[{machineId, name}]`, the machines whose newest rules a key
    of the revocation signed. Lab machines are not affected: Portal's receipts attest their signers.
@@ -3831,7 +3834,11 @@ root names the chain; it need not stay a live key.
 8. **Missed versions.** `hsulab.machine-policy/1` versions are accepted one by one. A daemon that names an older version in
    `Hello` gets every later version once, in order (`GET /internal/policy-versions?machine=&after=`, 50 at a time). Before,
    it got only the newest and refused it with `policy_version_gap`.
-9. **Upgrade.** `policy.json` of hsulabd v0.1.42 and earlier names no member in its revocation table. The new daemon does not
+9. **Who uploads signs.** Connect accepts a new rule version only from the member whose key signed it. The reset by the
+   machine's own key is the exception.
+10. **Delivery to Portal.** Connect sends all signed revocations and then the chain roots. One entry that Portal refuses
+    is reported by itself and holds back neither the other entries nor the chain roots.
+11. **Upgrade.** `policy.json` of hsulabd v0.1.42 and earlier names no member in its revocation table. The new daemon does not
    read that table; the relay sends the signed revocations, which name the member, on every connection. Checked on
    2026-12-25: the entries in production are keys of chains that were reset, and none is in a current chain of the member
    who revoked it. A daemon is not downgraded.
