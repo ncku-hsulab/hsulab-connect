@@ -126,6 +126,8 @@ type fakeFeed struct {
 	snapshotUpTo int
 	// feedAfter records the after= value of every feed request.
 	feedAfter []uint64
+	// failPolicyVersions makes the next GET /internal/policy-versions fail.
+	failPolicyVersions atomic.Bool
 	// views are the AccessViews GET /internal/access-views answers, by owner.
 	views map[string]map[string]any
 }
@@ -158,6 +160,10 @@ func (f *fakeFeed) serveViews(w http.ResponseWriter, r *http.Request) {
 
 // servePolicyVersions answers GET /internal/policy-versions from the policy items, two at a time.
 func (f *fakeFeed) servePolicyVersions(w http.ResponseWriter, r *http.Request) {
+	if f.failPolicyVersions.CompareAndSwap(true, false) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 	type policyItem struct {
 		Kind      string `json:"kind"`
