@@ -109,10 +109,11 @@ func checkGranteeRoot(ctx context.Context, q *db.Queries, g policy.Grantee) erro
 	return nil
 }
 
-// revokedSignerKeys returns the revoked device keys of every pinned signer chain, with their
-// revokedAtChainSeq. The verifier refuses new signatures by them and chain links from that position.
-func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (map[string]policy.RevokedKey, error) {
-	out := map[string]policy.RevokedKey{}
+// revokedSignerKeys returns the revoked keys of every pinned signer, by member: a revocation counts only for the member
+// whose chain it names (PROTOCOL.md 12.35, rule 5). The verifier refuses new signatures by them and chain links from
+// their position.
+func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.SignerChain) (policy.Revocations, error) {
+	out := policy.Revocations{}
 	for _, sg := range signers {
 		uid, err := uuid.Parse(sg.UserID)
 		if err != nil {
@@ -126,9 +127,6 @@ func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.Sign
 		if err != nil {
 			return nil, err
 		}
-		for id, at := range revoked {
-			out[id] = at
-		}
 		// Revoked browser session keys refuse like revoked chain keys (PROTOCOL.md 12.3.4). A session key never signs a
 		// chain link, so its position plays no part in the replay.
 		sessions, err := q.ListRevokedSessionKeysForUser(ctx, uid)
@@ -136,10 +134,11 @@ func revokedSignerKeys(ctx context.Context, q *db.Queries, signers []policy.Sign
 			return nil, internalErr(err)
 		}
 		for _, k := range sessions {
-			if _, ok := out[k.KeyID]; !ok {
-				out[k.KeyID] = policy.RevokedKey{}
+			if _, ok := revoked[k.KeyID]; !ok {
+				revoked[k.KeyID] = policy.RevokedKey{}
 			}
 		}
+		out[sg.UserID] = revoked
 	}
 	return out, nil
 }

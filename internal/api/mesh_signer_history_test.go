@@ -120,7 +120,7 @@ func TestRevokedSignerHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		revoked := map[string]policy.RevokedKey{}
+		var revoked policy.Revocations
 		for _, k := range rows {
 			if !k.RevokedAt.Valid {
 				continue
@@ -129,7 +129,7 @@ func TestRevokedSignerHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			revoked[policy.KeyIDFor(k.PublicKey)] = policy.RevokedKey{ChainSeq: uint64(k.RevokedAtChainSeq.Int32), HeadHash: head}
+			revoked = revoked.With(owner.id.String(), policy.KeyIDFor(k.PublicKey), policy.RevokedKey{ChainSeq: uint64(k.RevokedAtChainSeq.Int32), HeadHash: head})
 		}
 		return docs.VerifyView(v, local.String(), docs.Trust{Machine: func(string, []byte, policy.PinnedKey) (identity.Authority, error) {
 			return identity.Authority{Chains: []policy.SignerChain{chainOf(owner)}, Revoked: revoked}, nil
@@ -244,7 +244,7 @@ func TestRevokedSignerHistory(t *testing.T) {
 // key that approved the administrator's device, so that device can still sign.
 func TestLabSignerApprovedByRevokedKey(t *testing.T) {
 	var (
-		revoked map[string]policy.RevokedKey
+		revoked policy.Revocations
 		phone   ed25519.PublicKey
 		sent    []int
 	)
@@ -310,7 +310,7 @@ func TestLabSignerApprovedByRevokedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoked = map[string]policy.RevokedKey{policy.KeyIDFor(laptop): {ChainSeq: uint64(len(rows)), HeadHash: at}}
+	revoked = policy.Revocations{}.With(admin.id.String(), policy.KeyIDFor(laptop), policy.RevokedKey{ChainSeq: uint64(len(rows)), HeadHash: at})
 	sign := func(payload []byte) policy.Signature {
 		t.Helper()
 		sig, err := policy.SignEd25519(policy.PinnedKey{ID: policy.KeyIDFor(phone), Type: policy.KeyTypeEd25519, Public: phone}, phoneKey, payload)

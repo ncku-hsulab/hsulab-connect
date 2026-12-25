@@ -594,14 +594,15 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	if err != nil {
 		return nil, err
 	}
-	pins, err := s.revocationPins(ctx, q, userID, rows)
+	own, others, err := s.revocationPins(ctx, q, userID, rows)
 	if err != nil {
 		return nil, err
 	}
-	revoked, err := revokedSignerKeys(ctx, q, pins)
+	revoked, err := revokedSignerKeys(ctx, q, slices.Concat(own, others))
 	if err != nil {
 		return nil, err
 	}
+	verifier, adminIDs := s.policyVerifier(), adminUserIDs(admins)
 	want := map[string]bool{}
 	for _, k := range plan {
 		want[policy.KeyIDFor(k.PublicKey)] = true
@@ -612,12 +613,19 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", "document: "+err.Error())
 		}
-		doc, err := s.policyVerifier().VerifyKeyRevocation(env, adminUserIDs(admins), pins)
+		// The self path first, then the administrator path, as VerifyKeyRevocation orders them. One key may be in the
+		// chains of both, so the pins of the path that took the signature also decide whether its signer is revoked.
+		pins := own
+		doc, err := verifier.VerifyKeyRevocation(env, nil, own)
+		if err != nil {
+			pins = others
+			doc, err = verifier.VerifyKeyRevocation(env, adminIDs, others)
+		}
 		if err != nil {
 			return nil, unprocessable("revocation_document_invalid", err.Error())
 		}
-		if signedByRevokedKey(env, revoked) {
-			return nil, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked")
+		if _, err := verifier.VerifySigners(env, pins, revoked); err != nil {
+			return nil, unprocessable(policy.CodeSignerRevoked, "the key that signed the document is revoked: "+err.Error())
 		}
 		if doc.UserID != userID.String() {
 			return nil, unprocessable("revocation_document_invalid", "the document is for another user")
@@ -648,38 +656,22 @@ func (s *Server) checkRevocationDocuments(ctx context.Context, q *db.Queries, us
 	return out, nil
 }
 
-// signedByRevokedKey reports whether a revoked key signed env, or delegated to a session key for it. VerifyKeyRevocation
-// leaves this to its caller.
-func signedByRevokedKey(env policy.Envelope, revoked map[string]policy.RevokedKey) bool {
-	signatures := env.Signatures
-	for _, proof := range env.Chains {
-		if proof.Delegation != nil {
-			signatures = slices.Concat(signatures, proof.Delegation.Signatures)
-		}
-	}
-	return slices.ContainsFunc(signatures, func(sig policy.Signature) bool {
-		_, bad := revoked[sig.KeyID]
-		return bad
-	})
-}
-
-// revocationPins are the chains a revocation document may be signed by (VerifyKeyRevocation's userPins): the user's own
-// chain root (the self path) and the Passkey chains of the trusted administrators (the administrator path).
-func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) ([]policy.SignerChain, error) {
-	var pins []policy.SignerChain
+// revocationPins are the chains a revocation document may be signed by: own is the user's chain root (the self path), and
+// others are the Passkey chains of the other trusted administrators (the administrator path).
+func (s *Server) revocationPins(ctx context.Context, q *db.Queries, userID uuid.UUID, rows []db.UserDeviceKey) (own, others []policy.SignerChain, err error) {
 	if root, ok := chainRootKeyID(rows); ok {
-		pins = append(pins, policy.SignerChain{UserID: userID.String(), RootKeyID: root})
+		own = append(own, policy.SignerChain{UserID: userID.String(), RootKeyID: root})
 	}
 	admins, err := s.trustedPins(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, p := range admins {
 		if p.UserID != userID.String() {
-			pins = append(pins, p)
+			others = append(others, p)
 		}
 	}
-	return pins, nil
+	return own, others, nil
 }
 
 // revocationDocuments is what a client signs to revoke the keys of plan (devicechain.Plan): one hsulab.key-revocation/1
