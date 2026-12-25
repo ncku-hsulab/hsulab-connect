@@ -16,7 +16,7 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jackc/pgx/v5 v5.13.0 // driver for the sqlc-generated store (internal/store/db)
 	github.com/ncku-hsulab/hsulab-cli v0.1.38-0.20261215182652-1095a957381c
-	github.com/ncku-hsulab/hsulab-connect-protocol v0.22.1-0.20261225090809-6bcc907e2845
+	github.com/ncku-hsulab/hsulab-connect-protocol v0.22.1-0.20261225093119-8449630e1192
 	github.com/oapi-codegen/runtime v1.9.1 // runtime for the generated Connect API types (internal/api/gen)
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/quic-go/quic-go v0.66.0
