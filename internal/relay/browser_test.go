@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,7 +270,7 @@ func TestBrowserSendsALongProof(t *testing.T) {
 		if err := clientstream.WriteRequesterProof(c, proof(size)); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := io.ReadAll(c); err != nil || string(got) != fmt.Sprint(size) {
+		if got, err := io.ReadAll(c); err != nil || string(got) != strconv.Itoa(size) {
 			t.Fatalf("a proof with %d bytes of links: the target read %q, %v", size, got, err)
 		}
 	}
