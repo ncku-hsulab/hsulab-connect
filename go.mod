@@ -15,8 +15,8 @@ require (
 	github.com/google/uuid v1.6.0 // UUID type used by the sqlc overrides in sqlc.yaml
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jackc/pgx/v5 v5.13.0 // driver for the sqlc-generated store (internal/store/db)
-	github.com/ncku-hsulab/hsulab-cli v0.1.38-0.20261215182652-1095a957381c
-	github.com/ncku-hsulab/hsulab-connect-protocol v0.22.1-0.20261225104024-b2476774feb7
+	github.com/ncku-hsulab/hsulab-cli v0.1.43-0.20261225122453-c6fd62a4760a
+	github.com/ncku-hsulab/hsulab-connect-protocol v0.22.1-0.20261225121328-4a68866aca4b
 	github.com/oapi-codegen/runtime v1.9.1 // runtime for the generated Connect API types (internal/api/gen)
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/quic-go/quic-go v0.66.0
@@ -69,6 +69,7 @@ require (
 	github.com/go-openapi/validate v1.0.1 // indirect
 	github.com/go-sql-driver/mysql v1.10.1 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
+	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/cel-go v0.29.0 // indirect
 	github.com/google/certificate-transparency-go v1.4.0 // indirect
