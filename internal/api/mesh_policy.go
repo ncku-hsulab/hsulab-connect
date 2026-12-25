@@ -79,9 +79,10 @@ func meshSignerOf(ctx context.Context, q *db.Queries, admin uuid.UUID, env polic
 	return signer, nil
 }
 
-// meshSignerRevoked reports whether the newest rules of a personal machine were signed by a key that is no longer a live
-// key of its owner's chain (PROTOCOL.md 12.35). Portal's receipt vouches for the rules of a lab machine instead.
-func meshSignerRevoked(ctx context.Context, q *db.Queries, m db.Machine, signed signedRules) (bool, error) {
+// needsNewSignature reports whether the key that signed the newest rules of a personal machine is revoked or is a removed
+// Passkey (PROTOCOL.md 12.35, rule 7). What a removed Passkey signed still stands for the owner's own machines
+// (devicechain.LiveSigner), but Portal vouches for it to nobody else. Portal's receipt vouches for a lab machine's rules.
+func needsNewSignature(ctx context.Context, q *db.Queries, m db.Machine, signed signedRules) (bool, error) {
 	if m.Kind == kindLab || signed.head.Version == 0 {
 		return false, nil
 	}
@@ -89,8 +90,12 @@ func meshSignerRevoked(ctx context.Context, q *db.Queries, m db.Machine, signed 
 	if err != nil {
 		return false, internalErr(err)
 	}
-	_, live := devicechain.LiveSignerOf(keys, signed.envelope)
-	return !live, nil
+	key, live := devicechain.LiveSignerOf(keys, signed.envelope)
+	if !live || key.Kind != "PASSKEY" {
+		return !live, nil
+	}
+	registered, err := passkeyRegistered(ctx, q, m.OwnerUserID, key.PublicKey)
+	return !registered, err
 }
 
 // meshConnections lists the owner's personal machines whose newest rules one of keys signed. Revoking keys closes them
@@ -147,7 +152,7 @@ type rulesDraft struct {
 	// needsReview is enrollmentChanged in the API: a person must see the complete rules and sign them, even with
 	// unchanged grants.
 	needsReview bool
-	// signerRevoked means that the machine stays closed until a live key signs its rules.
+	// signerRevoked means that a key that may sign now has to sign the rules again (needsNewSignature).
 	signerRevoked bool
 }
 
@@ -156,7 +161,7 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	if err != nil {
 		return rulesDraft{}, err
 	}
-	signerRevoked, err := meshSignerRevoked(ctx, q, a.machine, signed)
+	signerRevoked, err := needsNewSignature(ctx, q, a.machine, signed)
 	if err != nil {
 		return rulesDraft{}, err
 	}
@@ -164,8 +169,8 @@ func (s *Server) meshDraft(ctx context.Context, q *db.Queries, a access, old pol
 	b := meshEnrollment(a.machine)
 	// The signed rules may name an enrollment that is no longer current, for example another owner.
 	enrollmentChanged := head.Version != 0 && (doc.Enrollment == nil || !sameEnrollment(*doc.Enrollment, b))
-	// Rules by a revoked key may hold what a stolen key added, so they need the same review. Released clients know only
-	// enrollmentChanged as "show a person everything" (PROTOCOL.md 12.35, rule 7).
+	// Rules by a revoked or removed key may hold what a stolen key added, so they need the same review. Released clients
+	// know only enrollmentChanged as "show a person everything" (PROTOCOL.md 12.35, rule 7).
 	draft := rulesDraft{needsReview: enrollmentChanged || signerRevoked, signerRevoked: signerRevoked}
 	doc.Enrollment = &b
 	// The signer supplies fresh randomness after reviewing this draft.

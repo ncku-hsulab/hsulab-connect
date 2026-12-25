@@ -31,9 +31,9 @@ func (r *afterReader) Read(p []byte) (int, error) {
 	return r.Reader.Read(p)
 }
 
-// callSlowly posts body and runs between after the server admitted the request and before it gets the body. The server
+// callSlowly posts body as name and runs between after the server admitted the request and before it gets the body. The server
 // answers Expect: 100-continue only when the handler reads the body, and the client sends the body only after that.
-func (f *fixture) callSlowly(path string, body any, between func()) response {
+func (f *fixture) callSlowly(name, path string, body any, between func()) response {
 	f.t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -43,7 +43,7 @@ func (f *fixture) callSlowly(path string, body any, between func()) response {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+f.token("owner", nil))
+	req.Header.Set("Authorization", "Bearer "+f.token(name, nil))
 	req.Header.Set("Expect", "100-continue")
 	transport := &http.Transport{ExpectContinueTimeout: time.Minute}
 	defer transport.CloseIdleConnections()
@@ -57,6 +57,21 @@ func (f *fixture) callSlowly(path string, body any, between func()) response {
 		f.t.Fatal(err)
 	}
 	return response{status: resp.StatusCode, body: answer, header: resp.Header}
+}
+
+// refusedAfterSignOut checks that a request stores nothing when the sign-in of name ends while its body is on the way. The
+// sign-in is good again afterwards.
+func (f *fixture) refusedAfterSignOut(name, path string, body any) {
+	f.t.Helper()
+	r := f.callSlowly(name, path, body, func() {
+		if err := f.st.Queries().UpsertRevokedSession(f.t.Context(), db.UpsertRevokedSessionParams{
+			Sid: f.users[name].sid, ExpiresAt: pgTimestampOf(time.Now().Add(time.Hour)),
+		}); err != nil {
+			f.t.Error(err)
+		}
+	})
+	expectProblem(f.t, r, http.StatusUnauthorized, "session_revoked")
+	f.exec("DELETE FROM directory_revoked_sessions WHERE sid = $1", f.users[name].sid)
 }
 
 // inChain has Portal add p to the owner's chain and returns the chain's links.
@@ -162,23 +177,29 @@ func TestSlowBodyStoresNoKey(t *testing.T) {
 			f.listPasskeys(passkey)
 			path, body := route(f, passkey)
 			keys := f.count(stored)
-			expectProblem(t, f.callSlowly(path, body, func() { f.listPasskeys() }), http.StatusUnprocessableEntity, "passkey_not_registered")
+			expectProblem(t, f.callSlowly("owner", path, body, func() { f.listPasskeys() }), http.StatusUnprocessableEntity, "passkey_not_registered")
 			f.listPasskeys(passkey)
-			expectProblem(t, f.callSlowly(path, body, func() {
-				if err := f.st.Queries().UpsertRevokedSession(t.Context(), db.UpsertRevokedSessionParams{
-					Sid: f.users["owner"].sid, ExpiresAt: pgTimestampOf(time.Now().Add(time.Hour)),
-				}); err != nil {
-					t.Error(err)
-				}
-			}), http.StatusUnauthorized, "session_revoked")
+			f.refusedAfterSignOut("owner", path, body)
 			if n := f.count(stored); n != keys {
 				t.Fatalf("%d keys, want %d: a refused request stored one", n, keys)
 			}
 			// The same request is good while the Passkey is listed and the sign-in lasts.
-			if _, err := f.st.Pool().Exec(t.Context(), "DELETE FROM directory_revoked_sessions"); err != nil {
-				t.Fatal(err)
+			f.expect(f.callSlowly("owner", path, body, func() {}), http.StatusCreated, name)
+		})
+	}
+}
+
+// TestSlowBodyStoresNoDocument: the same for the routes that store any other signed document. The two that only an
+// administrator uses are checked where their documents are made (join tokens, machine groups).
+func TestSlowBodyStoresNoDocument(t *testing.T) {
+	for name, route := range signedRequests {
+		t.Run(name, func(t *testing.T) {
+			sf := newSigningFixture(t)
+			path, body := route(t, sf)
+			sf.refusedAfterSignOut("owner", path, body)
+			if r := sf.callSlowly("owner", path, body, func() {}); r.status >= http.StatusMultipleChoices {
+				t.Fatalf("the same request while signed in: %d %s", r.status, r.body)
 			}
-			f.expect(f.callSlowly(path, body, func() {}), http.StatusCreated, name)
 		})
 	}
 }

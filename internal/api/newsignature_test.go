@@ -12,6 +12,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/docs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
+	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/meshsigner"
 )
 
@@ -64,84 +65,85 @@ func (f *fixture) meshRules(machine uuid.UUID, name string, p *testPasskey) (env
 	return env, d.SignerRevoked
 }
 
+// signedRequests are the requests by which the owner stores a new document that sf.passkey signed, itself or through a
+// browser key. All of them are good while the Passkey is registered and the owner is signed in.
+var signedRequests = map[string]func(t *testing.T, sf *signingFixture) (path string, body any){
+	"machine policy": func(t *testing.T, sf *signingFixture) (string, any) {
+		return sf.machinePath() + "/policy", signedBy(t, sf.passkey, json.RawMessage(sf.draftPayload(nil)), sf.links)
+	},
+	"machine policy by a browser key": func(_ *testing.T, sf *signingFixture) (string, any) {
+		sk := newSessionKey(sf.t)
+		_, del := sf.register(sk, "sid-owner", "Safari", time.Hour)
+		return sf.machinePath() + "/policy", sf.sessionPolicy(sk, del, nil)
+	},
+	"connection rules": func(_ *testing.T, sf *signingFixture) (string, any) {
+		env, _ := sf.meshRules(sf.machine, "owner", sf.passkey)
+		return sf.machinePath() + "/policy", env
+	},
+	"browser key": func(t *testing.T, sf *signingFixture) (string, any) {
+		return "/api/v1/session-keys", map[string]any{
+			"delegation": delegation(t, sf.passkey, newSessionKey(t), "Safari", sf.clock(), sf.clock().Add(time.Hour)),
+		}
+	},
+	"device link": func(t *testing.T, sf *signingFixture) (string, any) {
+		cli := newCLIKey(t)
+		seq, head := chainHead(t, sf.fixture, sf.users["owner"].id)
+		payload := linkPayload(t, &pkUser{id: sf.users["owner"].id}, cli, seq, policy.HashBase64URL(head), "phone")
+		return "/api/v1/device-keys", map[string]any{
+			"kind": "CLI", "label": "phone", "publicKey": policy.EncodeBase64URL(cli.pub),
+			"link": policy.NewEnvelope(payload, sf.passkey.assert(t, payload, 0, "", "")),
+		}
+	},
+	"revocation": func(t *testing.T, sf *signingFixture) (string, any) {
+		owner := sf.users["owner"]
+		seq, head := chainHead(t, sf.fixture, owner.id)
+		phone, _, _, _ := linkDevice(t, sf.fixture, owner, owner.pub, owner.priv, seq, head, "phone")
+		path := "/api/v1/device-keys/" + phone.String()
+		preview := sf.call(http.MethodGet, path+"/revoke-preview", "owner", nil)
+		sf.expect(preview, http.StatusOK, "preview")
+		return path + "/revoke", revocationRequest(t, preview.body, nil, func(payload []byte) policy.Signature {
+			return sf.passkey.assert(t, payload, 0, "", "")
+		})
+	},
+	"account removal": func(t *testing.T, sf *signingFixture) (string, any) {
+		return sf.machinePath() + "/account-removals", signedBy(t, sf.passkey, policy.AccountRemoval{
+			Type: policy.TypeAccountRemoval, RemovalID: uuid.NewString(), MachineID: sf.machine.String(),
+			Accounts: []policy.AccountRemoved{{Username: "alice"}}, IssuedAt: policy.NewTimestamp(time.Now()),
+		}, sf.links)
+	},
+	"signing request": func(t *testing.T, sf *signingFixture) (string, any) {
+		payload := sf.draftPayload(nil)
+		id := sf.createRequest("sid-lab-pc", payload)
+		return "/api/v1/signing-requests/" + id + "/signature", map[string]any{
+			"signature": sf.passkey.assert(t, payload, 0, "", ""), "chains": []policy.ChainProof{{Links: sf.links}},
+		}
+	},
+	"acceptance of a machine": func(t *testing.T, sf *signingFixture) (string, any) {
+		offered := sf.enrollMachine("grantee", "offered", "PERSONAL")
+		r := sf.call(http.MethodPost, changeBase(offered), "grantee", map[string]any{
+			"target": map[string]any{"type": "user", "userId": sf.users["owner"].id.String()}, "previousOwner": "remove",
+		})
+		sf.expect(r, http.StatusCreated, "offer")
+		change := asMap(t, r)
+		doc, err := policy.DecodeBase64URL(sf.acceptanceFor("owner", change, offered).Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changeBase(offered) + "/" + change["id"].(string) + "/accept", signedBy(t, sf.passkey, json.RawMessage(doc), sf.links)
+	},
+}
+
+func (sf *signingFixture) machinePath() string { return "/api/v1/machines/" + sf.machine.String() }
+
 // TestRemovedPasskeySignsNothingNew (PROTOCOL.md 12.35, rule 5): from the moment Portal no longer lists a Passkey as
 // registered, no route takes a document it signs, itself or through a browser key. The same request is good while the
 // Passkey is registered. TestSlowBodyStoresNoKey covers the routes that add a key.
 func TestRemovedPasskeySignsNothingNew(t *testing.T) {
-	type request func() response
-	post := func(sf *signingFixture, path string, body any) request {
-		return func() response { return sf.callSID(http.MethodPost, path, "owner", "sid-owner", body) }
-	}
-	machinePath := func(sf *signingFixture) string { return "/api/v1/machines/" + sf.machine.String() }
-	routes := map[string]func(t *testing.T, sf *signingFixture) request{
-		"machine policy": func(t *testing.T, sf *signingFixture) request {
-			return post(sf, machinePath(sf)+"/policy", signedBy(t, sf.passkey, json.RawMessage(sf.draftPayload(nil)), sf.links))
-		},
-		"machine policy by a browser key": func(_ *testing.T, sf *signingFixture) request {
-			sk := newSessionKey(sf.t)
-			_, del := sf.register(sk, "sid-owner", "Safari", time.Hour)
-			return post(sf, machinePath(sf)+"/policy", sf.sessionPolicy(sk, del, nil))
-		},
-		"connection rules": func(_ *testing.T, sf *signingFixture) request {
-			env, _ := sf.meshRules(sf.machine, "owner", sf.passkey)
-			return post(sf, machinePath(sf)+"/policy", env)
-		},
-		"browser key": func(t *testing.T, sf *signingFixture) request {
-			return post(sf, "/api/v1/session-keys", map[string]any{
-				"delegation": delegation(t, sf.passkey, newSessionKey(t), "Safari", sf.clock(), sf.clock().Add(time.Hour)),
-			})
-		},
-		"device link": func(t *testing.T, sf *signingFixture) request {
-			cli := newCLIKey(t)
-			seq, head := chainHead(t, sf.fixture, sf.users["owner"].id)
-			payload := linkPayload(t, &pkUser{id: sf.users["owner"].id}, cli, seq, policy.HashBase64URL(head), "phone")
-			return post(sf, "/api/v1/device-keys", map[string]any{
-				"kind": "CLI", "label": "phone", "publicKey": policy.EncodeBase64URL(cli.pub),
-				"link": policy.NewEnvelope(payload, sf.passkey.assert(t, payload, 0, "", "")),
-			})
-		},
-		"revocation": func(t *testing.T, sf *signingFixture) request {
-			owner := sf.users["owner"]
-			seq, head := chainHead(t, sf.fixture, owner.id)
-			phone, _, _, _ := linkDevice(t, sf.fixture, owner, owner.pub, owner.priv, seq, head, "phone")
-			path := "/api/v1/device-keys/" + phone.String()
-			preview := sf.call(http.MethodGet, path+"/revoke-preview", "owner", nil)
-			sf.expect(preview, http.StatusOK, "preview")
-			return post(sf, path+"/revoke", revocationRequest(t, preview.body, nil, func(payload []byte) policy.Signature {
-				return sf.passkey.assert(t, payload, 0, "", "")
-			}))
-		},
-		"account removal": func(t *testing.T, sf *signingFixture) request {
-			return post(sf, machinePath(sf)+"/account-removals", signedBy(t, sf.passkey, policy.AccountRemoval{
-				Type: policy.TypeAccountRemoval, RemovalID: uuid.NewString(), MachineID: sf.machine.String(),
-				Accounts: []policy.AccountRemoved{{Username: "alice"}}, IssuedAt: policy.NewTimestamp(time.Now()),
-			}, sf.links))
-		},
-		"signing request": func(t *testing.T, sf *signingFixture) request {
-			payload := sf.draftPayload(nil)
-			id := sf.createRequest("sid-lab-pc", payload)
-			return post(sf, "/api/v1/signing-requests/"+id+"/signature", map[string]any{
-				"signature": sf.passkey.assert(t, payload, 0, "", ""), "chains": []policy.ChainProof{{Links: sf.links}},
-			})
-		},
-		"acceptance of a machine": func(t *testing.T, sf *signingFixture) request {
-			offered := sf.enrollMachine("grantee", "offered", "PERSONAL")
-			r := sf.call(http.MethodPost, changeBase(offered), "grantee", map[string]any{
-				"target": map[string]any{"type": "user", "userId": sf.users["owner"].id.String()}, "previousOwner": "remove",
-			})
-			sf.expect(r, http.StatusCreated, "offer")
-			change := asMap(t, r)
-			doc, err := policy.DecodeBase64URL(sf.acceptanceFor("owner", change, offered).Payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return post(sf, changeBase(offered)+"/"+change["id"].(string)+"/accept", signedBy(t, sf.passkey, json.RawMessage(doc), sf.links))
-		},
-	}
-	for name, route := range routes {
+	for name, route := range signedRequests {
 		t.Run(name, func(t *testing.T) {
 			sf := newSigningFixture(t)
-			send := route(t, sf)
+			path, body := route(t, sf)
+			send := func() response { return sf.callSID(http.MethodPost, path, "owner", "sid-owner", body) }
 			sf.listPasskeys()
 			expectProblem(t, send(), http.StatusUnprocessableEntity, "passkey_not_registered")
 			sf.retirePasskey(sf.users["owner"].id, sf.passkey)
@@ -156,18 +158,58 @@ func TestRemovedPasskeySignsNothingNew(t *testing.T) {
 	}
 }
 
-// What a removed Passkey signed before it was removed stands.
+// TestEveryDelegationMustSignNow: the verifier may take any delegation of an envelope, so one by a registered Passkey does
+// not cover for one by a removed Passkey.
+func TestEveryDelegationMustSignNow(t *testing.T) {
+	sf := newSigningFixture(t)
+	other := newTestPasskey(t)
+	sf.listPasskeys(sf.passkey, other)
+	link := sf.passkeyDraft(other)
+	sf.expect(sf.postLink("PASSKEY", "Passkey", other.cose, other.credID, link, sf.passkey.assert(t, link, 0, "", "")), http.StatusCreated, "second Passkey")
+	sf.links = sf.ownerChain()
+
+	sk := newSessionKey(t)
+	_, del := sf.register(sk, "sid-owner", "Safari", time.Hour)
+	env := sf.sessionPolicy(sk, del, nil)
+	good := delegation(t, other, sk, "Safari", sf.clock(), sf.clock().Add(time.Hour))
+	env.Chains = append([]policy.ChainProof{{Links: sf.links, Delegation: &good}}, env.Chains...)
+
+	sf.listPasskeys(other)
+	expectProblem(t, sf.upload("sid-owner", env), http.StatusUnprocessableEntity, "passkey_not_registered")
+	sf.listPasskeys(sf.passkey, other)
+	sf.expect(sf.upload("sid-owner", env), http.StatusCreated, "both Passkeys registered")
+}
+
+// TestRulesOfARemovedPasskeyStand (PROTOCOL.md 12.35, rules 5 and 7): the rules it signed before keep the owner's machines
+// connected, and the draft asks for a new signature, which the machine's shared connections need.
 func TestRulesOfARemovedPasskeyStand(t *testing.T) {
 	sf := newSigningFixture(t)
+	owner := sf.users["owner"].id
 	env, _ := sf.meshRules(sf.machine, "owner", sf.passkey)
-	sf.expect(sf.call(http.MethodPost, "/api/v1/machines/"+sf.machine.String()+"/policy", "owner", env), http.StatusCreated, "rules")
-	sf.listPasskeys()
-	if _, revoked := sf.meshRules(sf.machine, "owner", sf.passkey); revoked {
-		t.Fatal("removing a Passkey closed the machine whose rules it signed")
+	sf.expect(sf.call(http.MethodPost, sf.machinePath()+"/policy", "owner", env), http.StatusCreated, "rules")
+	signer := func() (stands, signAgain bool) {
+		rows, err := sf.st.Queries().ListDeviceKeysForUser(t.Context(), owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, stands = devicechain.LiveSignerOf(rows, env)
+		_, signAgain = sf.meshRules(sf.machine, "owner", sf.passkey)
+		return stands, signAgain
 	}
-	revokeUnsigned(t, sf.st, sf.users["owner"].id, policy.KeyIDFor(sf.passkey.cose), "directory")
-	if _, revoked := sf.meshRules(sf.machine, "owner", sf.passkey); !revoked {
-		t.Fatal("revoking the Passkey must ask for a new signature")
+	if stands, signAgain := signer(); !stands || signAgain {
+		t.Fatalf("a registered Passkey: stands %v, sign again %v", stands, signAgain)
+	}
+	sf.listPasskeys()
+	if stands, signAgain := signer(); !stands || !signAgain {
+		t.Fatalf("a removed Passkey: stands %v, sign again %v", stands, signAgain)
+	}
+	sf.retirePasskey(owner, sf.passkey)
+	if stands, signAgain := signer(); !stands || !signAgain {
+		t.Fatalf("a removed chain root: stands %v, sign again %v", stands, signAgain)
+	}
+	revokeUnsigned(t, sf.st, owner, policy.KeyIDFor(sf.passkey.cose), "directory")
+	if stands, signAgain := signer(); stands || !signAgain {
+		t.Fatalf("a revoked Passkey: stands %v, sign again %v", stands, signAgain)
 	}
 }
 

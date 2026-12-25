@@ -3219,7 +3219,7 @@ type PolicyDraft struct {
 	Payload  string `json:"payload"`
 	PrevHash string `json:"prevHash"`
 
-	// SignerRevoked The key that signed the machine's newest Connect 2 rules is revoked, so the machine is closed until another key signs them. The rules may hold what a stolen key added, so enrollmentChanged is true as well.
+	// SignerRevoked The key that signed the machine's newest Connect 2 rules is revoked, or is a Passkey that was removed in Portal. Another key has to sign them: until then a revoked key closes the machine, and a removed Passkey closes it to other members. The rules may hold what a stolen key added, so enrollmentChanged is true as well.
 	SignerRevoked *bool         `json:"signerRevoked,omitempty"`
 	Signers       []SignerChain `json:"signers"`
 	Version       int           `json:"version"`

@@ -151,7 +151,9 @@ func TestJoinTokenRedeemPinsAdminSigners(t *testing.T) {
 		IssuedAt: policy.NewTimestamp(time.Now()), ExpiresAt: policy.NewTimestamp(time.Now().Add(time.Hour)),
 		TokenHash: policy.TokenHashOf([]byte(secret)), Signers: []policy.SignerChain{chainOf(admin)},
 	}
-	created := f.call("POST", "/api/v1/join-tokens", "admin", map[string]any{"document": f.signEd(cli, tok)})
+	request := map[string]any{"document": f.signEd(cli, tok)}
+	f.refusedAfterSignOut("admin", "/api/v1/join-tokens", request)
+	created := f.call("POST", "/api/v1/join-tokens", "admin", request)
 	f.expect(created, http.StatusCreated, "create join token")
 	// Only a live CLI key may sign one: not the Passkey root, and not a revoked computer.
 	sign := func(signer *user) response {

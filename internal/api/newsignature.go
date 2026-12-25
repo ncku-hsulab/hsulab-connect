@@ -61,19 +61,28 @@ func requireNewSigner(ctx context.Context, q *db.Queries, member uuid.UUID, keyI
 	return key, nil
 }
 
-// requirePasskeyRegistered refuses a Passkey that Portal does not list as a signing Passkey of member now. A key ID is
-// sha256: plus the hex SHA-256 of the COSE_Key bytes, as stored. A missing list is empty, so nothing is accepted until
-// Portal sends it. The retired chain root is listed because it is bound to the member, not because it is registered.
+// requirePasskeyRegistered refuses a Passkey that passkeyRegistered does not list.
 func requirePasskeyRegistered(ctx context.Context, q *db.Queries, member uuid.UUID, cose []byte) error {
+	registered, err := passkeyRegistered(ctx, q, member, cose)
+	if err == nil && !registered {
+		return unprocessable("passkey_not_registered", "this passkey is not registered to the account for signing")
+	}
+	return err
+}
+
+// passkeyRegistered reports whether Portal lists a Passkey as a signing Passkey of member now. A key ID is sha256: plus
+// the hex SHA-256 of the COSE_Key bytes, as stored. A missing list is empty, so nothing is accepted until Portal sends
+// it. The retired chain root is listed because it is bound to the member, not because it is registered.
+func passkeyRegistered(ctx context.Context, q *db.Queries, member uuid.UUID, cose []byte) (bool, error) {
 	user, err := q.GetDirectoryUser(ctx, member)
+	if noRows(err) {
+		return false, nil
+	}
 	if err != nil {
-		return internalErr(err)
+		return false, internalErr(err)
 	}
 	keyID := policy.KeyIDFor(cose)
-	if slices.Contains(user.PasskeyKeyIds, keyID) && user.RetiredRootKeyID.String != keyID {
-		return nil
-	}
-	return unprocessable("passkey_not_registered", "this passkey is not registered to the account for signing")
+	return slices.Contains(user.PasskeyKeyIds, keyID) && user.RetiredRootKeyID.String != keyID, nil
 }
 
 // requireBoundRoot refuses to extend a chain whose Passkey root Portal does not bind to member: no machine trusts such a

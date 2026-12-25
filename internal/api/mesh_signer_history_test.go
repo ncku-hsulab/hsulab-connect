@@ -357,7 +357,9 @@ func TestLabSignerApprovedByRevokedKey(t *testing.T) {
 	}
 	env = policy.NewEnvelope(input, sign(input))
 	env.Chains = draft.Chains
-	f.expect(f.call(http.MethodPost, "/api/v1/mesh-groups", "admin", meshsigner.GroupDocument{Group: group, Salts: salts, Envelope: env}), http.StatusCreated, "group")
+	groupDoc := meshsigner.GroupDocument{Group: group, Salts: salts, Envelope: env}
+	f.refusedAfterSignOut("admin", "/api/v1/mesh-groups", groupDoc)
+	f.expect(f.call(http.MethodPost, "/api/v1/mesh-groups", "admin", groupDoc), http.StatusCreated, "group")
 	if !slices.Equal(sent, []int{len(rows), len(rows)}) {
 		t.Fatalf("links sent %v, want the prefix that reaches the revocation (%d)", sent, len(rows))
 	}
