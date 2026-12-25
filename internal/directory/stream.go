@@ -41,6 +41,7 @@ import (
 	"github.com/ncku-hsulab/hsulab-connect/internal/adminset"
 	"github.com/ncku-hsulab/hsulab-connect/internal/devicechain"
 	"github.com/ncku-hsulab/hsulab-connect/internal/machineevents"
+	"github.com/ncku-hsulab/hsulab-connect/internal/portalkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/sessionkeys"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -283,52 +284,14 @@ func (c *Client) keyFor(ctx context.Context, keyID string) (ed25519.PublicKey, e
 	if k, ok := c.keys[keyID]; ok && c.now().Sub(c.keysAt) < time.Hour {
 		return k, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/connect-bridge/stream-keys", nil)
+	set, err := portalkeys.Fetch(ctx, c.http, c.baseURL)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("stream keys status %d", resp.StatusCode)
-	}
-	// RFC 7517 JWK set: kid is "sha256:<hex of SHA-256(raw key)>", x is the raw 32-byte key.
-	var set struct {
-		Keys []struct {
-			KTY string `json:"kty"`
-			CRV string `json:"crv"`
-			X   string `json:"x"`
-			KID string `json:"kid"`
-		} `json:"keys"`
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > 64<<10 {
-		return nil, errors.New("stream keys response too large")
-	}
-	if err := json.Unmarshal(raw, &set); err != nil {
-		return nil, err
-	}
-	keys := map[string]ed25519.PublicKey{}
-	for _, k := range set.Keys {
-		if k.KTY != "OKP" || k.CRV != "Ed25519" {
-			continue
-		}
-		pub, err := policy.DecodeBase64URL(k.X)
-		if err != nil || len(pub) != ed25519.PublicKeySize || policy.KeyIDFor(pub) != k.KID {
-			continue
-		}
-		keys[k.KID] = pub
-	}
-	c.keys = keys
-	c.jwks = raw
+	c.keys = set.Stream
+	c.jwks = set.Raw
 	c.keysAt = c.now()
-	if k, ok := keys[keyID]; ok {
+	if k, ok := c.keys[keyID]; ok {
 		return k, nil
 	}
 	return nil, errors.New("unknown stream key")
