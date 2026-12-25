@@ -156,7 +156,7 @@ flowchart LR
 - **管理員。** 管理員角色只在強 session 中生效。較弱的 session 裡，管理員以一般成員身分操作；管理主控台會在原地要求重新驗證（Passkey、驗證器代碼，或已開啟兩步驟驗證的綁定帳號），通過後才開啟。
 - **INFRA 路由。** INFRA 區的閘道路由（虛擬化主機、備份伺服器、監控）需要強的 Portal session；Portal session 不再是強 session 時，這些路由的閘道 session 會被移除。
 - **高風險操作**需要 10 分鐘內的強驗證（`packages/recent-sign-in.ts`，Connect 以 `auth.RecentSignInWindow` 對應，並有測試固定兩者一致）。授予或移除管理員、停用或刪除帳號，一律需要強驗證（`apps/api/src/http/context.ts`，`highRiskRefusal`）。帳號還沒有任何強驗證方式時，一般高風險操作接受 10 分鐘內的 Email 驗證碼或 GitHub、Discord 登入。重設成員的驗證方式只有在強 session 中的管理員能做。
-- **新增 Passkey** 需要 10 分鐘內的登入或驗證，Email 驗證碼也可以，帳號已有 Passkey 時也一樣。開啟驗證器的帳號要先通過強驗證，或用復原碼登入（`apps/api/src/http/context.ts`，`addPasskeyRefusal`）。一把公開金鑰只能註冊到一個帳號。
+- **新增 Passkey** 需要 10 分鐘內的登入或驗證，Email 驗證碼也可以，帳號已有 Passkey 時也一樣。開啟驗證器的帳號要先通過強驗證，或用復原碼登入（`apps/api/src/http/context.ts`，`addPasskeyRefusal`）。同樣的規則適用於管理員：沒有開啟驗證器的管理員，也能在 Email 登入後新增 Passkey，再用它取得強 session。一把公開金鑰只能註冊到一個帳號。
 - 重新驗證會更新目前 session 的驗證時間與驗證方式，所以可能改變它是不是強 session；不會建立、延長或恢復 session。
 - 自動化測試帳號以金鑰登入，不能當作本人的重新驗證，也永遠不能成為管理員。
 - Portal 發給 Connect 的權杖帶有 `amr`（`auth_time` 背後的驗證方式），讓 Connect 套用同樣的規則。
@@ -541,6 +541,7 @@ AuthorizedPrincipalsCommandUser nobody
 | 機器金鑰存在檔案 | 機器上的 root 可以複製它 | TPM 尚未實作。這把金鑰只能連到其他機器開放給它的連接埠，不能登入 SSH |
 | 不經 Connect 的 SSH | 既有的金鑰與密碼不受管控 | 保留，避免把人鎖在外面 |
 | 沒有比對指紋字 | 成員可能核准到錯的機器 | 依賴成員比對 6 個字 |
+| 別人能讀取管理員的信箱，而該帳號沒有開啟驗證器 | 可以用 Email 驗證碼登入並新增 Passkey，取得 Portal 的管理員權限 | 管理員也能用信箱恢復存取。開啟驗證器後，只有信箱不足以登入或新增 Passkey；建議每位管理員都開啟 |
 | 惡意的管理員 | Portal 管理權限與機器政策允許的管理員帳號 | 強 session、稽核與通知；技術上無法阻止 |
 | 撤銷簽署過連線規則的裝置或 Passkey | 最新規則由它簽署的個人機器會中斷 Connect 連線，直到有效的金鑰重新簽署；其他機器不受影響 | 失效即關閉：被盜金鑰簽署的規則不能繼續生效 |
 | Passkey 已移除，但沒有撤銷 | 只有 Connect 拒絕它的新簽章；它先前簽署的規則仍有效 | 移除不會中斷成員自己的機器。遺失或被盜時要撤銷，機器才會自己拒絕它 |
