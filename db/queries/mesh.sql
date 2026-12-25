@@ -13,12 +13,21 @@ RETURNING host_number;
 SELECT version, head_hash, envelope FROM mesh_policies
 WHERE machine_id = $1 ORDER BY version DESC LIMIT 1;
 
+-- name: ListMeshHeadsForOwner :many
+-- The newest connection rules of each personal machine of one owner.
+SELECT m.id, m.name, p.envelope
+FROM machines m
+JOIN mesh_policies p ON p.machine_id = m.id AND p.version = (SELECT max(h.version) FROM mesh_policies h WHERE h.machine_id = m.id)
+WHERE m.owner_user_id = @owner_user_id AND m.kind = 'PERSONAL' AND m.disabled_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM mesh_scope_changes x WHERE x.machine_id = m.id)
+ORDER BY m.name, m.id;
+
 -- name: InsertMeshPolicy :exec
 INSERT INTO mesh_policies (machine_id, version, head_hash, envelope, uploaded_by_user_id)
 VALUES ($1, $2, $3, $4, $5);
 
 -- name: MeshOwnerView :many
-SELECT m.id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash, l.host_number
+SELECT m.id, m.owner_user_id, m.public_key, g.envelope AS genesis, p.envelope, p.version, m.kind, p.head_hash, l.host_number
 FROM machines AS origin
 JOIN machines AS m ON m.id = origin.id OR (
   origin.kind = 'PERSONAL' AND m.kind = 'PERSONAL' AND m.owner_user_id = origin.owner_user_id
@@ -85,10 +94,14 @@ WHERE m.id=ANY(@machine_ids::uuid[]) AND (m.kind='LAB' OR (m.kind='PERSONAL' AND
 ORDER BY m.id;
 
 -- name: MeshNeighborKeys :many
-SELECT k.user_id,k.public_key,k.kind,k.chain_seq
+-- Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34). The links are
+-- read only for a chain with a revoked key, whose proof needs all of them.
+SELECT k.user_id,k.public_key,k.kind,k.chain_seq,(k.revoked_at IS NOT NULL)::bool AS revoked,
+  (CASE WHEN bool_or(k.revoked_at IS NOT NULL) OVER (PARTITION BY k.user_id) THEN k.link_envelope END)::bytea AS link_envelope
 FROM user_device_keys k
-WHERE k.user_id=ANY(@user_ids::uuid[]) AND k.revoked_at IS NULL AND k.kind IN ('CLI','PASSKEY')
-  AND k.chain_generation=(SELECT max(h.chain_generation) FROM user_device_keys h WHERE h.user_id=k.user_id);
+WHERE k.user_id=ANY(@user_ids::uuid[])
+  AND k.chain_generation=(SELECT max(h.chain_generation) FROM user_device_keys h WHERE h.user_id=k.user_id)
+ORDER BY k.user_id,k.chain_seq;
 
 -- name: MeshGatewayRoutes :many
 -- A route is an attachment only while its exact service is still published.

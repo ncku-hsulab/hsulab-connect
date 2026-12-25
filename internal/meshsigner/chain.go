@@ -64,12 +64,16 @@ func selectSigner(pin policy.SignerChain, env policy.Envelope) (request, bool) {
 	if shortest == nil {
 		return request{}, false
 	}
-	// Never forward nested proofs, unrelated chains, or a delegation.
-	out := request{who, make([]policy.Envelope, len(shortest))}
-	for i, link := range shortest {
-		out.Links[i] = policy.Envelope{Payload: link.Payload, Signatures: link.Signatures}
+	return request{who, flatLinks(shortest)}, true
+}
+
+// flatLinks never forwards nested proofs, unrelated chains, or a delegation.
+func flatLinks(links []policy.Envelope) []policy.Envelope {
+	out := make([]policy.Envelope, len(links))
+	for i, link := range links {
+		out[i] = policy.Envelope{Payload: link.Payload, Signatures: link.Signatures}
 	}
-	return out, true
+	return out
 }
 
 func matchesRoot(pin policy.SignerChain, link policy.Envelope) bool {

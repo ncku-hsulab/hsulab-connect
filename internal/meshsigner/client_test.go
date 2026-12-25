@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -65,7 +66,7 @@ func TestMeshSignerProof(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 12 {
 		wg.Go(func() {
-			p, err := c.Proof(t.Context(), pin, env)
+			p, err := c.Proof(t.Context(), pin, env, nil)
 			if err != nil || p.Kid == "" || p.matches(subject{pin.UserID, root, root}, now()) || p.matches(subject{pin.UserID, root, key}, now().Add(10*time.Minute)) {
 				t.Error("proof not bound to signer and lifetime")
 			}
@@ -76,19 +77,72 @@ func TestMeshSignerProof(t *testing.T) {
 		t.Fatal("refresh not coalesced")
 	}
 	env.Signatures = []policy.Signature{{Type: policy.KeyTypeWebAuthn, KeyID: root}}
-	if _, err := c.Proof(t.Context(), pin, env); err != nil || calls.Load() != 2 {
+	if _, err := c.Proof(t.Context(), pin, env, nil); err != nil || calls.Load() != 2 {
 		t.Fatal("missing root request")
 	}
 	clock.Store(int64(6 * time.Minute))
-	if _, err := c.Proof(t.Context(), pin, env); err == nil {
+	if _, err := c.Proof(t.Context(), pin, env, nil); err == nil {
 		t.Fatal("stale proof on rate limit")
 	}
 	clock.Add(int64(30 * time.Second))
-	if _, err := c.Proof(t.Context(), pin, env); err == nil || calls.Load() != 3 {
+	if _, err := c.Proof(t.Context(), pin, env, nil); err == nil || calls.Load() != 3 {
 		t.Fatal("retry storm")
 	}
 	clock.Add(int64(16 * time.Second))
-	if _, err := c.Proof(t.Context(), pin, env); err != nil || calls.Load() != 4 {
+	if _, err := c.Proof(t.Context(), pin, env, nil); err != nil || calls.Load() != 4 {
 		t.Fatal("did not recover")
+	}
+}
+
+// With a revoked key in the chain the whole current chain goes to Portal, and a longer chain is a new question.
+func TestMeshSignerFullChain(t *testing.T) {
+	root, key := policy.KeyIDFor([]byte("root")), policy.KeyIDFor([]byte("device"))
+	pin := policy.SignerChain{UserID: uuid.NewString(), RootKeyID: root}
+	var chain []policy.Envelope
+	for i, id := range []string{root, key, policy.KeyIDFor([]byte("later")), policy.KeyIDFor([]byte("newest"))} {
+		raw, err := jcs.Marshal(policy.DeviceLink{Type: policy.TypeDeviceLink, UserID: pin.UserID, ChainSeq: uint64(i), NewKey: policy.SignerRef{KeyID: id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, policy.NewEnvelope(raw))
+	}
+	env := policy.NewEnvelope([]byte("policy"), policy.Signature{KeyID: key, Type: policy.KeyTypeEd25519})
+	env.Chains = []policy.ChainProof{{Links: chain[:2]}}
+	var sent []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in request
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.KeyID != key && in.KeyID != root {
+			t.Error("invalid Portal request")
+		}
+		sent = append(sent, len(in.Links))
+		if len(in.Links) == 2 { // The short proof ends before the revocation.
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		body, _ := jcs.Marshal(map[string]string{"type": "hsulab.mesh-signer/1", "userId": in.UserID, "rootKeyId": in.RootKeyID, "keyId": in.KeyID, "issuedAt": now.Format(time.RFC3339), "expiresAt": now.Add(10 * time.Minute).Format(time.RFC3339)})
+		_ = json.NewEncoder(w).Encode(Proof{Kid: "stream", Body: string(body), Signature: policy.EncodeBase64URL(make([]byte, 64))})
+	}))
+	defer srv.Close()
+	c := New(notifybridge.NewBridge(srv.URL, "test"))
+	if _, err := c.Proof(t.Context(), pin, env, nil); err == nil {
+		t.Fatal("refused proof accepted")
+	}
+	// The refusal of the short proof must not answer for the full chain. The same chain is asked once.
+	for _, links := range [][]policy.Envelope{chain[:3], chain[:3], chain} {
+		if _, err := c.Proof(t.Context(), pin, env, links); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.Signatures[0] = policy.Signature{KeyID: root, Type: policy.KeyTypeWebAuthn}
+	if _, err := c.Proof(t.Context(), pin, env, chain); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sent, []int{2, 3, 4, 4}) {
+		t.Fatalf("links sent %v", sent)
+	}
+	env.Signatures[0].KeyID = policy.KeyIDFor([]byte("stranger"))
+	if _, err := c.Proof(t.Context(), pin, env, chain); err == nil || len(sent) != 4 {
+		t.Fatal("asked about a signer outside the chain")
 	}
 }

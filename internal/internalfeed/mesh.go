@@ -7,12 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/jcs"
+	"github.com/ncku-hsulab/hsulab-connect-protocol/pkg/policy"
 	controlv1 "github.com/ncku-hsulab/hsulab-connect-protocol/proto/gen/hsulab/connect/v1"
 	"github.com/ncku-hsulab/hsulab-connect/internal/ipam"
 	"github.com/ncku-hsulab/hsulab-connect/internal/store/db"
@@ -38,13 +40,21 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	// Read after the rules, so the chain is never older than the key that signed them.
+	var keys []db.UserDeviceKey
+	if len(rows) > 0 && rows[0].Kind == "PERSONAL" {
+		if keys, err = h.st.Queries().ListDeviceKeysForUser(r.Context(), rows[0].OwnerUserID); err != nil {
+			http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	var peers meshDiscovery
 	var edges []*controlv1.MeshEdge
 	if h.signer != nil && len(rows) > 0 {
 		// Avoid stacking bridge waits on the relay's two-second view budget.
 		edgeCtx, cancel := context.WithTimeout(r.Context(), time.Second)
 		ready := make(chan []*controlv1.MeshEdge, 1)
-		go func() { ready <- meshEdges(edgeCtx, h.signer, id, rows) }()
+		go func() { ready <- meshEdges(edgeCtx, h.signer, id, rows, keys) }()
 		peers, err = meshNeighbors(r.Context(), h.st.Queries(), h.signer, id)
 		if err != nil {
 			peers = meshDiscovery{}
@@ -52,7 +62,7 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 		edges = <-ready
 		cancel()
 	}
-	body, err := encodeMeshView(id, rows, peers, edges, func(row db.MeshOwnerViewRow) ([]byte, error) {
+	approval := func(row db.MeshOwnerViewRow) ([]byte, error) {
 		if row.Version <= 0 {
 			return nil, errMeshView
 		}
@@ -61,7 +71,12 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 			return nil, e
 		}
 		return jcs.Marshal(proof)
-	})
+	}
+	body, err := encodeMeshView(id, currentProofs(rows, keys), peers, edges, approval)
+	if err != nil && len(keys) > 0 {
+		// A long chain repeated for many machines may not fit the frame. The proofs as signed are shorter.
+		body, err = encodeMeshView(id, rows, peers, edges, approval)
+	}
 	if err != nil {
 		http.Error(w, "mesh_view_unavailable", http.StatusServiceUnavailable)
 		return
@@ -69,6 +84,40 @@ func (h *handler) meshView(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+// currentProofs gives the newest rules of each personal machine the owner's full current chain as their proof, so that
+// it reaches the position of every revocation (PROTOCOL.md 12.34). The signature covers the payload only. Rules that
+// the chain cannot prove (their signer is not in it, or it is over the protocol limit) keep the proof they were signed with.
+func currentProofs(rows []db.MeshOwnerViewRow, keys []db.UserDeviceKey) []db.MeshOwnerViewRow {
+	if len(keys) == 0 || len(keys) > policy.MaxChainLinks {
+		return rows
+	}
+	members := make(map[string]bool, len(keys))
+	links := make([]policy.Envelope, 0, len(keys))
+	for _, k := range keys {
+		link, err := policy.DecodeEnvelope(k.LinkEnvelope)
+		if err != nil {
+			return rows
+		}
+		links = append(links, link)
+		members[policy.KeyIDFor(k.PublicKey)] = true
+	}
+	out := slices.Clone(rows)
+	for i, row := range rows {
+		if row.Kind != "PERSONAL" || (i+1 < len(rows) && rows[i+1].ID == row.ID) {
+			continue
+		}
+		env, err := policy.DecodeEnvelope(row.Envelope)
+		if err != nil || len(env.Signatures) != 1 || !members[env.Signatures[0].KeyID] {
+			continue
+		}
+		env.Chains = []policy.ChainProof{{Links: links}}
+		if raw, err := env.Canonical(); err == nil {
+			out[i].Envelope = raw
+		}
+	}
+	return out
 }
 
 // A zero-length protobuf means withdrawal. A partial chain must never be

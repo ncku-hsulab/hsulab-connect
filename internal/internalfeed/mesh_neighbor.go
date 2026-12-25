@@ -27,11 +27,14 @@ type neighborNode struct {
 	address string
 	pin     policy.SignerChain
 	signer  []byte
+	keys    []db.MeshNeighborKeysRow // the owner's current chain
 	env     policy.Envelope
 	card    []byte
 	grants  map[string]docs.Grant
 }
 
+// The chain root counts even when it is revoked, because it only names the chain. The key that signed the newest rules
+// must not be revoked (PROTOCOL.md 12.34).
 func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow) *neighborNode {
 	env, err := policy.DecodeEnvelope(row.Envelope)
 	if err != nil || len(env.Signatures) != 1 || len(row.PublicKey) != ed25519.PublicKeySize {
@@ -55,7 +58,7 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 	if err != nil || json.Unmarshal(raw, &doc) != nil || row.Version <= 0 || doc.Version != uint64(row.Version) {
 		return nil
 	}
-	n := &neighborNode{row: row, address: lease.IPv4.String(), env: env, grants: make(map[string]docs.Grant)}
+	n := &neighborNode{row: row, address: lease.IPv4.String(), env: env, keys: keys, grants: make(map[string]docs.Grant)}
 	n.pin.UserID = row.OwnerUserID.String()
 	for _, k := range keys {
 		if k.UserID != row.OwnerUserID {
@@ -65,7 +68,7 @@ func neighborFromHead(row db.MeshNeighborNodesRow, keys []db.MeshNeighborKeysRow
 		if k.ChainSeq == 0 && k.Kind == "PASSKEY" {
 			n.pin.RootKeyID = id
 		}
-		if id == env.Signatures[0].KeyID {
+		if !k.Revoked && k.Kind != "MACHINE" && id == env.Signatures[0].KeyID {
 			n.signer = k.PublicKey
 		}
 	}
@@ -162,7 +165,23 @@ func (n *neighborNode) signerProof(ctx context.Context, client *meshsigner.Clien
 	if n.row.Kind == "LAB" && n.row.Version > 0 {
 		return client.LabProof(ctx, n.row.ID.String(), uint64(n.row.Version), n.row.HeadHash)
 	}
-	return client.Proof(ctx, n.pin, n.env)
+	return client.Proof(ctx, n.pin, n.env, n.fullChain())
+}
+
+// fullChain is the owner's chain when one of its keys is revoked, else nil: the proof stored with the rules is then enough.
+func (n *neighborNode) fullChain() []policy.Envelope {
+	if !slices.ContainsFunc(n.keys, func(k db.MeshNeighborKeysRow) bool { return k.Revoked }) {
+		return nil
+	}
+	links := make([]policy.Envelope, 0, len(n.keys))
+	for _, k := range n.keys {
+		link, err := policy.DecodeEnvelope(k.LinkEnvelope)
+		if err != nil {
+			return nil
+		}
+		links = append(links, link)
+	}
+	return links
 }
 
 func (n *neighborNode) disclose(ctx context.Context, client *meshsigner.Client, grant string, dial bool) (*controlv1.MeshNeighbor, error) {

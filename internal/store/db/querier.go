@@ -266,6 +266,8 @@ type Querier interface {
 	ListMachineSummaries(ctx context.Context, arg ListMachineSummariesParams) ([]ListMachineSummariesRow, error)
 	ListMachinesOwnedBy(ctx context.Context, ownerUserID uuid.UUID) ([]Machine, error)
 	ListMeshGroups(ctx context.Context) ([]MeshGroup, error)
+	// The newest connection rules of each personal machine of one owner.
+	ListMeshHeadsForOwner(ctx context.Context, ownerUserID uuid.UUID) ([]ListMeshHeadsForOwnerRow, error)
 	// One person's open rows of a kind, newest first.
 	ListOpenPendingDecisions(ctx context.Context, arg ListOpenPendingDecisionsParams) ([]PendingDecision, error)
 	ListPendingCommandMachines(ctx context.Context) ([]Machine, error)
@@ -314,6 +316,8 @@ type Querier interface {
 	// Lookup starts at either the caller's grants or the caller's directory
 	// principal. Never expand policies to search for a user or a role.
 	MeshNeighborEdges(ctx context.Context, origin uuid.UUID) ([]MeshNeighborEdgesRow, error)
+	// Each owner's current chain, revoked keys included: a revoked root still names it (PROTOCOL.md 12.34). The links are
+	// read only for a chain with a revoked key, whose proof needs all of them.
 	MeshNeighborKeys(ctx context.Context, userIds []uuid.UUID) ([]MeshNeighborKeysRow, error)
 	MeshNeighborNodes(ctx context.Context, machineIds []uuid.UUID) ([]MeshNeighborNodesRow, error)
 	MeshOwnerView(ctx context.Context, id uuid.UUID) ([]MeshOwnerViewRow, error)

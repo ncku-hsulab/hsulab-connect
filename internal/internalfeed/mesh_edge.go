@@ -20,14 +20,15 @@ import (
 // MeshOwnerView returns previously verified policies in increasing version
 // order. Never inherit an edge from a sibling or an earlier version. The
 // daemon checks the signed policy again, including its target-local idle data.
-func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID, rows []db.MeshOwnerViewRow) []*controlv1.MeshEdge {
+// keys is the owner's current chain: rules signed by a revoked key open no edge.
+func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID, rows []db.MeshOwnerViewRow, keys []db.UserDeviceKey) []*controlv1.MeshEdge {
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
 		if row.ID != origin {
 			continue
 		}
 		env, err := policy.DecodeEnvelope(row.Envelope)
-		if err != nil {
+		if err != nil || (row.Kind == "PERSONAL" && !signedByLiveKey(env, keys)) {
 			return nil
 		}
 		proof, err := docs.ExtractCardProof(env)
@@ -42,6 +43,12 @@ func meshEdges(ctx context.Context, client *meshsigner.Client, origin uuid.UUID,
 		return edgeProofs(ctx, client, doc.Grants)
 	}
 	return nil
+}
+
+func signedByLiveKey(env policy.Envelope, keys []db.UserDeviceKey) bool {
+	return len(env.Signatures) == 1 && slices.ContainsFunc(keys, func(k db.UserDeviceKey) bool {
+		return !k.RevokedAt.Valid && k.Kind != "MACHINE" && policy.KeyIDFor(k.PublicKey) == env.Signatures[0].KeyID
+	})
 }
 
 func edgeProofs(ctx context.Context, client *meshsigner.Client, grants []docs.Grant) []*controlv1.MeshEdge {

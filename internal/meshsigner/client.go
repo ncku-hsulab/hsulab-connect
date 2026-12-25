@@ -37,6 +37,7 @@ type cacheKey struct {
 	ref     versionRef
 	path    string
 	subject subject
+	head    string // the last link sent, which fixes every link before it
 	kind    string
 }
 
@@ -45,7 +46,14 @@ type proofRequest interface {
 	accept(Proof, time.Time) bool
 }
 
-func (r request) key() cacheKey                      { return cacheKey{path: Path, subject: r.subject} }
+func (r request) key() cacheKey {
+	key := cacheKey{path: Path, subject: r.subject}
+	if n := len(r.Links); n > 0 {
+		key.head = policy.HashBase64URL([]byte(r.Links[n-1].Payload))
+	}
+	return key
+}
+
 func (r request) accept(p Proof, now time.Time) bool { return p.matches(r.subject, now) }
 
 type Client struct {
@@ -70,10 +78,20 @@ func New(bridge *notifybridge.Bridge) *Client {
 // Proof requires the policy envelope and pin already verified by the caller.
 // A shared in-flight entry coalesces concurrent refreshes. Cache only the
 // public response, never the private chain or a raw Portal error.
-func (c *Client) Proof(ctx context.Context, signer policy.SignerChain, env policy.Envelope) (Proof, error) {
+//
+// chain is the owner's full current chain when one of its keys is revoked, else nil. It is then sent whole, because the
+// proof in env may end before the revocation (PROTOCOL.md 12.34). A chain over the protocol limit cannot be sent.
+func (c *Client) Proof(ctx context.Context, signer policy.SignerChain, env policy.Envelope, chain []policy.Envelope) (Proof, error) {
+	full := len(chain) > 0 && len(chain) <= policy.MaxChainLinks
+	if full {
+		env.Chains = []policy.ChainProof{{Links: chain}}
+	}
 	r, ok := selectSigner(signer, env)
 	if !ok {
 		return Proof{}, errUnavailable
+	}
+	if full {
+		r.Links = flatLinks(chain)
 	}
 	return c.cached(ctx, r)
 }
