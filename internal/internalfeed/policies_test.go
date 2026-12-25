@@ -20,7 +20,7 @@ func TestPolicyVersionsAfter(t *testing.T) {
 	desk, other := storetest.SeedMachine(t, st, "desk"), storetest.SeedMachine(t, st, "other")
 	for _, m := range []uuid.UUID{desk, other} {
 		if _, err := st.Pool().Exec(t.Context(), `INSERT INTO machine_policy_versions (machine_id, version, head_hash, signer_key_id, uploaded_by_user_id, envelope, issued_at)
-			SELECT $1, v, 'h', 'sha256:' || repeat('a', 64), $1, convert_to($1::text || '/' || v, 'UTF8'), now() FROM generate_series(1, $2) v`, m, policyVersionsBatch+3); err != nil {
+			SELECT $1::uuid, v, 'h', 'sha256:' || repeat('a', 64), $1::uuid, convert_to($1::uuid::text || '/' || v, 'UTF8'), now() FROM generate_series(1, $2) v`, m, policyVersionsBatch+3); err != nil {
 			t.Fatal(err)
 		}
 	}

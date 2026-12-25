@@ -174,6 +174,21 @@ func TestRevokedKeySignsNoRevocation(t *testing.T) {
 	chains := chainsOf(t, preview)
 	expectProblem(t, post(signedEnvelope(t, owner, template, chains)), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
 
+	// The key is still live in another administrator's chain. It signed as the owner's, so the owner's revocation decides.
+	other := f.users["admin"]
+	rootPayload, err := policy.DecodeBase64URL(other.rootLink.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := linkPayload(t, &pkUser{id: other.id}, cliKey{pub: owner.pub}, 1, policy.HashBase64URL(rootPayload), "shared")
+	linked := f.signEd(other, json.RawMessage(link))
+	linked.Chains = nil
+	f.expect(f.call("POST", "/api/v1/device-keys", "admin", map[string]any{
+		"kind": "CLI", "label": "shared", "publicKey": policy.EncodeBase64URL(owner.pub), "link": linked,
+	}), http.StatusCreated, "list the owner's key")
+	shared := slices.Concat(chains, []policy.ChainProof{{Links: []policy.Envelope{other.rootLink, linked}}})
+	expectProblem(t, post(signedEnvelope(t, owner, template, shared)), http.StatusUnprocessableEntity, policy.CodeSignerRevoked)
+
 	payload, err := jcs.Marshal(template)
 	if err != nil {
 		t.Fatal(err)
